@@ -2,7 +2,7 @@
 
 开源的 AI 视频剪辑器，可以单独运行，也能嵌入你自己的应用。画布、时间线、字幕稿、字幕、素材管理和 AI 对话／编辑工具都在里面。可以导出 MP4，也能导出时间线到 Premiere Pro 和 DaVinci Resolve 继续剪。
 
-[English](README.md) · 简体中文
+[English](README.md) · 简体中文 · [日本語](README.ja.md)
 
 https://github.com/user-attachments/assets/df0d4182-4d29-4eee-9722-d89280f3b622
 
