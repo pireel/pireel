@@ -1,6 +1,5 @@
 import type { GenTemplate } from '@pireel/studio-ui/gen-templates/types';
 
-/** "Photography" image templates (curated from the open-source leaderboard, preview images re-hosted on R2). */
 export const PHOTOGRAPHY_TEMPLATES: GenTemplate[] = [
   {
     id: '2026308234420666586',
@@ -158,8 +157,7 @@ slow-shutter cinematic effect`,
       "iso": "ISO 200.",
       "lighting": "Hard flash creates a distinct drop shadow behind the subject on the white wall and specular highlights on the disco balls."
     }
-  },
-  "midjourney_string": "3x3 photo grid collage of a cute Asian girl at a home party, wearing white floral top and`,
+  }`,
   },
   {
     id: '2009214441083019511',

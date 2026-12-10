@@ -9,40 +9,42 @@ import { validateEditorDocumentV2 } from '../validation';
 import { clearRangeFromClip, clipOverlapsRange } from './clip-geometry';
 import { detachDanglingClipAnchors, updateScenesForClipChanges } from './clip-references';
 import { commandFailure, emptyCommandReceipt, type EditorCommandResult } from './types';
+import { normalizePlacementKeys, type PlacementKey } from '../../placement';
 
 export interface RetimeEditorClipOptions {
   trackId: string;
   clipId: string;
   durationFrames: number;
-  /** Move later clips by the duration delta. Defaults to the clip's old out-point. */
   ripple?: boolean;
-  /** Override the ripple boundary when duration was added at the source head rather than the tail. */
   rippleFromFrame?: number;
+}
+
+function retimedPlacementKeys(keys: readonly PlacementKey[] | undefined, from: number, to: number): PlacementKey[] | undefined {
+  if (!keys?.length) return undefined;
+  return normalizePlacementKeys(keys.map((key) => ({ ...key, frame: key.frame * to / from })), to);
 }
 
 function retimedMediaKeyframes(clip: MediaTimelineClip, durationFrames: number): MediaTimelineClip['keyframes'] {
   if (!clip.keyframes || durationFrames === clip.durationFrames) return clip.keyframes;
   const mapFrame = (frame: number) => Math.max(0, Math.min(durationFrames, Math.round(frame * durationFrames / clip.durationFrames)));
+  const placement = retimedPlacementKeys(clip.keyframes.placement, clip.durationFrames, durationFrames);
   return {
-    ...(clip.keyframes.box ? { box: clip.keyframes.box.map((row) => ({ ...row, frame: mapFrame(row.frame) })) } : {}),
+    ...(placement?.length ? { placement } : {}),
     ...(clip.keyframes.opacity ? { opacity: clip.keyframes.opacity.map((row) => ({ ...row, frame: mapFrame(row.frame) })) } : {}),
+    ...(clip.keyframes.follow ? { follow: clip.keyframes.follow } : {}),
   };
 }
 
 function withDuration(clip: TimelineClip, durationFrames: number): TimelineClip {
+  if (clip.kind === 'narrative' && clip.keyframes?.placement?.length && durationFrames !== clip.durationFrames) {
+    const placement = retimedPlacementKeys(clip.keyframes.placement, clip.durationFrames, durationFrames);
+    const { keyframes: _keyframes, ...rest } = clip;
+    return { ...rest, durationFrames, ...(placement?.length ? { keyframes: { placement } } : {}) };
+  }
   if (clip.kind !== 'media') return { ...clip, durationFrames };
   return { ...clip, durationFrames, keyframes: retimedMediaKeyframes(clip, durationFrames) };
 }
 
-/**
- * Change a video clip's timeline duration while keeping its source interval fixed. Preview and
- * export derive playback speed from source duration / timeline duration, so no duplicate speed
- * state is persisted. Optional ripple moves clips beginning at/after the selected ripple boundary.
- * When the clip gets shorter, the frames it gave up are removed from every sync-locked lane the way a
- * ripple delete removes them — a narration clip spanning the boundary is split there, never left to
- * overlap the material that moves up behind it. When it gets longer, material spanning the boundary
- * is left untouched (it simply runs under the extension).
- */
 export function retimeEditorClip(document: EditorDocumentV2, options: RetimeEditorClipOptions): EditorCommandResult {
   const issue = validateEditorDocumentV2(document).find((candidate) => candidate.severity === 'error');
   if (issue) return commandFailure(document, 'invalid-document', issue.message, { path: issue.path });
@@ -67,7 +69,6 @@ export function retimeEditorClip(document: EditorDocumentV2, options: RetimeEdit
   const oldEndFrame = target.startFrame + target.durationFrames;
   const rippleFromFrame = options.rippleFromFrame ?? oldEndFrame;
   const deltaFrames = options.durationFrames - target.durationFrames;
-  // Frames the clip gives up when shrinking; every sync-locked lane loses the same span.
   const clearStart = rippleFromFrame + deltaFrames;
   const clearEnd = rippleFromFrame;
   const shrinking = ripple && deltaFrames < 0;

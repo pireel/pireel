@@ -66,7 +66,7 @@ describe('PreviewStageHost', () => {
     expect(loaded).toHaveBeenCalledOnce();
     const shadow = host.element.shadowRoot!;
     expect(shadow.getElementById('title')).not.toBeNull();
-    expect(document.getElementById('title')).toBeNull(); // isolated from the page
+    expect(document.getElementById('title')).toBeNull();
     expect(shadow.querySelector('.hf-stage-body')?.classList.contains('hf-editor')).toBe(true);
     expect(gsap.contexts).toHaveLength(1);
 
@@ -148,7 +148,6 @@ describe('PreviewStageHost', () => {
       },
       blocks: [{ id: 'g1', templateId: 'look:card', slots: { props: { title: '标题' } }, startSec: 0, durationSec: 3, trackIndex: 2, box: { x: 0, y: 0, w: 0.5, h: 0.1 } }],
     };
-    // Timelines are real enough for construction: every GSAP call is a no-op that returns the timeline.
     const tl: Record<string, unknown> = {};
     for (const name of ['to', 'from', 'fromTo', 'set', 'add', 'call']) tl[name] = () => tl;
     (window as unknown as { gsap: Record<string, unknown> }).gsap = { ...fakeGsap(), timeline: () => tl };
@@ -159,7 +158,6 @@ describe('PreviewStageHost', () => {
     const card = host.element.shadowRoot!.querySelector('#g1 .card');
     expect(card?.textContent).toBe('标题');
     expect(host.element.shadowRoot!.querySelector('#g1 .look-piece')?.getAttribute('data-built')).toBe('540');
-    // Nothing leaked onto the page itself.
     expect(document.querySelector('.card')).toBeNull();
     expect((window as unknown as { __look?: unknown }).__look).toBeUndefined();
   });
@@ -187,12 +185,11 @@ describe('loadGsap', () => {
       delete w.gsap;
       const { loadGsap } = await import('./preview-stage-host');
       const pending = loadGsap();
-      // An in-app navigation replaces <head>: the tag is gone before it ever loads.
       for (const tag of Array.from(document.querySelectorAll('script[src*="gsap"]'))) tag.remove();
       await vi.advanceTimersByTimeAsync(60);
-      expect(document.querySelector('script[src*="gsap"]')).not.toBeNull(); // put back
+      expect(document.querySelector('script[src*="gsap"]')).not.toBeNull();
       const gsap = { context: () => ({ revert() {} }), timeline: () => ({}) };
-      w.gsap = gsap; // defined by whichever loader got there first
+      w.gsap = gsap;
       await vi.advanceTimersByTimeAsync(60);
       await expect(pending).resolves.toBe(gsap);
     } finally {

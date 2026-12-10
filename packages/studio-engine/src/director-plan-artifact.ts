@@ -47,11 +47,9 @@ function artifactRecord(value: unknown): Record<string, unknown> {
 function planFromArtifact(value: unknown): DirectorPlan | null {
   if (isDirectorPlanMarkdownArtifact(value)) return directorPlanFromMarkdown(value.content);
   if (!isRecord(value) || value.kind !== DIRECTOR_PLAN_ARTIFACT_KIND) return null;
-  // Transitional reader for the short-lived JSON envelope and any pre-Markdown persisted rows.
   return migrateDirectorPlan('payload' in value ? value.payload : value);
 }
 
-/** Optional planning metadata is independently decoded and can never decide document readability. */
 export function directorPlanFromDocument(document: EditorDocumentV2): DirectorPlan | null {
   const artifacts = artifactRecord(document.semantics.artifacts);
   return planFromArtifact(artifacts[DIRECTOR_PLAN_ARTIFACT_KEY]);
@@ -93,11 +91,6 @@ export interface NormalizedEditorDocumentArtifacts {
   warnings: string[];
 }
 
-/**
- * Canonicalize legacy inline planning data into an opaque Markdown artifact.
- * Unsupported payloads remain byte-for-byte available in the envelope while editor consumers
- * simply see no current Director Plan.
- */
 export function normalizeEditorDocumentArtifacts(
   document: EditorDocumentV2,
 ): NormalizedEditorDocumentArtifacts {

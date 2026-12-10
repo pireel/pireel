@@ -20,9 +20,9 @@ const visual: VisualTimeline = {
 
 function project(shots?: VideoShot[]): MediaSearchProject {
   const baseShots: VideoShot[] = shots ?? [
-    { id: 's1', srcStart: 0, srcEnd: 6, treatment: 'full' },
-    { id: 's2', srcStart: 8, srcEnd: 13, treatment: 'full' },
-    { id: 'b1', src: 'blob:clip-session', srcSig: 'clip-stable-sig', srcStart: 0, srcEnd: 7, treatment: 'full' },
+    { id: 's1', srcStart: 0, srcEnd: 6 },
+    { id: 's2', srcStart: 8, srcEnd: 13 },
+    { id: 'b1', src: 'blob:clip-session', srcSig: 'clip-stable-sig', srcStart: 0, srcEnd: 7 },
   ];
   return {
     projectId: 'p1',
@@ -41,8 +41,8 @@ function project(shots?: VideoShot[]): MediaSearchProject {
 describe('project media segment search', () => {
   it('derives main and inserted transcripts from V2 asset ownership instead of legacy context fields', () => {
     const shots: VideoShot[] = [
-      { id: 'main-1', srcStart: 0, srcEnd: 8, treatment: 'full' },
-      { id: 'insert-1', src: 'https://media.example/insert.mp4', srcStart: 0, srcEnd: 7, treatment: 'full' },
+      { id: 'main-1', srcStart: 0, srcEnd: 8 },
+      { id: 'insert-1', src: 'https://media.example/insert.mp4', srcStart: 0, srcEnd: 7 },
     ];
     const composition: Composition = { width: 1920, height: 1080, theme: 'general', video: null, blocks: [], shots };
     const converted = compositionToEditorDocument({ projectId: 'v2-search', composition }).document;
@@ -107,8 +107,8 @@ describe('project media segment search', () => {
     expect(byShot.results[0]!.segmentId).toBe(scoped.results[0]!.segmentId);
 
     const edited = project([
-      { id: 'new-main', srcStart: 8, srcEnd: 13, treatment: 'punch-in' },
-      { id: 'new-clip', src: 'blob:clip-session-2', srcSig: 'clip-stable-sig', srcStart: 0, srcEnd: 7, treatment: 'full' },
+      { id: 'new-main', srcStart: 8, srcEnd: 13, crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } },
+      { id: 'new-clip', src: 'blob:clip-session-2', srcSig: 'clip-stable-sig', srcStart: 0, srcEnd: 7 },
     ]);
     edited.clipTranscripts = { 'blob:clip-session-2': project().clipTranscripts['blob:clip-session']! };
     const after = searchProjectMedia(edited, { query: '咖啡', scope: 'narrative' });
@@ -117,7 +117,7 @@ describe('project media segment search', () => {
     expect(after.results[0]!.source.shotIds).toEqual(['new-clip']);
   });
 
-  it('can blend a future local semantic score without changing the public result contract', () => {
+  it('blends a score from elsewhere without changing the public result contract', () => {
     const initial = searchProjectMedia(project(), { query: 'unrelated phrase' });
     if ('error' in initial) throw new Error(initial.error);
     expect(initial.results).toEqual([]);
@@ -130,11 +130,28 @@ describe('project media segment search', () => {
     expect(semantic.results[0]!.matchedSignals).toContain('semantic');
   });
 
+  it('finds a moment by its picture: frames that stand out from the rest of their source', () => {
+    const times = Array.from({ length: 28 }, (_, i) => i / 4);
+    const scores = times.map((t) => (t === 4 || t === 4.25 ? 0.3 : 0.1));
+    expect((searchProjectMedia(project(), { query: 'a red sports car' }) as { results: unknown[] }).results).toEqual([]);
+    const found = searchProjectMedia(project(), { query: 'a red sports car' }, { pictures: [{ source: 'blob:clip-session', times, scores }] });
+    if ('error' in found) throw new Error(found.error);
+    expect(found.results[0]).toMatchObject({ source: { shotIds: ['b1'] }, sourceStartSec: 3.875, sourceEndSec: 4.375, transcript: 'Close-up of the finished drink.' });
+    expect(found.results[0]!.matchedSignals).toEqual(['picture']);
+    expect(found.coverage.find((item) => item.source.shotIds.includes('b1'))!.pictureFrames).toBe(28);
+    const faint = searchProjectMedia(project(), { query: 'a red sports car' }, { pictures: [{ source: 'blob:clip-session', times, scores, floor: 0.35 }] });
+    if ('error' in faint) throw new Error(faint.error);
+    expect(faint.results).toEqual([]);
+    const flat = searchProjectMedia(project(), { query: 'a red sports car' }, { pictures: [{ source: 'blob:clip-session', times, scores: times.map(() => 0.2) }] });
+    if ('error' in flat) throw new Error(flat.error);
+    expect(flat.results).toEqual([]);
+  });
+
   it('rejects invalid queries and unknown shot filters explicitly', () => {
     expect(searchProjectMedia(project(), { query: '' })).toEqual({ error: 'query is required' });
     expect(searchProjectMedia(project(), { query: 'x', shotId: 'missing' })).toEqual({ error: 'shot not found' });
     const weak = searchProjectMedia(project(), { query: '咖房', scope: 'narrative' });
     if ('error' in weak) throw new Error(weak.error);
-    expect(weak.results).toEqual([]); // one shared character is not a semantic match
+    expect(weak.results).toEqual([]);
   });
 });

@@ -1,8 +1,36 @@
 import type { EditorDocumentV2, TimelineClip } from '../types';
+import { isFullBox, normalizePlacement, normalizePlacementKeys, type ClipPlacement } from '../../placement';
 import { validateEditorDocumentV2 } from '../validation';
 import { commandFailure, emptyCommandReceipt, type ClipPatch, type EditorCommandResult } from './types';
+import { structuralEqual } from '../../structural-equal';
 
-/** Patch non-geometric clip state. Geometry continues to belong to range/insert/split commands. */
+export function speakerWindowRun(clips: readonly TimelineClip[], at: number): number[] {
+  const order = clips.map((clip, index) => ({ clip, index })).sort((a, b) => a.clip.startFrame - b.clip.startFrame);
+  const position = order.findIndex((entry) => entry.index === at);
+  const anchor = clips[at];
+  if (position < 0 || !anchor || anchor.kind !== 'narrative' || isFullBox(anchor.box)) return [at];
+  const sameWindow = (clip: TimelineClip) => clip.kind === 'narrative' && !isFullBox(clip.box) && structuralEqual(clip.box, anchor.box);
+  const run = [at];
+  for (let left = position - 1; left >= 0; left -= 1) {
+    const clip = order[left]!.clip;
+    const right = order[left + 1]!.clip;
+    if (clip.startFrame + clip.durationFrames !== right.startFrame || !sameWindow(clip)) break;
+    run.push(order[left]!.index);
+  }
+  for (let right = position + 1; right < order.length; right += 1) {
+    const clip = order[right]!.clip;
+    const left = order[right - 1]!.clip;
+    if (left.startFrame + left.durationFrames !== clip.startFrame || !sameWindow(clip)) break;
+    run.push(order[right]!.index);
+  }
+  return run;
+}
+
+function sourceSize(document: EditorDocumentV2, assetId: string) {
+  const metadata = document.assets[assetId]?.metadata;
+  return metadata?.width && metadata.height ? { width: metadata.width, height: metadata.height } : { width: document.canvas.width, height: document.canvas.height };
+}
+
 export function patchEditorClip(
   document: EditorDocumentV2,
   trackId: string,
@@ -36,46 +64,74 @@ export function patchEditorClip(
       return commandFailure(document, 'invalid-command', 'Video source range must be finite, positive, ordered, and inside the asset duration.', { path: 'patch' });
     }
   }
-  if ((patch.box != null || patch.mediaFraming !== undefined) && current.kind !== 'media' && current.kind !== 'narrative') {
+  const placing = patch.box !== undefined || patch.crop !== undefined || patch.radius !== undefined;
+  if (placing && current.kind !== 'media' && current.kind !== 'narrative') {
     return commandFailure(document, 'invalid-command', 'Canvas placement and framing are only valid for video and visual media clips.', { path: 'patch' });
   }
-  if ((patch.fit != null || patch.anchorX != null || patch.anchorY != null || patch.opacity != null || patch.keyframes !== undefined || patch.video !== undefined || patch.pipLayout !== undefined) && current.kind !== 'media') {
-    return commandFailure(document, 'invalid-command', 'Visual fill, crop, opacity and keyframes are only valid for ordinary visual media clips.', { path: 'patch' });
+  if ((patch.opacity != null || patch.keyframes !== undefined || patch.video !== undefined || patch.filter !== undefined) && current.kind !== 'media') {
+    return commandFailure(document, 'invalid-command', 'Opacity, keyframes and clip video settings are only valid for ordinary visual media clips.', { path: 'patch' });
   }
+  if (patch.placementKeys !== undefined && current.kind !== 'media' && current.kind !== 'narrative') {
+    return commandFailure(document, 'invalid-command', 'Placement keys are only valid for video and visual media clips.', { path: 'patch' });
+  }
+  const keyed = <C extends Extract<TimelineClip, { kind: 'media' | 'narrative' }>>(clip: C): C => {
+    if (patch.placementKeys === undefined) return clip;
+    const keys = normalizePlacementKeys(patch.placementKeys ?? [], clip.durationFrames);
+    const { keyframes, ...rest } = clip;
+    const { placement: _placement, ...others } = (keyframes ?? {}) as NonNullable<C['keyframes']> & { placement?: unknown };
+    const next = { ...others, ...(keys.length ? { placement: keys } : {}) };
+    return (Object.keys(next).length ? { ...rest, keyframes: next } : rest) as C;
+  };
+  const placed = (clip: Extract<TimelineClip, { kind: 'media' | 'narrative' }>) => {
+    if (!placing) return clip;
+    const { box: _box, crop: _crop, radius: _radius, ...rest } = clip;
+    const placement: ClipPlacement = {
+      ...(patch.box !== undefined ? { box: patch.box } : clip.box ? { box: clip.box } : {}),
+      ...(patch.crop !== undefined ? (patch.crop ? { crop: patch.crop } : {}) : clip.crop ? { crop: clip.crop } : {}),
+      ...(patch.radius !== undefined ? (patch.radius != null ? { radius: patch.radius } : {}) : clip.radius ? { radius: clip.radius } : {}),
+    };
+    return { ...rest, ...normalizePlacement(placement, sourceSize(document, clip.assetId), document.canvas) } as typeof clip;
+  };
   const nextClip: TimelineClip = current.kind === 'media'
-    ? {
+    ? placed(keyed({
         ...current,
         ...(patch.enabled != null ? { enabled: patch.enabled } : {}),
         ...(patch.sourceInSec != null ? { sourceInSec: patch.sourceInSec } : {}),
         ...(patch.sourceOutSec != null ? { sourceOutSec: patch.sourceOutSec } : {}),
-        ...(patch.fit ? { fit: patch.fit } : {}),
-        ...(patch.box ? { box: patch.box } : {}),
-        ...(patch.mediaFraming === null ? { mediaFraming: undefined } : patch.mediaFraming ? { mediaFraming: patch.mediaFraming } : {}),
         ...(patch.video === null ? { video: undefined } : patch.video ? { video: patch.video } : {}),
-        ...(patch.anchorX != null ? { anchorX: patch.anchorX } : {}),
-        ...(patch.anchorY != null ? { anchorY: patch.anchorY } : {}),
+        ...(patch.filter === null ? { filter: undefined } : patch.filter ? { filter: patch.filter } : {}),
         ...(patch.opacity != null ? { opacity: patch.opacity } : {}),
         ...(patch.keyframes === null ? { keyframes: undefined } : patch.keyframes !== undefined ? { keyframes: patch.keyframes } : {}),
-        ...(patch.pipLayout ? { pipLayout: patch.pipLayout } : {}),
-      }
+      }))
     : current.kind === 'narrative'
-      ? {
+      ? placed(keyed({
           ...current,
           ...(patch.enabled != null ? { enabled: patch.enabled } : {}),
           ...(patch.sourceInSec != null ? { sourceInSec: patch.sourceInSec } : {}),
           ...(patch.sourceOutSec != null ? { sourceOutSec: patch.sourceOutSec } : {}),
-          ...(patch.box ? { box: patch.box } : {}),
-          ...(patch.mediaFraming === null ? { mediaFraming: undefined } : patch.mediaFraming ? { mediaFraming: patch.mediaFraming } : {}),
-        }
+        }))
       : { ...current, ...(patch.enabled != null ? { enabled: patch.enabled } : {}) };
-  // Placing the picture by hand takes it out of its layout.
-  if (nextClip.kind === 'media' && (patch.pipLayout === null || patch.box || patch.keyframes !== undefined)) delete nextClip.pipLayout;
-  if (JSON.stringify(current) === JSON.stringify(nextClip)) {
+  if (structuralEqual(current, nextClip)) {
     return { ok: true, document, receipt: emptyCommandReceipt('clip.patch') };
   }
 
   const clips = [...track.clips];
   clips[clipIndex] = nextClip;
+  if (placing && nextClip.kind === 'narrative' && trackId === document.semantics.primaryNarrativeTrackId) {
+    for (const index of speakerWindowRun(track.clips, clipIndex)) {
+      if (index === clipIndex) continue;
+      const { box: _box, crop: _crop, radius: _radius, ...rest } = clips[index] as Extract<TimelineClip, { kind: 'narrative' }>;
+      const other = clips[index] as Extract<TimelineClip, { kind: 'narrative' }>;
+      clips[index] = {
+        ...rest,
+        ...normalizePlacement({
+          ...(nextClip.box ? { box: nextClip.box } : {}),
+          ...(patch.crop !== undefined ? (nextClip.crop ? { crop: nextClip.crop } : {}) : other.crop ? { crop: other.crop } : {}),
+          ...(patch.radius !== undefined ? (nextClip.radius ? { radius: nextClip.radius } : {}) : other.radius ? { radius: other.radius } : {}),
+        }),
+      } as TimelineClip;
+    }
+  }
   const tracks = [...document.timeline.tracks];
   tracks[trackIndex] = { ...track, clips };
   const receipt = emptyCommandReceipt('clip.patch');

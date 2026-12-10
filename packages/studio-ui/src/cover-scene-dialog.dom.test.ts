@@ -133,7 +133,6 @@ describe('the chosen frame as the cover', () => {
     const generate = vi.fn(async () => {});
     await mount(createElement(CoverSceneDialog, { ...inputs, open: true, scene: { ...scene, phase: 'prepared', prompt: '', images: [], history: [] }, applied: null, busy: false, onClose: () => {}, onGenerate: generate, onApply: async () => {}, onApplyFrame: applyFrame }));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 125)); });
-    // The preview is the frame itself, with nothing generated yet.
     expect(document.querySelector('[role=dialog] img[alt="视频画面"]')).not.toBeNull();
     expect(document.body.textContent).not.toContain('生成的封面会显示在这里');
     const apply = [...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent?.includes('应用为封面')) as HTMLButtonElement;

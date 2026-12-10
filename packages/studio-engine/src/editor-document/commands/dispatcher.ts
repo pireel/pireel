@@ -27,7 +27,6 @@ import { insertTransition, patchTransition, removeTransitions } from './transiti
 import { insertEditorTrack, moveEditorTrack, patchEditorTrack, removeEditorTrack } from './tracks';
 import { commandFailure, type EditorCommand, type EditorCommandResult } from './types';
 
-/** Single mutation gateway for UI, agents, keyboard actions and server-side editing. */
 export function applyEditorCommand(document: EditorDocumentV2, command: EditorCommand): EditorCommandResult {
   switch (command.type) {
     case 'canvas.patch':

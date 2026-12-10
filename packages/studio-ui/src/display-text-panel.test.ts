@@ -6,20 +6,6 @@ import { DisplayTextPanel, FontChoiceList, fontChoiceLabel } from './display-tex
 import { setStudioLocale } from './i18n';
 
 describe('DisplayTextPanel', () => {
-  it('shows all visual presets as creation entries before a text clip is selected', () => {
-    setStudioLocale('zh');
-    const html = renderToStaticMarkup(createElement(DisplayTextPanel, {
-      block: null,
-      onAdd: () => {},
-      onPatch: () => {},
-      onPreset: () => {},
-    }));
-    expect(html).toContain('添加一段文字');
-    for (const label of ['清爽白字', '杂志衬线', '强力标题', '描边大字', '荧光标记', '编辑标签']) {
-      expect(html).toContain(label);
-    }
-  });
-
   it('renders the selected native text content, preset and animation controls', () => {
     setStudioLocale('zh');
     const block = titleBlock({
@@ -33,7 +19,6 @@ describe('DisplayTextPanel', () => {
     });
     const html = renderToStaticMarkup(createElement(DisplayTextPanel, {
       block,
-      onAdd: () => {},
       onPatch: () => {},
       onPreset: () => {},
     }));
@@ -44,14 +29,15 @@ describe('DisplayTextPanel', () => {
     expect(html).toContain('aria-label="文字色 #FFFFFF" aria-pressed="true"');
     expect(html).toContain('role="option" aria-selected="true"');
     expect(html).toContain('现代黑体');
-    expect(html).toContain('PingFang SC');
-    expect(html).toContain('加载更多字体');
-    // The select shows its value once mounted in the browser; server markup carries only the control.
+    expect(html).not.toContain('加载更多字体');
     expect(html).toContain('role="combobox"');
     expect(html).toContain('aria-label="入场动画"');
     expect(html).not.toContain('aria-label="强调色 #FFFFFF"');
     expect(html).toContain('aria-label="右对齐" aria-pressed="true"');
-    expect(html.match(/border-line/g)).toHaveLength(1);
+    expect(html).not.toContain('border-line');
+    for (const label of ['清爽白字', '杂志衬线', '强力标题', '描边大字', '荧光标记', '编辑标签']) {
+      expect(html).toContain(label);
+    }
   });
 
   it('shows accent colors only when the selected style or animation uses them', () => {
@@ -62,7 +48,6 @@ describe('DisplayTextPanel', () => {
     });
     const html = renderToStaticMarkup(createElement(DisplayTextPanel, {
       block: marker,
-      onAdd: () => {},
       onPatch: () => {},
       onPreset: () => {},
     }));
@@ -73,7 +58,7 @@ describe('DisplayTextPanel', () => {
 
 describe('FontChoiceList ordering', () => {
   const list = () => ({
-    html: renderToStaticMarkup(createElement(FontChoiceList, { value: 'preset', localFonts: [], accessState: 'idle', onChoose: () => {}, onLoadMore: () => {} })),
+    html: renderToStaticMarkup(createElement(FontChoiceList, { value: 'preset', onChoose: () => {} })),
     fontChoiceLabel,
   });
 
@@ -86,7 +71,7 @@ describe('FontChoiceList ordering', () => {
     const en = list().html;
     expect(en.indexOf('Google Fonts')).toBeGreaterThan(-1);
     expect(en.indexOf('Google Fonts')).toBeLessThan(en.indexOf('Display fonts'));
-    expect(en).toContain('Roboto'); // Latin popularity order, not the Chinese-capable subset
+    expect(en).toContain('Roboto');
     expect(list().fontChoiceLabel('google:Inter')).toBe('Inter');
   });
 });

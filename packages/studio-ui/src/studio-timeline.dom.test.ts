@@ -14,7 +14,6 @@ describe('timeline block trims', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     setStudioLocale('en');
-    // This is the DOM timeline's test: it is no longer the one drawn by default.
     window.localStorage.setItem(TIMELINE_RENDERER_STORAGE_KEY, 'dom');
     HTMLElement.prototype.setPointerCapture = vi.fn();
     host = document.createElement('div');
@@ -45,7 +44,6 @@ describe('timeline block trims', () => {
     for (const clientX of [340, 380, 420]) {
       await act(async () => { window.dispatchEvent(new PointerEvent('pointermove', { clientX, buttons: 1 })); });
     }
-    // The drag flushes pointer moves once per animation frame.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(onResizeBlock).not.toHaveBeenCalled();
     expect(Number.parseFloat(chip().style.width)).toBeGreaterThan(200);

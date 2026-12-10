@@ -1,22 +1,8 @@
-/**
- * FCPXML 1.9: Final Cut Pro, and DaVinci Resolve (which reads up to 1.9).
- *
- * The main video track is the primary storyline (clips and gaps in the spine, dissolves between
- * them); every other track is connected to the spine element under its start — video above
- * (lane 1, 2, …), audio below (lane -1, -2, …). A video clip carries its own sound, so a linked
- * audio clip folds into its video clip unless it plays a different file (cleaned-up audio), in
- * which case the video is silenced and the replacement is connected below.
- *
- * Units: times are rationals of the frame duration; volume is dB; position is in percent of the
- * frame height from the centre (+y up); with spatial conform "none", scale is relative to the
- * media's native pixel size, so the same numbers as the other formats apply.
- */
 
 import type { NleClip, NleTimeline } from './timeline';
 import { fileUrl, secondsToFrames, timebaseOf, xmlAttr } from './xml';
 
 export interface FcpxmlOptions {
-  /** File URL of the unpacked package folder, ending with "/". */
   rootUrl: string;
 }
 
@@ -28,7 +14,6 @@ interface SpineEntry {
   clip?: NleClip;
   offset: number;
   duration: number;
-  /** The element's own local time at its offset (its start), in timeline frames. */
   localStart: number;
   anchored: string[];
 }
@@ -40,7 +25,6 @@ export function toFcpxml(timeline: NleTimeline, options: FcpxmlOptions): string 
   const frameDuration = `${tb.frameNum}/${tb.frameDen}s`;
   const media = new Map(timeline.media.map((entry) => [entry.key, entry]));
 
-  // Resources: the sequence format, one format + asset per media file, the dissolve effect.
   let next = 1;
   const rid = () => `r${next++}`;
   const sequenceFormat = rid();
@@ -63,10 +47,9 @@ export function toFcpxml(timeline: NleTimeline, options: FcpxmlOptions): string 
   const dissolve = timeline.transitions.length ? rid() : '';
   if (dissolve) resources.push(`<effect id="${dissolve}" name="Cross Dissolve" uid="${CROSS_DISSOLVE_UID}"/>`);
 
-  // Sound of video clips: folded in when it plays the same file, otherwise connected separately.
   const clipsById = new Map<string, NleClip>();
   for (const track of [...timeline.videoTracks, ...timeline.audioTracks]) for (const clip of track.clips) clipsById.set(clip.id, clip);
-  const foldedSound = new Map<string, NleClip>(); // video clip id → its sound
+  const foldedSound = new Map<string, NleClip>();
   const silencedVideo = new Set<string>();
   for (const track of timeline.audioTracks) {
     for (const clip of track.clips) {
@@ -86,7 +69,6 @@ export function toFcpxml(timeline: NleTimeline, options: FcpxmlOptions): string 
     return `<adjust-volume amount="${round3(db ?? 0)}dB">${fades ? `<param name="amount">${fades}</param>` : ''}</adjust-volume>`;
   };
 
-  /** One clip element; `lane` set for connected clips; `offset` in its parent's local time. */
   const clipXml = (clip: NleClip, offset: number, lane: number | undefined, children = ''): string => {
     const entry = media.get(clip.media)!;
     const ref = assetIds.get(entry.key)!;
@@ -118,12 +100,11 @@ export function toFcpxml(timeline: NleTimeline, options: FcpxmlOptions): string 
     return `<${element} ${attrs}>${parts.join('')}${children}</${element}>`;
   };
 
-  // The spine: main-track clips and the gaps between them, covering the whole timeline.
   const spine: SpineEntry[] = [];
   let cursor = 0;
-  const mainClips = [...(timeline.videoTracks[0]?.clips ?? [])].sort((left, right) => left.startFrame - right.startFrame);
+  const mainClips = [...(timeline.videoTracks[timeline.mainVideoTrack]?.clips ?? [])].sort((left, right) => left.startFrame - right.startFrame);
   for (const clip of mainClips) {
-    if (clip.startFrame < cursor) continue; // overlapping main clips cannot share a storyline
+    if (clip.startFrame < cursor) continue;
     if (clip.startFrame > cursor) spine.push({ kind: 'gap', offset: cursor, duration: clip.startFrame - cursor, localStart: 0, anchored: [] });
     spine.push({ kind: 'clip', clip, offset: clip.startFrame, duration: clip.durationFrames, localStart: media.get(clip.media)?.kind === 'image' ? 0 : retimedStart(clip), anchored: [] });
     cursor = clip.startFrame + clip.durationFrames;
@@ -136,14 +117,14 @@ export function toFcpxml(timeline: NleTimeline, options: FcpxmlOptions): string 
     const parent = host(clip.startFrame);
     parent.anchored.push(clipXml(clip, parent.localStart + (clip.startFrame - parent.offset), lane));
   };
-  timeline.videoTracks.slice(1).forEach((track, index) => {
-    for (const clip of track.clips) connect(clip, index + 1);
+  timeline.videoTracks.forEach((track, index) => {
+    if (index !== timeline.mainVideoTrack) for (const clip of track.clips) connect(clip, index - timeline.mainVideoTrack);
   });
   timeline.audioTracks.forEach((track, index) => {
     for (const clip of track.clips) {
       const video = clip.linkedTo ? clipsById.get(clip.linkedTo) : undefined;
-      if (video && video.media === clip.media) continue; // folded into its video clip
-      connect(clip, -(index + 1));
+      if (video && video.media === clip.media) continue;
+      connect(clip, -(timeline.mainVideoTrack + index + 1));
     }
   });
 

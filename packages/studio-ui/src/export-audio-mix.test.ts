@@ -11,7 +11,6 @@ describe('导出软限幅', () => {
     expect(softClip(0.9)).toBeLessThan(1);
     expect(softClip(4)).toBeLessThan(1);
     expect(softClip(1e6)).toBeLessThanOrEqual(1);
-    // 峰越大结果越大:平顶会让两个不同的峰输出同一个值(信息被抹平=失真)
     expect(softClip(2)).toBeGreaterThan(softClip(1.2));
     expect(softClip(1.2)).toBeGreaterThan(softClip(1));
   });
@@ -25,9 +24,6 @@ describe('导出软限幅', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Speed → pitch-preserving pre-stretch (audio-clip path; narration segments share the seam)
-// ---------------------------------------------------------------------------
 
 import { MIX_CH, MIX_RATE, type MixPcmBuffer, mixAudioTrack } from './export-audio-mix';
 import type { TimeStretch } from './time-stretch';
@@ -77,7 +73,6 @@ describe('导出混音:变速走保音调拉伸', () => {
 
   it('speed=2 调用 stretch 一次,拿 [inSec,outSec) 的源 PCM,rate=speed;输出按时间线长度落位', async () => {
     const seen: { frames: number; rate: number; sampleRate: number }[] = [];
-    // Fake stretch: constant 0.5 for the stretched length (a real one keeps pitch; here we only check plumbing)
     const stretch: TimeStretch = async (i) => {
       seen.push({ frames: i.channels[0]!.length, rate: i.rate, sampleRate: i.sampleRate });
       const n = Math.round(i.channels[0]!.length / i.rate);
@@ -86,7 +81,6 @@ describe('导出混音:变速走保音调拉伸', () => {
     const buf = pcm(MIX_RATE * 2, () => 0.25);
     const mixed = await renderMix({ clips: [{ clip: { ...clip, speed: 2 }, buffer: buf }], totalSec: 2, stretch });
     expect(seen).toEqual([{ frames: MIX_RATE * 2, rate: 2, sampleRate: MIX_RATE }]);
-    // The 2 s clip at 2× occupies the first second only: stretched PCM inside, silence after.
     expect(mixed[MIX_CH * Math.round(MIX_RATE * 0.5)]).toBeCloseTo(0.5, 4);
     expect(mixed[MIX_CH * Math.round(MIX_RATE * 1.5)]).toBeCloseTo(0, 6);
   });
@@ -105,9 +99,6 @@ describe('导出混音:变速走保音调拉伸', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Whole-mix loudness: master gain + lookahead limiter
-// ---------------------------------------------------------------------------
 
 import { MasterLimiter } from './export-audio-mix';
 import { exportNeedsTimelineMix } from './client-export';
@@ -132,14 +123,12 @@ describe('whole-mix loudness master', () => {
   });
 
   it('never exceeds the ceiling, chunk boundaries included, and chunking does not change the result', () => {
-    // Loud bursts straddling chunk edges, +12 dB of master gain on top.
     const input = stereo(MIX_RATE * 2, (i) => (Math.floor(i / 3000) % 3 === 0 ? .9 : .1) * Math.sin(i / 5));
     const whole = run(new MasterLimiter(4), input, MIX_RATE * 2);
     const chunked = run(new MasterLimiter(4), input, 1000);
     expect(chunked.length).toBe(input.length);
     expect(peakOf(chunked)).toBeLessThanOrEqual(CEILING + 1e-6);
     for (let i = 0; i < whole.length; i += 53) expect(chunked[i]).toBeCloseTo(whole[i]!, 6);
-    // The limiter gains down rather than clipping: the loud bursts stay below the ceiling by a margin most of the time.
     let clamped = 0; for (const v of chunked) if (Math.abs(v) >= CEILING - 1e-6) clamped++;
     expect(clamped / chunked.length).toBeLessThan(.01);
   });

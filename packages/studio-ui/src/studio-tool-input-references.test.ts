@@ -83,7 +83,6 @@ describe('Studio tool input reference normalization', () => {
       { assetId: sibling, contentSig: 'b.mov:1:1', sig: 'b.mov:1:1', label: 'b', kind: 'video' as const, createdAt: 1 },
     ];
     expect(resolveLocalAssetReference('local:local_ef703761-8603-4562-25', pool)?.assetId).toBe(real);
-    // The shared 'local_ef' stem is far below the first-uuid-group bar — never guess between siblings.
     expect(resolveLocalAssetReference('local:local_ef', pool)).toBeNull();
     expect(resolveLocalAssetReference('up_totally-unrelated-id', pool)).toBeNull();
   });

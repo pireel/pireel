@@ -9,7 +9,7 @@ describe('EditorDocumentV2 render plan', () => {
     document.timeline.tracks[0]!.stackOrder = 2;
     document.timeline.tracks[0]!.clips = [{
       id: 'talk', kind: 'narrative', assetId: 'main', startFrame: 60, durationFrames: 120,
-      sourceInSec: 0, sourceOutSec: 4, properties: { treatment: 'full' }, enabled: true,
+      sourceInSec: 0, sourceOutSec: 4, properties: {}, enabled: true,
     }];
     document.timeline.tracks.push({
       id: 'broll', type: 'visual', role: 'broll', muted: false, hidden: false, locked: false,
@@ -40,7 +40,7 @@ describe('EditorDocumentV2 render plan', () => {
     document.assets.main = { id: 'main', kind: 'video', locator: { localSig: 'main' }, metadata: { durationSec: 3 } };
     document.timeline.tracks[0]!.clips = [{
       id: 'picture', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 90,
-      sourceInSec: 0, sourceOutSec: 3, properties: { treatment: 'full' }, enabled: true,
+      sourceInSec: 0, sourceOutSec: 3, properties: {}, enabled: true,
     }];
     document.timeline.tracks.push({
       id: 'captions', type: 'caption', role: 'managedCaptions', muted: false, hidden: false,
@@ -76,8 +76,8 @@ describe('EditorDocumentV2 render plan', () => {
 
   it('places framing at native starts and hands transitions over only at a real cut', () => {
     const shots: VideoShot[] = [
-      { id: 'a', srcStart: 0, srcEnd: 2, treatment: 'full' },
-      { id: 'b', srcStart: 2, srcEnd: 4, treatment: 'punch-in', transIn: { prevId: 'a', effect: 'fade', durationSec: 0.5 } },
+      { id: 'a', srcStart: 0, srcEnd: 2 },
+      { id: 'b', srcStart: 2, srcEnd: 4, crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }, transIn: { prevId: 'a', effect: 'fade', durationSec: 0.5 } },
     ];
     const placements = [
       { shotId: 'a', startSec: 1, endSec: 3 },
@@ -89,40 +89,45 @@ describe('EditorDocumentV2 render plan', () => {
     expect(transitionWindows(lane, shots, [placements[0]!, { ...placements[1]!, startSec: 3, endSec: 5 }])).toMatchObject([{ cut: 3 }]);
   });
 
-  it('switches framing at a real cut and glides only across one continuous take', () => {
-    // A jump cut (the source skips 8 → 20) with a punch-in: the new framing is there on the cut frame.
+  it('switches framing where a clip starts, on one continuous take too, and glides it only across a transition', () => {
     const jump: VideoShot[] = [
-      { id: 'a', srcStart: 0, srcEnd: 8, treatment: 'full' },
-      { id: 'b', srcStart: 20, srcEnd: 24, treatment: 'punch-in' },
+      { id: 'a', srcStart: 0, srcEnd: 8 },
+      { id: 'b', srcStart: 20, srcEnd: 24, crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } },
     ];
     const cut = videoFrameTimelineBody(jump, [{ shotId: 'a', startSec: 0, endSec: 8 }, { shotId: 'b', startSec: 8, endSec: 12 }]);
-    expect(cut).toMatch(/tl\.set\('#vidEl', \{ scale: 1\.221[^}]*\}, 8\);/);
-    expect(cut).not.toContain("tl.to('#vidEl'");
-    // The same take split only to reframe (8 → 8): the change still glides like a camera move.
+    expect(cut).toMatch(/tl\.set\(F, \{ [^}]*c: 1, cx: 0\.1[^}]*\}, 8\);/);
+    expect(cut).not.toContain('tl.to(F');
     const take: VideoShot[] = [
-      { id: 'a', srcStart: 0, srcEnd: 8, treatment: 'full' },
-      { id: 'b', srcStart: 8, srcEnd: 12, treatment: 'punch-in' },
+      { id: 'a', srcStart: 0, srcEnd: 8 },
+      { id: 'b', srcStart: 8, srcEnd: 12 },
     ];
-    const glide = videoFrameTimelineBody(take, [{ shotId: 'a', startSec: 0, endSec: 8 }, { shotId: 'b', startSec: 8, endSec: 12 }]);
-    expect(glide).toMatch(/tl\.to\('#vidEl', Object\.assign\(\{ duration: 0\.5, ease: 'power2\.inOut' \}, \{ scale: 1\.221/);
+    const boxed = videoFrameTimelineBody(take, [{ shotId: 'a', startSec: 0, endSec: 8 }, { shotId: 'b', startSec: 8, endSec: 12, box: { x: 0.5, y: 0, w: 0.5, h: 1 } }]);
+    expect(boxed).not.toContain('tl.to(F');
+    expect(boxed).toMatch(/tl\.set\(F, \{ bx: 0\.5[^}]*\}, 8\);/);
+    const zoomTake: VideoShot[] = [
+      { id: 'a', srcStart: 0, srcEnd: 8, crop: { x: 0, y: 0, w: 1, h: 1 } },
+      { id: 'b', srcStart: 8, srcEnd: 12, crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } },
+    ];
+    const spans = [{ shotId: 'a', startSec: 0, endSec: 8 }, { shotId: 'b', startSec: 8, endSec: 12 }];
+    const reframed = videoFrameTimelineBody(zoomTake, spans);
+    expect(reframed).not.toContain('tl.to(F');
+    expect(reframed).toMatch(/tl\.set\(F, \{ [^}]*c: 1, cx: 0\.1[^}]*\}, 8\);/);
+    const mixed = videoFrameTimelineBody(zoomTake, spans, [{ id: 'tr', start: 7.75, end: 8.25, cut: 8, effect: 'fade', dir: 'left' }]);
+    expect(mixed).toMatch(/tl\.to\(F, \{ duration: 0\.5, ease: 'power2\.inOut', bx: 0, by: 0, bw: 1, bh: 1, r: 0, c: 1, cx: 0\.1[^}]*\}, 7\.75\);/);
   });
 
   it('places the primary video box independently from source framing', () => {
-    const shots: VideoShot[] = [{ id: 'a', srcStart: 0, srcEnd: 2, treatment: 'punch-in' }];
+    const shots: VideoShot[] = [{ id: 'a', srcStart: 0, srcEnd: 2, crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } }];
     const body = videoFrameTimelineBody(shots, [{
       shotId: 'a', startSec: 0, endSec: 2, box: { x: 0.1, y: 0.2, w: 0.6, h: 0.6 },
     }]);
-    expect(body.match(/tl\.set\('#vidEl'/g)).toHaveLength(2);
-    expect(body).toContain("left: '10%'");
-    expect(body).toContain("top: '20%'");
-    expect(body).toContain("width: '60%'");
-    expect(body).toContain('scale: 1.221');
+    expect(body).toContain('tl.set(F, { bx: 0.1, by: 0.2, bw: 0.6, bh: 0.6, r: 0, c: 1, cx: 0.1, cy: 0.1, cw: 0.8, ch: 0.8 }, 0);');
   });
 
   it('treats an explicit placement list as authoritative instead of reviving omitted shots', () => {
     const shots: VideoShot[] = [
-      { id: 'stale', srcStart: 0, srcEnd: 2, treatment: 'full' },
-      { id: 'live', srcStart: 2, srcEnd: 4, treatment: 'punch-in' },
+      { id: 'stale', srcStart: 0, srcEnd: 2 },
+      { id: 'live', srcStart: 2, srcEnd: 4, crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } },
     ];
     expect(videoShotTimelineSpans(shots, [{ shotId: 'live', startSec: 5, endSec: 7 }])).toMatchObject([
       { clip: { id: 'live' }, editedStart: 5, editedEnd: 7 },

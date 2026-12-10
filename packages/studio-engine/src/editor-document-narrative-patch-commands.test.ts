@@ -7,7 +7,7 @@ function documentWithPartner(): EditorDocumentV2 {
   document.timeline.tracks[0]!.clips = [{
     id: 'talk', kind: 'narrative', assetId: 'main', startFrame: 45, durationFrames: 300,
     sourceInSec: 0, sourceOutSec: 10, enabled: true,
-    properties: { treatment: 'full', partnerBlockId: 'partner' },
+    properties: { partnerBlockId: 'partner' },
   }];
   document.timeline.tracks.push({
     id: 'graphics', type: 'graphics', role: 'graphics', muted: false, hidden: false, locked: false,
@@ -26,17 +26,17 @@ function documentWithPartner(): EditorDocumentV2 {
 }
 
 describe('V2 narrative patch command', () => {
-  it('patches framing in place and aligns its partner to native gap geometry', () => {
+  it('patches the placement in place and aligns its partner to native gap geometry', () => {
     const document = documentWithPartner();
+    const placement = { box: { x: 0, y: 0, w: 0.46, h: 1 }, crop: { x: 0.2, y: 0, w: 0.46, h: 1 } };
     const result = applyEditorCommand(document, {
       type: 'narrative.patch',
-      updates: [{ clipId: 'talk', patch: { framing: { treatment: 'split-l', size: 40 } } }],
+      updates: [{ clipId: 'talk', patch: { placement } }],
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.document.timeline.tracks[0]!.clips[0]).toMatchObject({
-      id: 'talk', startFrame: 45, durationFrames: 300,
-      properties: { treatment: 'split-l', treatSize: 40 },
+      id: 'talk', startFrame: 45, durationFrames: 300, ...placement,
     });
     expect(result.document.timeline.tracks[1]!.clips[0]).toMatchObject({
       id: 'partner', startFrame: 45, durationFrames: 300,
@@ -64,10 +64,10 @@ describe('V2 narrative patch command', () => {
     document.timeline.tracks[1]!.locked = true;
     const result = applyEditorCommand(document, {
       type: 'narrative.patch',
-      updates: [{ clipId: 'talk', patch: { framing: { treatment: 'split-r' } } }],
+      updates: [{ clipId: 'talk', patch: { placement: { box: { x: 0.5, y: 0, w: 0.5, h: 1 } } } }],
     });
     expect(result).toMatchObject({ ok: false, document, error: { code: 'track-locked', trackIds: ['graphics'] } });
-    expect(document.timeline.tracks[0]!.clips[0]).toMatchObject({ properties: { treatment: 'full' } });
+    expect(document.timeline.tracks[0]!.clips[0]).toMatchObject({ properties: {} });
   });
 
   it('changes the stable partner link and validates the referenced overlay identity', () => {
@@ -78,7 +78,7 @@ describe('V2 narrative patch command', () => {
     });
     const result = applyEditorCommand(document, {
       type: 'narrative.patch',
-      updates: [{ clipId: 'talk', patch: { framing: { treatment: 'split-r' }, partnerBlockId: 'other' } }],
+      updates: [{ clipId: 'talk', patch: { placement: { box: { x: 0.5, y: 0, w: 0.5, h: 1 } }, partnerBlockId: 'other' } }],
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;

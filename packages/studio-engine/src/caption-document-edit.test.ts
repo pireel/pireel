@@ -22,7 +22,7 @@ function captionFixture() {
   const composition = {
     ...emptyComposition(),
     video: { url: 'blob:main', durationSec: 5 },
-    shots: [{ id: 'main', srcStart: 0, srcEnd: 5, treatment: 'full' as const }],
+    shots: [{ id: 'main', srcStart: 0, srcEnd: 5 }],
     captionStyle: { color: '#ff0000', bg: '#000000' },
   };
   const document = compositionToEditorDocument({
@@ -43,16 +43,13 @@ describe('native caption lifecycle transaction', () => {
     expect(on.ok).toBe(true);
     if (!on.ok) return;
     const main = firstNarrativeAssetId(on.document)!;
-    // The agent corrected the main copy; the clip copy (every placed source is transcribed) is still raw.
     const corrected = applyCaptionTextEdits(transcript, [{ index: 0, text: 'ONE two three four' }]);
     const first = applyCaptionDocumentEdit({
       document: on.document, mainTranscript: corrected, clipTranscripts: { [main]: transcript },
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    // The main copy owns the first narrative asset: the correction lands instead of being overwritten.
     expect(first.document.semantics.transcripts[main]![0]!.cueTexts).toEqual({ '0:3': 'ONE two three four' });
-    // A second pass with the same inputs is a reference-level no-op (the workbench relays on identity).
     const rerun = applyCaptionDocumentEdit({
       document: first.document, mainTranscript: corrected, clipTranscripts: { [main]: transcript },
     });
@@ -71,7 +68,6 @@ describe('native caption lifecycle transaction', () => {
     const lane = (document: typeof on.document) => document.timeline.tracks.find((track) => track.id === document.semantics.managedCaptionTrackId)!.clips;
     const before = lane(on.document).length;
     expect(before).toBeGreaterThan(0);
-    // Nothing on the wire but the edit: the transcript inputs stay empty.
     const edited = applyCaptionDocumentEdit({
       document: on.document, mainTranscript: null, clipTranscripts: {},
       cueEdits: [{ assetId: main, index: 0, w0: 0, w1: 3, text: 'ONE two three four' }],
@@ -87,20 +83,16 @@ describe('native caption lifecycle transaction', () => {
     if (!removed.ok) return;
     expect(removed.document.semantics.transcripts[main]![0]!.cueTexts).toEqual({ '0:3': '' });
     expect(lane(removed.document)).toHaveLength(before - 1);
-    // A re-layout regenerates the cue boundaries; the removed cue stays removed.
     const relaid = applyCaptionDocumentEdit({ document: removed.document, relayout: true, mainTranscript: null, clipTranscripts: {} });
     expect(relaid.ok).toBe(true);
     if (!relaid.ok) return;
     expect(Object.values(relaid.document.semantics.transcripts[main]![0]!.cueTexts ?? {})).toContain('');
     expect(lane(relaid.document)).toHaveLength(before - 1);
-    // Re-extracting captions (a fresh transcript from ASR) is a new set: removals and copy edits are gone,
-    // the same way regenerating captions in a clip-based editor yields every caption again.
     const reextracted = applyCaptionDocumentEdit({ document: relaid.document, mainTranscript: transcript, clipTranscripts: {} });
     expect(reextracted.ok).toBe(true);
     if (!reextracted.ok) return;
     expect(reextracted.document.semantics.transcripts[main]![0]!.cueTexts).toBeUndefined();
     expect(lane(reextracted.document)).toHaveLength(before);
-    // An unknown asset is refused rather than silently ignored.
     const missing = applyCaptionDocumentEdit({
       document: on.document, mainTranscript: null, clipTranscripts: {}, cueEdits: [{ assetId: 'nope', index: 0, text: null }],
     });

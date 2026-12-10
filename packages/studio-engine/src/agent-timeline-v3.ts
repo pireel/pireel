@@ -1,43 +1,35 @@
 import { COLD_OPEN_MAX_SEC, introducedFindings } from './timeline-audit';
 import { isCaptionAnimation, CAPTION_ANIMATION_IDS, captionAnimationId } from '@pireel/studio-engine/caption-animations';
 import { DEFAULT_TRANSITION_SEC, maxTransitionFrames, transitionSlotAt } from '@pireel/studio-engine/editor-document/transitions';
-/**
- * Agent surface v3 — document-level tools in their published shape.
- *
- * Every tool here takes exactly what its schema in agent-surface-v3/schemas.ts describes (integer
- * timeline frames, `clipId`, `[inSec, outSec]` pairs, `items[]`) and returns an AgentTimelineOutcome.
- * They are pure functions of the document, so the same code runs in the studio tab (as an
- * `agent.timeline` transaction op), in the offline executor and in the server's transaction replay.
- * Browser-only concerns (transcribing, rendering frames, visual analysis) live in the tab runner
- * under the same tool names; nothing translates one tool into another any more.
- */
 
 import {
   applyEditorCommand,
   editorTimelineTotalFrames,
-  positiveDurationFrames,
   secondsToTimelineFrames,
-  timelineFramesToSeconds,
   type EditorCommandReceipt,
   type ClipPipLayout,
   type EditorDocumentV2,
+  type MediaTimelineClip,
+  type NarrativeTimelineClip,
   type TimelineClip,
 } from '@pireel/studio-engine/editor-document';
 import { CAPTION_PRESETS, getCaptionPreset } from '@pireel/studio-engine/caption-presets';
-import { refreshClipPipLayouts, setClipPipLayout } from '@pireel/studio-engine/pip-layout';
-import { CUT_TRANSITION_EFFECTS, DIRECTIONAL_TRANSITIONS, MAX_TRANSITION_SEC, PLACE_ANCHORS, SHOT_TREATMENTS, ZOOM_PRESETS, ZOOM_SCALE_MAX, ZOOM_SCALE_MIN, applyBlockPlacement, blockId, blockKind, isSentenceCaption, placementFramingNotes, renderBlock, shotFilterCss, videoShotTimelineSpans, zoneOf, type Block, type Composition, type CutTransitionEffect, type ShotFilter, type TransitionDirection, type VideoShot } from '@pireel/studio-engine/composition-core';
+import { cutawayLayout, setCutawayLayout } from '@pireel/studio-engine/pip-layout';
+import { clipCutout, cutOutCopy, setClipCutout } from '@pireel/studio-engine/clip-cutout';
+import { moveClipBeside } from '@pireel/studio-engine/track-stack';
+import { CUT_TRANSITION_EFFECTS, DIRECTIONAL_TRANSITIONS, PLACE_ANCHORS, applyBlockPlacement, blockId, blockKind, isSentenceCaption, placementFramingNotes, renderBlock, zoneOf, type Block, type CaptionStyle, type CutTransitionEffect, type ShotFilter, type TransitionDirection } from '@pireel/studio-engine/composition-core';
 import { applyCanvasDocumentEdit } from '@pireel/studio-engine/canvas-document-edit';
 import { applyCaptionDocumentEdit, captionPatchBreaksLines } from '@pireel/studio-engine/caption-document-edit';
-import { applyCompositionLayout, applyShotFramingInput, canvasSizeFollowingFirstVideo, canvasSizeFromInput } from '@pireel/studio-engine/editing-primitives';
+import { applyCompositionLayout, canvasSizeFollowingFirstVideo, canvasSizeFromInput } from '@pireel/studio-engine/editing-primitives';
+import { cornerPlacement, defaultCrop, describePlacement, fittedPlacement, fullPlacement, halfPlacement, normalizePlacement, placementAt, withPlacementKey, zoomedPlacement, type ClipPlacement, type CornerPosition, type HalfSide, type PictureRect, type PlacementKey } from '@pireel/studio-engine/placement';
+import { CAMERA_MOVES, CAMERA_MOVE_SCALE_MAX, CAMERA_MOVE_SCALE_MIN, cameraMoveKeys, type CameraMovePreset } from '@pireel/studio-engine/camera-move';
 import { applyLayoutDocumentEdit } from '@pireel/studio-engine/layout-document-edit';
-import { applyMediaCropInput, applyMediaTransformInput } from '@pireel/studio-engine/media-framing-edit';
 import { applyNarrationDocumentEdit } from '@pireel/studio-engine/narration-document-edit';
 import { applyNarrationSplitCommands, normalizeNarrationSplitPoints } from '@pireel/studio-engine/editor-document/commands/narration-split';
 import { applyOverlayDocumentEdits, removeOverlayDocumentClips } from '@pireel/studio-engine/overlay-document-edit';
-import { applyVideoClipSettingsPatches, mediaVideoClipEntries } from '@pireel/studio-engine/media-video-edit';
+import { applyVideoClipSettingsPatches } from '@pireel/studio-engine/media-video-edit';
 import { duplicateOverlayDocumentClip, retimeOverlayDocumentClip } from '@pireel/studio-engine/overlay-track-edit';
 import { blockInItsBox } from '@pireel/studio-engine/assemble';
-import { editorDocumentRenderPlan } from '@pireel/studio-engine/editor-document/render-plan';
 import { firstNarrativeAssetId, freeOverlayStackOrder, narrativeAtTimelineSecond, primaryNarrativeClips } from '@pireel/studio-engine/editor-document/read-model';
 import { projectNarrativeShots, projectOverlayBlockById } from '@pireel/studio-engine/editor-document/legacy-projection';
 import { documentCaptionsOn, documentCaptionStyle } from '@pireel/studio-engine/editor-document/caption-state';
@@ -45,17 +37,17 @@ import { clipCapabilityContext, clipFieldRefusal } from '@pireel/studio-engine/a
 import { listDocumentAddressedWords, resolveDocumentWordIds, sourceSpanFrames } from '@pireel/studio-engine/editor-document/transcript-address';
 import { patchNarrativeClips } from '@pireel/studio-engine/editor-document/commands/narrative-patch';
 import { projectDocumentToComposition } from '@pireel/studio-engine/project-document';
-import { STUDIO_AGENT_EXECUTION_LIMITS } from '@pireel/studio-engine/agent-execution-budget';
 import { boundCaptionSourceAssetId } from '@pireel/studio-engine/editor-document/commands/managed-captions';
 import { type AsrSegment, applyCaptionTranslations, type CaptionTranslationItem, clearCaptionTranslations, desegmentCues } from '@pireel/studio-engine/build-blocks';
 import { applyCaptionTextEdits } from '@pireel/studio-engine/caption-text-edit';
 import { resolveCaptionSentenceEdits } from '@pireel/studio-engine/caption-sentence-edit';
 import { captionYPctForCanvas } from '@pireel/studio-engine/delivery-safety';
 import { isDisplayTextFontId } from '@pireel/studio-engine/display-text-presets';
-import { resolveWebFontReference, webFontCatalogHint } from '@pireel/studio-engine/font-library';
+import { resolveFontReference, webFontCatalogHint } from '@pireel/studio-engine/font-library';
 import { packStorySpine } from '@pireel/studio-engine/story-spine';
 import { planNarrationScriptSegments, planScriptCaptionSegments, splitScriptLines } from '@pireel/studio-engine/script-captions';
 import { narrationRowMarks } from '@pireel/studio-engine/trim';
+import { speakerOf, transcriptSpeakers } from '@pireel/studio-engine/speaker-voices';
 import { applyWordDecorations, type WordDecorationPatch } from '@pireel/studio-engine/word-decorations';
 import { phraseWordIndexes, rowWords } from '@pireel/studio-engine/caption-highlights';
 import { joinWords } from '@pireel/studio-engine/caption-fx';
@@ -63,7 +55,13 @@ import { applyWordMasks, groupWordsByAsset, maskWordsSummary, parseMaskWordsInpu
 import { applyComponentValues, blockPropsReadback, componentSchemaOf, componentValuesView, componentPropertyInputError } from '@pireel/studio-engine/component-schema';
 import { dataEditFields, setDataEditText } from '@pireel/studio-engine/component-props';
 import { placeGraphicsV3, setConfirmListV3, setLookV3 } from '@pireel/studio-engine/look-tools';
+import { captionTemplateCandidate, captionTemplatePropsPatch } from '@pireel/studio-engine/caption-template-tools';
+import { captionTemplateView } from '@pireel/studio-engine/caption-template';
 import { isComponentPropertyValue } from '@pireel/studio-engine/component-property-input';
+import { CLIP_COLOR_FIELDS, clipColorOf, clipColorPatch, describeColor } from '@pireel/studio-engine/agent-surface-v3/clip-color';
+import { normalizeColor } from '@pireel/studio-engine/color-grade';
+import { describePortrait, normalizePortrait, PORTRAIT_KEYS } from '@pireel/studio-engine/portrait';
+import { describePictureEffects, normalizePictureEffects, pictureEffectsProblem } from '@pireel/studio-engine/picture-effects';
 import type { TranscriptSegment } from '@pireel/studio-engine/project-dto';
 import {
   type AgentTimelineOutcome,
@@ -86,26 +84,21 @@ import {
   updateTexts,
 } from '@pireel/studio-engine/agent-timeline';
 
-/* ================================ shared ================================ */
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const isFrame = (value: unknown, min = 0): value is number => Number.isInteger(value) && (value as number) >= min;
 const framesToSec = (frames: number, fps: number): number => frames / fps;
-const r1 = (x: number) => Math.round(x * 10) / 10;
 
 type OverlayKind = 'graphic' | 'text' | 'caption';
 const OVERLAY_KINDS: ReadonlySet<string> = new Set<OverlayKind>(['graphic', 'text', 'caption']);
 const isOverlayClip = (clip: TimelineClip): boolean => OVERLAY_KINDS.has(clip.kind);
 const isVideoClip = (document: EditorDocumentV2, clip: TimelineClip): boolean =>
   (clip.kind === 'narrative' || clip.kind === 'media') && document.assets[clip.assetId]?.kind === 'video';
+const isPictureClip = (document: EditorDocumentV2, clip: TimelineClip): boolean =>
+  isVideoClip(document, clip) || (clip.kind === 'media' && document.assets[clip.assetId]?.kind === 'image');
 
-const allVideoShots = (document: EditorDocumentV2): VideoShot[] => [
-  ...projectNarrativeShots(document),
-  ...mediaVideoClipEntries(document).map((entry) => entry.shot),
-];
 const blockName = (block: Block): string => block.label?.slice(0, 10) || blockKind(block);
 
-/** Convert one v3 clip row (frames, pairs) to the placement row the engine's placer reads. */
 const LEGACY_CLIP_KEYS = ['startSec', 'durationSec', 'sourceInSec', 'sourceOutSec', 'fadeInSec', 'fadeOutSec', 'muted', 'toTrackId'] as const;
 
 function clipRowToPlacement(document: EditorDocumentV2, row: Input, index: number, fps: number, path: string): Input | AgentTimelineOutcome {
@@ -116,9 +109,6 @@ function clipRowToPlacement(document: EditorDocumentV2, row: Input, index: numbe
   const { startFrame, durationFrames, source, words, fades, mute, ...rest } = row;
   const item: Input = { ...rest };
   if (words !== undefined) {
-    // A passage chosen from the transcript is placed by the ids of its first and last word: the
-    // engine looks the source seconds up, the model copies ids it has seen and never does the
-    // arithmetic (the largest correctness risk in transcript-driven cuts).
     if (source !== undefined) return fail('invalid_value', { path: `${path}[${index}].words`, fix: 'Pass either source [inSec, outSec] or words [firstWordId, lastWordId], not both.' });
     const ids = Array.isArray(words) ? words.filter((id): id is string => typeof id === 'string' && !!id.trim()).map((id) => id.trim()) : [];
     if (!ids.length || ids.length > 2) return fail('invalid_value', { path: `${path}[${index}].words`, value: words, fix: 'words is [firstWordId, lastWordId] (or one id for a single word) from get_transcript {granularity:"words"}.' });
@@ -134,8 +124,6 @@ function clipRowToPlacement(document: EditorDocumentV2, row: Input, index: numbe
     if (!(end > start)) return fail('invalid_value', { path: `${path}[${index}].words`, fix: 'The last word must end after the first word starts.' });
     item.sourceInSec = start;
     item.sourceOutSec = end;
-    // A spoken passage chosen by its words is speech: it goes back on the story spine unless the
-    // call names another lane (left to the default it lands muted on a B-roll lane).
     if (!string(item.role) && !string(item.trackId) && document.assets[assetId]?.kind === 'video') item.role = 'primary';
   }
   if (startFrame !== undefined) {
@@ -166,7 +154,6 @@ function clipRowToPlacement(document: EditorDocumentV2, row: Input, index: numbe
 const isOutcome = (value: unknown): value is AgentTimelineOutcome =>
   typeof value === 'object' && value !== null && 'ok' in (value as Record<string, unknown>);
 
-/* ================================ clips ================================ */
 
 function duplicateGraphic(document: EditorDocumentV2, clipId: string, startFrame: number | undefined): AgentTimelineOutcome & { newClipId?: string } {
   const found = locatedClip(document, clipId);
@@ -176,9 +163,6 @@ function duplicateGraphic(document: EditorDocumentV2, clipId: string, startFrame
   const at = framesToSec(atFrame, document.canvas.fps);
   const newClipId = blockId('ai');
   const stackOrder = freeOverlayStackOrder(document, atFrame, found.clip.durationFrames, block.trackIndex);
-  // Stack order is shared across visual, graphics and caption lanes: a B-roll lane can sit at the
-  // order the graphic wants. Only a graphics lane may take the copy; otherwise a new one is minted
-  // at that order (the same rule insert_clips applies).
   const target = found.clip.kind === 'caption'
     ? found.track
     : document.timeline.tracks.find((track) => track.type === 'graphics' && track.stackOrder === stackOrder);
@@ -193,12 +177,6 @@ function duplicateGraphic(document: EditorDocumentV2, clipId: string, startFrame
   return { ...mutation(edit.document, `Duplicated "${blockName(block)}"`, edit.receipts, { newClipId }), newClipId };
 }
 
-/**
- * Refuses a placement that leaves the edit structurally wrong, where the call that caused it can
- * still be told what to do instead. Seen in a real one-click edit: the recording was added onto the
- * story spine over the speech already there (a passage then played twice, with a sliver of the old
- * clip between), and again onto the B-roll lane over itself.
- */
 function placementFault(before: EditorDocumentV2, after: EditorDocumentV2, mode: 'overwrite' | 'ripple'): AgentTimelineOutcome | null {
   const introduced = introducedFindings(before, after, ['spine-repeat', 'self-overlay']).filter((finding) => finding.severity === 'error');
   const overlay = introduced.filter((finding) => finding.code === 'self-overlay');
@@ -218,14 +196,22 @@ function placementFault(before: EditorDocumentV2, after: EditorDocumentV2, mode:
   });
 }
 
-export function addClipsV3(document: EditorDocumentV2, input: Input, mode: 'overwrite' | 'ripple'): AgentTimelineOutcome {
+function overTheSpeaker(document: EditorDocumentV2, clipId: string): boolean {
+  const spineId = document.semantics.primaryNarrativeTrackId;
+  const found = locatedClip(document, clipId);
+  if (!found || found.clip.kind !== 'media' || found.track.type !== 'visual' || found.track.id === spineId) return false;
+  const spine = document.timeline.tracks.find((track) => track.id === spineId);
+  const from = found.clip.startFrame;
+  const to = from + found.clip.durationFrames;
+  return !!spine && !spine.hidden && spine.clips.some((clip) => clip.kind === 'narrative' && clip.enabled && clip.startFrame < to && clip.startFrame + clip.durationFrames > from);
+}
+
+function addClipsV3(document: EditorDocumentV2, input: Input, mode: 'overwrite' | 'ripple'): AgentTimelineOutcome {
   const fps = document.canvas.fps;
   let next = document;
   const receipts: EditorCommandReceipt[] = [];
   const data: Record<string, unknown> = {};
   const summaries: string[] = [];
-  // Host-resolved catalog records for ids not yet registered in this output (library and official
-  // media placed straight from a search result).
   if (Array.isArray(input.placementAssets) && input.placementAssets.length) {
     const missing = (input.placementAssets as Input[]).filter((asset) => typeof asset.id === 'string' && !next.assets[asset.id as string]);
     if (missing.length) {
@@ -252,10 +238,14 @@ export function addClipsV3(document: EditorDocumentV2, input: Input, mode: 'over
   }
   if (Array.isArray(input.clips) && input.clips.length) {
     const rows: Input[] = [];
+    const pips: unknown[] = [];
     for (const [index, raw] of (input.clips as Input[]).entries()) {
-      const row = clipRowToPlacement(next, (raw ?? {}) as Input, index, fps, 'clips');
+      const { pip, ...rest } = (raw ?? {}) as Input;
+      if (pip !== undefined && rest.box !== undefined) return fail('conflicting_fields', { path: `clips[${index}]`, fields: ['pip', 'box'], fix: 'pip lays the picture out with the speaker; a box places it yourself. Send one.' });
+      const row = clipRowToPlacement(next, rest, index, fps, 'clips');
       if (isOutcome(row)) return row;
       rows.push(row);
+      pips.push(pip);
     }
     const call: Input = { clips: rows };
     if (input.includeLinked === false) call.includeLinked = false;
@@ -269,10 +259,27 @@ export function addClipsV3(document: EditorDocumentV2, input: Input, mode: 'over
     if (fault) return fault;
     next = placed.document;
     receipts.push(...(placed.receipts ?? []));
-    Object.assign(data, placed.data as Record<string, unknown>);
+    const { rowClipIds, ...placedData } = placed.data as Record<string, unknown>;
+    Object.assign(data, placedData);
     summaries.unshift(placed.summary ?? '');
-    // Speech placed on the story spine (a restored passage, say) gets its caption rows too, the
-    // way removing spine clips relays them; shifting the existing cues alone leaves it uncaptioned.
+    const windows: { clipId: string; layout: string }[] = [];
+    for (const [index, clipId] of ((rowClipIds as string[] | undefined) ?? []).entries()) {
+      const pip = pips[index] as Input | undefined;
+      const asked = pip !== undefined;
+      if (asked && (!pip || typeof pip !== 'object' || pip.layout === 'none')) continue;
+      if (!asked && (rows[index]!.box !== undefined || !overTheSpeaker(next, clipId))) continue;
+      const layout = asked
+        ? { layout: pip.layout, ...(pip.position !== undefined ? { position: pip.position } : {}), ...(pip.size !== undefined ? { size: pip.size } : {}) } as ClipPipLayout
+        : { layout: 'presenter' } as ClipPipLayout;
+      const laid = setCutawayLayout(next, { clipId, layout });
+      if (!laid.ok) return fail(`clips[${index}].pip: ${laid.error}`, { path: `clips[${index}].pip` });
+      next = laid.document;
+      windows.push({ clipId, layout: cutawayLayout(next, clipId)?.layout ?? layout.layout });
+    }
+    if (windows.length) {
+      data.layouts = windows;
+      summaries.push(`the speaker sits in a window beside ${windows.length} picture${windows.length === 1 ? '' : 's'} (${windows.map((entry) => `${entry.clipId}: ${entry.layout}`).join(', ')}); a presenter picture is on a lane under the talk; pip {layout:'none'} on a row keeps a picture full frame over the speaker`);
+    }
     const spine = next.timeline.tracks.find((track) => track.id === next.semantics.primaryNarrativeTrackId);
     const createdIds = new Set(Array.isArray(data.clipIds) ? data.clipIds as string[] : []);
     if (next.semantics.managedCaptionTrackId && spine?.clips.some((clip) => createdIds.has(clip.id))) {
@@ -286,7 +293,7 @@ export function addClipsV3(document: EditorDocumentV2, input: Input, mode: 'over
   return mutation(next, summaries.filter(Boolean).join('; '), receipts, data);
 }
 
-export function moveClipsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function moveClipsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const items = Array.isArray(input.items) ? (input.items as Input[]) : [];
   if (!items.length) return fail('items is required', { fix: 'Pass items: [{clipId, startFrame, trackId?}].' });
   let next = document;
@@ -296,33 +303,43 @@ export function moveClipsV3(document: EditorDocumentV2, input: Input): AgentTime
     const clipId = string(item.clipId);
     const found = clipId ? locatedClip(next, clipId) : undefined;
     if (!found) return fail(`items[${index}] clip not found: ${clipId ?? ''}`);
+    const beside = string(item.above) ?? string(item.below);
+    if (beside !== undefined) {
+      if (string(item.above) && string(item.below)) return fail('conflicting_fields', { path: `items[${index}]`, fields: ['above', 'below'], fix: 'Name one lane: above or below.' });
+      if (string(item.trackId)) return fail('conflicting_fields', { path: `items[${index}]`, fields: ['trackId', string(item.above) ? 'above' : 'below'], fix: 'trackId names the lane itself; above / below name the lane it goes next to. Send one.' });
+      if (!next.timeline.tracks.some((track) => track.id === beside && track.type !== 'audio')) return fail('unknown_id', { path: `items[${index}].${string(item.above) ? 'above' : 'below'}`, value: beside, fix: 'Name a picture, graphics or talk lane from get_state.' });
+      const moved = moveClipBeside(next, found.clip.id, beside, string(item.above) ? 'above' : 'below');
+      if (moved === next && found.track.id !== beside && !(found.clip.kind === 'media' || found.clip.kind === 'graphic')) return fail('invalid_value', { path: `items[${index}].clipId`, fix: 'above / below move a picture or graphic clip between lanes; a talk or audio clip keeps its lane.' });
+      next = moved;
+      if (item.startFrame === undefined) continue;
+    }
+    const again = beside !== undefined ? locatedClip(next, found.clip.id) : found;
+    if (!again) return fail(`items[${index}] clip not found: ${clipId ?? ''}`);
     if (!isFrame(item.startFrame)) return fail(`items[${index}].startFrame must be an integer frame ≥ 0`);
-    if (isOverlayClip(found.clip) && !string(item.trackId)) {
-      const edit = retimeOverlayDocumentClip({ document: next, clipId: found.clip.id, startSec: framesToSec(item.startFrame, next.canvas.fps) });
+    if (isOverlayClip(again.clip) && !string(item.trackId)) {
+      const edit = retimeOverlayDocumentClip({ document: next, clipId: again.clip.id, startSec: framesToSec(item.startFrame, next.canvas.fps) });
       if (!edit.ok) return fail(edit.error.message, { code: edit.error.code, trackIds: edit.error.trackIds });
       next = edit.document;
       receipts.push(...edit.receipts);
       continue;
     }
     const spineId = next.semantics.primaryNarrativeTrackId;
-    const onSpine = found.track.id === spineId && (!string(item.trackId) || string(item.trackId) === spineId);
+    const onSpine = again.track.id === spineId && (!string(item.trackId) || string(item.trackId) === spineId);
     const moved = applyEditorCommand(next, {
-      type: 'clip.move', trackId: found.track.id, clipId: found.clip.id,
+      type: 'clip.move', trackId: again.track.id, clipId: again.clip.id,
       startFrame: item.startFrame,
       ...(string(item.trackId) ? { toTrackId: string(item.trackId) } : {}),
       includeLinked: input.includeLinked !== false,
     });
     if (!moved.ok) return fail(moved.error.message, moved.error);
-    // On the story spine a move is a reorder: the clip lands before the first spine clip starting at
-    // or after its new start, and the spine closes up, so it never leaves a hole or covers a shot.
-    next = onSpine ? packStorySpine(moved.document, found.clip.id) : moved.document;
+    next = onSpine ? packStorySpine(moved.document, again.clip.id) : moved.document;
     receipts.push(moved.receipt);
   }
-  return mutation(next, `Moved ${items.length} clip${items.length === 1 ? '' : 's'}`, receipts);
+  const lanes = Object.fromEntries(items.map((raw) => string((raw as Input).clipId)).filter((id): id is string => !!id).map((id) => [id, locatedClip(next, id)?.track.id]));
+  return mutation(next, `Moved ${items.length} clip${items.length === 1 ? '' : 's'}`, receipts, { trackIds: lanes });
 }
 
-/** Replace a clip's media while keeping its slot: timing, framing, level, fades and keyframes stay. */
-export function swapClipMediaV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function swapClipMediaV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const clipId = string(input.clipId);
   const assetId = string(input.assetId);
   if (!clipId) return fail('missing_field', { path: 'clipId', fix: 'Pass the clip whose media should change.' });
@@ -337,7 +354,7 @@ export function swapClipMediaV3(document: EditorDocumentV2, input: Input): Agent
   return mutation(swapped.document!, `Swapped the media on ${clipId}`, [], { clipId, assetId, frames: after ? [after.startFrame, after.startFrame + after.durationFrames] : undefined, ...span });
 }
 
-export function removeClipsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function removeClipsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const clipIds = Array.isArray(input.clipIds) ? [...new Set(input.clipIds.map(string).filter((id): id is string => !!id))] : [];
   if (!clipIds.length) return fail('clipIds is required');
   let next = document;
@@ -367,9 +384,6 @@ export function removeClipsV3(document: EditorDocumentV2, input: Input): AgentTi
     receipts.push(removed.receipt);
   }
   if (byTrack.has(document.semantics.primaryNarrativeTrackId)) {
-    // The story spine has no gaps: what follows a removed spine clip plays earlier. Only the spine
-    // moves — speech, captions and graphics keep their timeline positions (ripple_delete_ranges is
-    // the edit that takes a span out of every lane).
     next = packStorySpine(next);
     const relaid = applyEditorCommand(next, { type: 'captions.relay' });
     if (!relaid.ok) return fail(relaid.error.message, relaid.error);
@@ -385,7 +399,7 @@ export function removeClipsV3(document: EditorDocumentV2, input: Input): AgentTi
   });
 }
 
-export function splitClipsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function splitClipsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const items = Array.isArray(input.items) ? (input.items as Input[]) : [];
   if (!items.length) return fail('items is required', { fix: 'Pass items: [{clipId?, atFrame}].' });
   const fps = document.canvas.fps;
@@ -406,7 +420,7 @@ export function splitClipsV3(document: EditorDocumentV2, input: Input): AgentTim
   const created: string[] = [];
   if (spinePoints.length) {
     if (!primaryNarrativeClips(next).length) return fail('no story-spine footage to split');
-    const points = normalizeNarrationSplitPoints(spinePoints, STUDIO_AGENT_EXECUTION_LIMITS.splitPointsPerCall);
+    const points = normalizeNarrationSplitPoints(spinePoints);
     if ('error' in points) return fail(points.error);
     const command = applyNarrationSplitCommands(next, points);
     if (!command.ok) return fail(command.error.message, { code: command.error.code, trackIds: command.error.trackIds });
@@ -429,7 +443,7 @@ export function splitClipsV3(document: EditorDocumentV2, input: Input): AgentTim
   });
 }
 
-export function rippleDeleteRangesV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function rippleDeleteRangesV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const raw = Array.isArray(input.ranges) ? (input.ranges as unknown[]) : [];
   if (!raw.length) return fail('ranges is required', { fix: 'Pass ranges: [[fromFrame, toFrame), …].' });
   const parsed: Array<[number, number]> = [];
@@ -460,7 +474,6 @@ export function rippleDeleteRangesV3(document: EditorDocumentV2, input: Input): 
   return mutation(edit.document, `Cut ${clamped.length} range${clamped.length === 1 ? '' : 's'}, ${removedFrames} frames removed`, edit.receipts, { ranges: clamped, removedFrames });
 }
 
-/* ============================== properties ============================== */
 
 function setComponentProps(document: EditorDocumentV2, clipId: string, pairs: unknown): AgentTimelineOutcome {
   const rows = Array.isArray(pairs) ? (pairs as unknown[]) : [];
@@ -501,13 +514,14 @@ function setComponentTexts(document: EditorDocumentV2, clipId: string, pairs: un
   return mutation(edit.document, `Set ${rows.length} text${rows.length === 1 ? '' : 's'} on "${blockName(block)}"`, edit.receipts, { clipId, texts: dataEditFields(innerHtml) });
 }
 
-export function setClipPropertiesV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function setClipPropertiesV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const items = Array.isArray(input.items) ? (input.items as Input[]) : [];
   if (!items.length) return fail('items is required', { fix: 'Pass items: [{clipId, …properties}].' });
   const fps = document.canvas.fps;
   let next = document;
   const receipts: EditorCommandReceipt[] = [];
   const notes: string[] = [];
+  const copies: Array<{ of: string; clipId: string; trackId: string }> = [];
   let changes = 0;
   const step = (outcome: AgentTimelineOutcome): AgentTimelineOutcome | null => {
     if (!outcome.ok) return outcome;
@@ -522,12 +536,10 @@ export function setClipPropertiesV3(document: EditorDocumentV2, input: Input): A
     if (!clipId) return fail(`items[${index}].clipId is required`);
     const found = locatedClip(next, clipId);
     if (!found) return fail(`items[${index}] clip not found: ${clipId}`);
-    const kind = found.clip.kind;
     const overlay = isOverlayClip(found.clip);
     const video = isVideoClip(next, found.clip);
     let failed: AgentTimelineOutcome | null = null;
 
-    // The capability table decides what this kind takes; the code below only knows how to apply it.
     const capability = clipCapabilityContext(next, found.clip);
     for (const key of Object.keys(item)) {
       if (key === 'clipId' || item[key] === undefined) continue;
@@ -577,16 +589,50 @@ export function setClipPropertiesV3(document: EditorDocumentV2, input: Input): A
     }
     if (item.filter && typeof item.filter === 'object') {
       const f = item.filter as Input;
-      const filter: ShotFilter = {
+      const patch = clipColorPatch(next, clipColorOf(found.clip), {
         ...(isFiniteNumber(f.brightness) ? { brightness: f.brightness } : {}),
         ...(isFiniteNumber(f.contrast) ? { contrast: f.contrast } : {}),
         ...(isFiniteNumber(f.saturate) ? { saturate: f.saturate } : {}),
-      };
-      const css = shotFilterCss(filter);
-      const native = applyVideoClipSettingsPatches(next, [{ clipId, patch: { filter: css === 'none' ? null : filter } }]);
+      }, null);
+      const filter = 'color' in patch ? patch.color : null;
+      const native = applyVideoClipSettingsPatches(next, [{ clipId, patch: { filter } }]);
       if (!native.ok) return fail(native.error, native.data);
       next = native.document; changes += 1;
-      notes.push(css === 'none' ? `reset the colour grade on ${clipId}` : `graded ${clipId}: ${css}`);
+      notes.push(filter ? `graded ${clipId}: ${describeColor(filter)}` : `reset the colour grade on ${clipId}`);
+    }
+    if (item.portrait !== undefined) {
+      const given = item.portrait as Input | null;
+      if (!given || typeof given !== 'object' || Array.isArray(given)) return fail(`items[${index}].portrait is {blur, smooth, blemish}, each 0–1`);
+      const current = clipColorOf(found.clip);
+      const merged: Input = { ...(current?.portrait ?? {}) };
+      for (const [key, value] of Object.entries(given)) {
+        if (!(PORTRAIT_KEYS as readonly string[]).includes(key)) return fail('unknown_field', { path: `items[${index}].portrait.${key}`, fix: `portrait takes ${PORTRAIT_KEYS.join(', ')}` });
+        if (!isFiniteNumber(value) || value < 0 || value > 1) return fail(`items[${index}].portrait.${key} is a number 0–1`);
+        merged[key] = value;
+      }
+      const look = normalizePortrait(merged);
+      const { portrait: _old, ...grade } = current ?? {};
+      const filter = normalizeColor({ ...grade, ...(look ? { portrait: look } : {}) });
+      const native = applyVideoClipSettingsPatches(next, [{ clipId, patch: { filter } }]);
+      if (!native.ok) return fail(native.error, native.data);
+      next = native.document; changes += 1;
+      notes.push(look ? `${clipId} portrait: ${describePortrait(look)}; the desktop app renders it on this computer (preview, inspect_timeline and export), the browser shows the clip without it` : `${clipId} has no portrait effects now`);
+    }
+    if (typeof item.cutout === 'boolean') {
+      if (found.clip.kind === 'narrative') {
+        if (!item.cutout) return fail('invalid_value', { path: `items[${index}].cutout`, fix: 'A story-spine clip is never cut out itself. cutout true makes a cut-out copy of it on a lane over the talk, an ordinary clip from then on: remove that copy with remove_clips.' });
+        const copy = cutOutCopy(next, clipId);
+        if (!copy.ok) return fail(copy.error, { path: `items[${index}].cutout` });
+        next = copy.document; changes += 1;
+        copies.push({ of: clipId, clipId: copy.clipId, trackId: copy.trackId });
+        notes.push(`${copy.clipId} on ${copy.trackId} is a cut-out copy of ${clipId} (its people only), an ordinary clip on a lane over the talk: what lies on the lanes between the talk and it shows behind the people, and it is moved, trimmed, changed (select_objects) or removed like any clip`);
+      } else {
+        const objects = clipCutout(found.clip)?.objects;
+        const cut = setClipCutout(next, clipId, item.cutout ? { people: true, ...(objects ? { objects } : {}) } : null);
+        if (!cut.ok) return fail(cut.error, { path: `items[${index}].cutout` });
+        next = cut.document; changes += 1;
+        notes.push(item.cutout ? `${clipId} shows only its people${objects ? ' and its chosen objects' : ''} now; what lies under it shows around them` : `${clipId} shows its whole picture again`);
+      }
     }
     const common: Input = { clipId };
     if (typeof item.enabled === 'boolean') common.enabled = item.enabled;
@@ -594,9 +640,6 @@ export function setClipPropertiesV3(document: EditorDocumentV2, input: Input): A
     if (item.box !== undefined) {
       if (!mediaBox(item.box)) return fail(`items[${index}].box must be a positive normalized rect inside the canvas`);
       if (overlay) {
-        // A box set by hand is the new layout: the piece lays out in it again, so the geometry an
-        // earlier fit wrote (its layout rect and scale) must not carry over and shrink it. It is also a
-        // deliberate placement, as place_graphics fit:false: the program no longer moves or scales it.
         const edit = applyOverlayDocumentEdits({ document: next, updates: [{ clipId, block: { box: mediaBox(item.box)!, contentBox: undefined, scale: undefined, fitScale: undefined, autoFit: false } }] });
         if (!edit.ok) return fail(edit.error.message, { code: edit.error.code, trackIds: edit.error.trackIds });
         next = edit.document; receipts.push(...edit.receipts); changes += 1;
@@ -618,64 +661,226 @@ export function setClipPropertiesV3(document: EditorDocumentV2, input: Input): A
       const motion = item.motion as Input;
       const speed = motion && isFiniteNumber(motion.speed) ? motion.speed : undefined;
       const delaySec = motion && isFiniteNumber(motion.delaySec) ? motion.delaySec : undefined;
-      if (speed === undefined && delaySec === undefined) return fail(`items[${index}].motion needs speed and/or delaySec`);
+      const off = motion && typeof motion.off === 'boolean' ? motion.off : undefined;
+      if (speed === undefined && delaySec === undefined && off === undefined) return fail(`items[${index}].motion needs speed, delaySec and/or off`);
       if (speed !== undefined && (speed < 0.25 || speed > 4)) return fail(`items[${index}].motion.speed must be 0.25–4`);
       if (delaySec !== undefined && delaySec < 0) return fail(`items[${index}].motion.delaySec must be ≥ 0`);
       const block = projectOverlayBlockById(next, clipId);
       if (!block) return fail(`graphic clip not found: ${clipId}`);
-      const merged = { ...block.motion, ...(speed !== undefined ? { speed } : {}), ...(delaySec !== undefined ? { delaySec } : {}) };
-      const kept = { ...(merged.speed && merged.speed !== 1 ? { speed: merged.speed } : {}), ...(merged.delaySec ? { delaySec: merged.delaySec } : {}) };
+      const merged = { ...block.motion, ...(speed !== undefined ? { speed } : {}), ...(delaySec !== undefined ? { delaySec } : {}), ...(off !== undefined ? { off } : {}) };
+      const kept = { ...(merged.speed && merged.speed !== 1 ? { speed: merged.speed } : {}), ...(merged.delaySec ? { delaySec: merged.delaySec } : {}), ...(merged.off ? { off: true as const } : {}) };
       const edit = applyOverlayDocumentEdits({ document: next, updates: [{ clipId: block.id, block: { motion: Object.keys(kept).length ? kept : undefined } }] });
       if (!edit.ok) return fail(edit.error.message, { code: edit.error.code, trackIds: edit.error.trackIds });
       next = edit.document; receipts.push(...edit.receipts); changes += 1;
     }
   }
   if (!changes) return fail('nothing_to_change', { fix: 'Each item needs at least one property besides clipId.' });
-  return mutation(next, `Updated ${items.length} clip${items.length === 1 ? '' : 's'}${notes.length ? ` (${notes.join('; ')})` : ''}`, receipts);
+  return mutation(next, `Updated ${items.length} clip${items.length === 1 ? '' : 's'}${notes.length ? ` (${notes.join('; ')})` : ''}`, receipts, copies.length ? { cutoutCopies: copies } : undefined);
 }
 
-/** How far a scaled, contain-fitted picture can move before the canvas shows past its edge. The
- *  layer fills `fit` of the canvas on an axis; scaled by `scale` around the anchor, its centre moves
- *  (0.5 − anchor)·scale layers, so the anchor stays within 0.5 ± (scale·fit − 1)/(2·scale·fit).
- *  Returns the clamped anchors that changed, and notes for the agent. */
-export function fillFraming(framing: { scale: number; anchorX: number; anchorY: number }, sourceWidth: number, sourceHeight: number, canvasWidth: number, canvasHeight: number): { anchorX?: number; anchorY?: number; notes: string[] } {
-  const fit = Math.min(canvasWidth / sourceWidth, canvasHeight / sourceHeight);
-  const axes = { anchorX: (sourceWidth * fit) / canvasWidth, anchorY: (sourceHeight * fit) / canvasHeight };
-  const out: { anchorX?: number; anchorY?: number; notes: string[] } = { notes: [] };
-  const round = (value: number) => Math.round(value * 1000) / 1000;
-  for (const axis of ['anchorX', 'anchorY'] as const) {
-    const covered = framing.scale * axes[axis];
-    if (covered < 0.999) {
-      out.notes.push(`scale ${framing.scale} leaves the canvas uncovered ${axis === 'anchorX' ? 'left and right' : 'above and below'}; scale ≥ ${Math.ceil((1 / axes[axis]) * 100) / 100} fills it`);
-      if (framing[axis] !== 0.5) out[axis] = 0.5;
-      continue;
+function setClipColorV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+  const items = Array.isArray(input.items) ? (input.items as Input[]) : [];
+  if (!items.length) return fail('items is required', { fix: 'Pass items: [{clipId, exposure?, temperature?, …, input?, lut?}].' });
+  let next = document;
+  const notes: string[] = [];
+  const graded: Array<{ clipId: string; color: string }> = [];
+  for (const [index, raw] of items.entries()) {
+    const item = (raw ?? {}) as Input;
+    const clipId = string(item.clipId);
+    if (!clipId) return fail(`items[${index}].clipId is required`);
+    const unknown = Object.keys(item).find((key) => !CLIP_COLOR_FIELDS.has(key));
+    if (unknown) return fail('unknown_field', { path: `items[${index}].${unknown}`, fix: 'set_clip_color takes exposure, temperature, tint, brightness, contrast, saturate, lift, gamma, gain, input, lut, lutMix, copyFrom, matchTo and reset.' });
+    const found = locatedClip(next, clipId);
+    if (!found) return fail(`items[${index}] clip not found: ${clipId}`);
+    if (!isPictureClip(next, found.clip)) return fail('not_picture', { path: `items[${index}].clipId`, fix: 'Only video and image clips take a grade; a graphic or a sound does not.' });
+    if (item.matchTo !== undefined) return fail('match_needs_editor', { path: `items[${index}].matchTo`, fix: 'matchTo is measured from the pictures in the open editor; open the project in Pireel, or set the grade fields yourself from inspect_timeline measure.' });
+    let source: ShotFilter | null = null;
+    if (item.copyFrom !== undefined) {
+      const from = typeof item.copyFrom === 'string' ? locatedClip(next, item.copyFrom) : null;
+      if (!from || !isPictureClip(next, from.clip)) return fail(`items[${index}].copyFrom must be another video or image clip id`);
+      source = clipColorOf(from.clip);
     }
-    const reach = (covered - 1) / (2 * covered);
-    const clamped = round(Math.min(0.5 + reach, Math.max(0.5 - reach, framing[axis])));
-    if (Math.abs(clamped - framing[axis]) > 0.0005) {
-      out[axis] = clamped;
-      out.notes.push(`${axis} ${framing[axis]} would show the canvas past the picture's edge; held at ${clamped} (range ${round(0.5 - reach)}–${round(0.5 + reach)} at scale ${framing.scale})`);
+    const patch = clipColorPatch(next, clipColorOf(found.clip), item, source);
+    if ('error' in patch) return fail('invalid_value', { path: `items[${index}].${patch.path}`, fix: patch.error });
+    if (isVideoClip(next, found.clip)) {
+      const native = applyVideoClipSettingsPatches(next, [{ clipId, patch: { filter: patch.color } }]);
+      if (!native.ok) return fail(native.error, native.data);
+      next = native.document;
+    } else {
+      const image = applyEditorCommand(next, { type: 'clip.patch', trackId: found.track.id, clipId, patch: { filter: patch.color } });
+      if (!image.ok) return fail(image.error.message, { code: image.error.code, trackIds: image.error.trackIds });
+      next = image.document;
+    }
+    notes.push(...patch.notes.map((note) => `${clipId}: ${note}`));
+    graded.push({ clipId, color: describeColor(patch.color) });
+  }
+  return mutation(next, `Graded ${graded.length} clip${graded.length === 1 ? '' : 's'}: ${graded.map((entry) => `${entry.clipId} (${entry.color})`).join('; ')}${notes.length ? ` — ${notes.join('; ')}` : ''}`, []);
+}
+
+function setClipEffectsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+  const items = Array.isArray(input.items) ? (input.items as Input[]) : [];
+  if (!items.length) return fail('items is required', { fix: 'Pass items: [{clipId, effects: [{id, strength?, regions?}]}]; effects [] clears a clip.' });
+  let next = document;
+  const set: string[] = [];
+  for (const [index, raw] of items.entries()) {
+    const item = (raw ?? {}) as Input;
+    const clipId = string(item.clipId);
+    if (!clipId) return fail(`items[${index}].clipId is required`);
+    const unknown = Object.keys(item).find((key) => key !== 'clipId' && key !== 'effects');
+    if (unknown) return fail('unknown_field', { path: `items[${index}].${unknown}`, fix: 'set_clip_effects takes clipId and effects.' });
+    const problem = item.effects === undefined ? 'effects is required: a list of {id, strength?, regions?}; [] clears the clip' : pictureEffectsProblem(item.effects);
+    if (problem) return fail('invalid_value', { path: `items[${index}].effects`, fix: problem });
+    const found = locatedClip(next, clipId);
+    if (!found) return fail(`items[${index}] clip not found: ${clipId}`);
+    if (!isPictureClip(next, found.clip)) return fail('not_picture', { path: `items[${index}].clipId`, fix: 'Only video and image clips take effects; a graphic or a sound does not.' });
+    const effects = normalizePictureEffects(item.effects);
+    const { effects: _old, ...rest } = clipColorOf(found.clip) ?? {};
+    const filter = normalizeColor({ ...rest, ...(effects ? { effects } : {}) });
+    if (isVideoClip(next, found.clip)) {
+      const native = applyVideoClipSettingsPatches(next, [{ clipId, patch: { filter } }]);
+      if (!native.ok) return fail(native.error, native.data);
+      next = native.document;
+    } else {
+      const image = applyEditorCommand(next, { type: 'clip.patch', trackId: found.track.id, clipId, patch: { filter } });
+      if (!image.ok) return fail(image.error.message, { code: image.error.code, trackIds: image.error.trackIds });
+      next = image.document;
+    }
+    set.push(`${clipId} (${describePictureEffects(effects)})`);
+  }
+  return mutation(next, `Set the effects of ${set.length} clip${set.length === 1 ? '' : 's'}: ${set.join('; ')}`, []);
+}
+
+const PLACEMENT_FIELDS = ['preset', 'fit', 'box', 'crop', 'radius', 'anchorX', 'anchorY'] as const;
+const CORNERS = ['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const;
+const SIDES = ['left', 'right', 'top', 'bottom'] as const;
+
+function unitRect(value: unknown): PictureRect | undefined {
+  const rect = value as Partial<PictureRect> | null;
+  if (!rect || typeof rect !== 'object') return undefined;
+  const { x, y, w, h } = rect;
+  if (![x, y, w, h].every(isFiniteNumber) || w! <= 0 || h! <= 0 || x! < -0.0005 || y! < -0.0005 || x! + w! > 1.0005 || y! + h! > 1.0005) return undefined;
+  return { x: x!, y: y!, w: w!, h: h! };
+}
+
+function pictureFramingInput(
+  document: EditorDocumentV2,
+  clip: NarrativeTimelineClip | MediaTimelineClip,
+  item: Input,
+  path: string,
+  start?: ClipPlacement,
+): { placement: ClipPlacement; source: { width: number; height: number } } | AgentTimelineOutcome {
+  const metadata = document.assets[clip.assetId]?.metadata;
+  const source = metadata?.width && metadata.height ? { width: metadata.width, height: metadata.height } : { width: document.canvas.width, height: document.canvas.height };
+  const canvas = document.canvas;
+  const exclusive = ['preset', 'fit', 'crop'].filter((key) => item[key] !== undefined);
+  if (exclusive.length > 1) return fail('conflicting_fields', { path, fields: exclusive, fix: 'preset, fit and crop each decide which part of the picture shows; send one of them.' });
+  if (item.preset !== undefined && item.box !== undefined) return fail('conflicting_fields', { path, fields: ['preset', 'box'], fix: 'A preset places the box itself; send box alone (keeps the crop) or with fit.' });
+  if ((item.anchorX !== undefined || item.anchorY !== undefined) && item.fit === undefined) return fail('invalid_value', { path: `${path}.anchorX`, fix: 'anchorX/anchorY go with fit: the point of the source that stays in view. A zoom preset takes its own anchorX/anchorY.' });
+  for (const axis of ['anchorX', 'anchorY'] as const) {
+    if (item[axis] !== undefined && (!isFiniteNumber(item[axis]) || (item[axis] as number) < 0 || (item[axis] as number) > 1)) return fail('invalid_value', { path: `${path}.${axis}`, value: item[axis], fix: `${axis} is 0–1 of the source.` });
+  }
+  let box: PictureRect | undefined;
+  if (item.box !== undefined) {
+    box = unitRect(item.box);
+    if (!box) return fail('invalid_value', { path: `${path}.box`, value: item.box, fix: 'box is {x, y, w, h} inside the canvas (0–1) with positive size.' });
+  }
+  let crop: PictureRect | null | undefined;
+  if (item.crop !== undefined) {
+    crop = item.crop === null ? null : unitRect(item.crop);
+    if (crop === undefined) return fail('invalid_value', { path: `${path}.crop`, value: item.crop, fix: 'crop is {x, y, w, h} of the source picture (0–1) with positive size, or null to show the whole source cut to the box.' });
+  }
+  if (item.radius !== undefined && item.radius !== null && (!isFiniteNumber(item.radius) || item.radius < 0 || item.radius > 0.5)) {
+    return fail('invalid_value', { path: `${path}.radius`, value: item.radius, fix: 'radius is the corner rounding as a fraction of the canvas height, 0–0.5; 0 or null is square.' });
+  }
+  let placement: ClipPlacement = start ?? { ...(clip.box ? { box: clip.box } : {}), ...(clip.crop ? { crop: clip.crop } : {}), ...(clip.radius ? { radius: clip.radius } : {}) };
+  if (item.preset !== undefined) {
+    const preset = (item.preset && typeof item.preset === 'object' ? item.preset : {}) as Input;
+    const kind = string(preset.kind);
+    const number = (key: string, lo: number, hi: number) => preset[key] === undefined || (isFiniteNumber(preset[key]) && (preset[key] as number) >= lo && (preset[key] as number) <= hi);
+    if (kind === 'full') placement = fullPlacement();
+    else if (kind === 'zoom') {
+      if (!isFiniteNumber(preset.scale) || preset.scale < 1 || preset.scale > 4) return fail('invalid_value', { path: `${path}.preset.scale`, value: preset.scale, fix: 'A zoom preset takes scale 1–4 (how far the picture is pushed in) and anchorX/anchorY 0–1 (the point of the source that stays put).' });
+      if (!number('anchorX', 0, 1) || !number('anchorY', 0, 1)) return fail('invalid_value', { path: `${path}.preset`, fix: 'anchorX/anchorY are 0–1 of the source.' });
+      placement = zoomedPlacement(source, canvas, { scale: preset.scale, ...(preset.anchorX !== undefined ? { anchorX: preset.anchorX as number } : {}), ...(preset.anchorY !== undefined ? { anchorY: preset.anchorY as number } : {}) });
+    } else if (kind === 'corner') {
+      const position = string(preset.position) ?? 'bottom-right';
+      if (!(CORNERS as readonly string[]).includes(position)) return fail('invalid_value', { path: `${path}.preset.position`, value: preset.position, allowed: [...CORNERS] });
+      if (!number('width', 0.05, 0.9)) return fail('invalid_value', { path: `${path}.preset.width`, value: preset.width, fix: 'width is the window width as a fraction of the canvas width, 0.05–0.9.' });
+      placement = cornerPlacement(source, canvas, { position: position as CornerPosition, width: (preset.width as number | undefined) ?? 0.35, radius: 0.03 });
+    } else if (kind === 'half') {
+      const side = string(preset.side) ?? 'left';
+      if (!(SIDES as readonly string[]).includes(side)) return fail('invalid_value', { path: `${path}.preset.side`, value: preset.side, allowed: [...SIDES] });
+      if (!number('size', 0.3, 0.7) || !number('focus', 0, 1)) return fail('invalid_value', { path: `${path}.preset`, fix: 'size is the share of the canvas the picture takes, 0.3–0.7; focus 0–1 picks the part of the source (0 keeps the edge nearest the canvas edge).' });
+      placement = halfPlacement(source, canvas, { side: side as HalfSide, ...(preset.size !== undefined ? { size: preset.size as number } : {}), ...(preset.focus !== undefined ? { focus: preset.focus as number } : {}) });
+    } else {
+      return fail('invalid_value', { path: `${path}.preset.kind`, value: preset.kind, allowed: ['full', 'zoom', 'corner', 'half'] });
+    }
+  } else if (item.fit !== undefined) {
+    if (item.fit !== 'cover' && item.fit !== 'contain') return fail('invalid_value', { path: `${path}.fit`, value: item.fit, allowed: ['cover', 'contain'] });
+    const area = box ?? placement.box;
+    placement = {
+      ...fittedPlacement(source, canvas, { fit: item.fit, ...(area ? { area } : {}), ...(item.anchorX !== undefined ? { anchorX: item.anchorX as number } : {}), ...(item.anchorY !== undefined ? { anchorY: item.anchorY as number } : {}) }),
+      ...(clip.radius ? { radius: clip.radius } : {}),
+    };
+  } else {
+    if (box) placement = { ...placement, box };
+    if (crop !== undefined) {
+      const { crop: _crop, ...rest } = placement;
+      placement = crop ? { ...rest, crop } : rest;
     }
   }
-  return out;
+  if (item.radius !== undefined) {
+    const { radius: _radius, ...rest } = placement;
+    placement = item.radius ? { ...rest, radius: item.radius as number } : rest;
+  }
+  return { placement: normalizePlacement(placement, source, canvas), source };
 }
 
-export function setClipFramingV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function writePlacement(
+  document: EditorDocumentV2,
+  trackId: string,
+  clip: NarrativeTimelineClip | MediaTimelineClip,
+  placement: ClipPlacement,
+): { document: EditorDocumentV2; receipt: EditorCommandReceipt } | AgentTimelineOutcome {
+  if (clip.kind === 'narrative') {
+    const patched = patchNarrativeClips(document, [{ clipId: clip.id, patch: { placement } }]);
+    if (!patched.ok) return fail(patched.error.message, { code: patched.error.code, trackIds: patched.error.trackIds });
+    return { document: patched.document, receipt: patched.receipt };
+  }
+  const patched = applyEditorCommand(document, {
+    type: 'clip.patch',
+    trackId,
+    clipId: clip.id,
+    patch: { box: placement.box ?? { x: 0, y: 0, w: 1, h: 1 }, crop: placement.crop ?? null, radius: placement.radius ?? null },
+  });
+  if (!patched.ok) return fail(patched.error.message, { code: patched.error.code, trackIds: patched.error.trackIds });
+  return { document: patched.document, receipt: patched.receipt };
+}
+
+function writePlacementKeys(
+  document: EditorDocumentV2,
+  trackId: string,
+  clipId: string,
+  keys: PlacementKey[] | null,
+): { document: EditorDocumentV2; receipt: EditorCommandReceipt } | AgentTimelineOutcome {
+  const patched = applyEditorCommand(document, { type: 'clip.patch', trackId, clipId, patch: { placementKeys: keys && keys.length ? keys : null } });
+  if (!patched.ok) return fail(patched.error.message, { code: patched.error.code, trackIds: patched.error.trackIds });
+  return { document: patched.document, receipt: patched.receipt };
+}
+
+function setClipFramingV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const items = Array.isArray(input.items) ? (input.items as Input[]) : [];
-  if (!items.length) return fail('items is required', { fix: 'Pass items: [{clipId, treatment? | box? | transform? | cropInsets?}].' });
+  if (!items.length) return fail('items is required', { fix: 'Pass items: [{clipId, preset? | fit? | box? | crop? | radius? | zoom? | pip?}].' });
   let next = document;
   const receipts: EditorCommandReceipt[] = [];
   const updates: unknown[] = [];
-  const treatmentIds = SHOT_TREATMENTS.map((entry) => entry.id) as readonly string[];
   for (const [index, raw] of items.entries()) {
     const item = (raw ?? {}) as Input;
     const clipId = string(item.clipId);
     if (!clipId) return fail(`items[${index}].clipId is required`);
     const found = locatedClip(next, clipId);
     if (!found) return fail(`items[${index}] clip not found: ${clipId}`);
-    // A push-in animates decoded picture; anything else is refused before the kind branches so
-    // the refusal names the tool that animates that kind.
-    if (item.zoom !== undefined && !isVideoClip(next, found.clip)) return fail('unknown_field', { path: `items[${index}].zoom`, fix: 'zoom animates video clips; animate an image or graphic clip with set_keyframes box or through its component.' });
+    if (item.zoom !== undefined && !isPictureClip(next, found.clip)) return fail('unknown_field', { path: `items[${index}].zoom`, fix: 'zoom moves video and image clips (set_keyframes placement); a graphic clip moves through its component.' });
     if (isOverlayClip(found.clip)) {
       const block = projectOverlayBlockById(next, clipId);
       if (!block) return fail(`items[${index}] graphic clip not found: ${clipId}`);
@@ -706,116 +911,120 @@ export function setClipFramingV3(document: EditorDocumentV2, input: Input): Agen
     if (found.clip.kind !== 'narrative' && found.clip.kind !== 'media') return fail(`items[${index}] framing applies to video, image and graphic clips`);
     let touched = false;
     if (item.pip !== undefined) {
-      const placed = ['treatment', 'box', 'transform', 'cropInsets'].filter((key) => item[key] !== undefined);
-      if (placed.length) return fail('conflicting_fields', { path: `items[${index}]`, fields: ['pip', ...placed], fix: 'pip places the picture itself; send it without treatment, box, transform or cropInsets (zoom may stay).' });
+      const placed = PLACEMENT_FIELDS.filter((key) => item[key] !== undefined);
+      if (placed.length) return fail('conflicting_fields', { path: `items[${index}]`, fields: ['pip', ...placed], fix: 'pip places the picture itself; send it without preset, fit, box, crop or radius (zoom may stay).' });
       const pip = (item.pip && typeof item.pip === 'object' ? item.pip : {}) as Input;
       const layout = pip.layout === 'none' ? null : { layout: pip.layout, ...(pip.position !== undefined ? { position: pip.position } : {}), ...(pip.size !== undefined ? { size: pip.size } : {}) } as ClipPipLayout;
-      const laid = setClipPipLayout(next, { clipId, layout });
+      const laid = setCutawayLayout(next, { clipId, layout });
       if (!laid.ok) return fail(laid.error, { path: `items[${index}].pip`, ...(laid.code === 'invalid-command' && found.clip.kind === 'narrative' ? { fix: 'pip arranges a B-roll picture over the speaker; place the picture with add_clips role broll, then give that clip the pip.' } : {}) });
-      // Derive now, so the receipt reports where the picture landed.
-      next = refreshClipPipLayouts(laid.document);
-      updates.push({ clipId, pip: layout ?? 'none' });
+      next = laid.document;
+      const lane = locatedClip(next, clipId)?.track.id;
+      updates.push({ clipId, pip: cutawayLayout(next, clipId) ?? 'none', ...(lane && lane !== found.track.id ? { trackId: lane } : {}), ...(laid.spineClipIds.length ? { spineClipIds: laid.spineClipIds } : {}), ...(laid.droppedKeyframes.length ? { droppedKeyframes: laid.droppedKeyframes, note: `The picture's ${laid.droppedKeyframes.join(' and ')} keyframes were removed: ${layout ? 'this layout sets its own window' : 'the picture is back to full frame'}. Its zoom keys stay.` } : {}) });
+      touched = true;
+    }
+    if (PLACEMENT_FIELDS.some((key) => item[key] !== undefined)) {
+      const clip = locatedClip(next, clipId)!.clip as NarrativeTimelineClip | MediaTimelineClip;
+      const keys = clip.keyframes?.placement ?? [];
+      const clipStart = clip.startFrame;
+      const clipEnd = clip.startFrame + clip.durationFrames;
+      if (item.atFrame !== undefined && (!isFrame(item.atFrame) || item.atFrame < clipStart || item.atFrame > clipEnd)) {
+        return fail('invalid_value', { path: `items[${index}].atFrame`, value: item.atFrame, fix: `atFrame is a timeline frame inside the clip: ${clipStart} ≤ atFrame ≤ ${clipEnd}.` });
+      }
+      const keyFrame = item.atFrame !== undefined ? (item.atFrame as number) - clipStart : undefined;
+      const start = keyFrame !== undefined ? placementAt(clip, keyFrame) : undefined;
+      const placed = pictureFramingInput(next, clip, item, `items[${index}]`, start);
+      if ('ok' in placed) return placed;
+      const setsBox = item.preset !== undefined || item.fit !== undefined || item.box !== undefined;
+      const setsCrop = item.preset !== undefined || item.fit !== undefined || item.crop !== undefined;
+      const statics: ClipPlacement = keyFrame !== undefined
+        ? { ...(clip.box ? { box: clip.box } : {}), ...(clip.crop ? { crop: clip.crop } : {}), ...(placed.placement.radius ? { radius: placed.placement.radius } : {}) }
+        : placed.placement;
+      const written = writePlacement(next, found.track.id, clip, statics);
+      if ('ok' in written) return written;
+      next = written.document;
+      receipts.push(written.receipt);
+      let nextKeys: PlacementKey[] | undefined;
+      if (keyFrame !== undefined && (setsBox || setsCrop)) {
+        const box = placed.placement.box ?? { x: 0, y: 0, w: 1, h: 1 };
+        nextKeys = withPlacementKey(keys, {
+          frame: keyFrame,
+          ...(setsBox ? { box } : {}),
+          ...(setsCrop ? { crop: placed.placement.crop ?? defaultCrop(placed.source, next.canvas, box) } : {}),
+        });
+      } else if (keyFrame === undefined && keys.length && (setsBox || setsCrop)) {
+        nextKeys = keys.flatMap(({ box, crop, ...key }) => {
+          const kept = { ...key, ...(box && !setsBox ? { box } : {}), ...(crop && !setsCrop ? { crop } : {}) };
+          return kept.box || kept.crop ? [kept] : [];
+        });
+      }
+      if (nextKeys) {
+        const keyed = writePlacementKeys(next, found.track.id, clipId, nextKeys);
+        if ('ok' in keyed) return keyed;
+        next = keyed.document;
+        receipts.push(keyed.receipt);
+      }
+      const now = locatedClip(next, clipId)!.clip as NarrativeTimelineClip | MediaTimelineClip;
+      const nowKeys = now.keyframes?.placement?.length ?? 0;
+      updates.push({
+        clipId,
+        ...(now.box ? { box: now.box } : {}),
+        ...(now.crop ? { crop: now.crop } : {}),
+        ...(now.radius ? { radius: now.radius } : {}),
+        ...(nowKeys || keys.length ? { placementKeys: nowKeys } : {}),
+        framing: describePlacement(keyFrame !== undefined ? placementAt(now, keyFrame) : now, placed.source, next.canvas),
+      });
       touched = true;
     }
     if (item.zoom !== undefined) {
-      // An animated push-in is intent on the clip: preset + where it starts (timeline frame inside
-      // the clip) + how long + how far; the stage and the export expand the same moves.
       const zoom = item.zoom && typeof item.zoom === 'object' ? (item.zoom as Input) : {};
       const preset = string(zoom.preset);
-      const presetIds = ZOOM_PRESETS.map((entry) => entry.id) as readonly string[];
+      const presetIds = CAMERA_MOVES.map((entry) => entry.id) as readonly string[];
       if (!preset || (preset !== 'none' && !presetIds.includes(preset))) return fail('invalid_value', { path: `items[${index}].zoom.preset`, value: zoom.preset, allowed: [...presetIds, 'none'] });
+      const clip = locatedClip(next, clipId)!.clip as NarrativeTimelineClip | MediaTimelineClip;
       if (preset === 'none') {
-        const cleared = applyVideoClipSettingsPatches(next, [{ clipId, patch: { zoom: null } }]);
-        if (!cleared.ok) return fail(cleared.error, cleared.data);
-        next = cleared.document;
+        const keyed = writePlacementKeys(next, found.track.id, clipId, null);
+        if ('ok' in keyed) return keyed;
+        next = keyed.document;
+        receipts.push(keyed.receipt);
         updates.push({ clipId, zoom: null });
       } else {
-        const fps = next.canvas.fps;
-        const clipStart = found.clip.startFrame;
-        const clipEnd = found.clip.startFrame + found.clip.durationFrames;
+        const clipStart = clip.startFrame;
+        const clipEnd = clip.startFrame + clip.durationFrames;
         const atFrame = zoom.atFrame === undefined ? clipStart : zoom.atFrame;
         if (!isFrame(atFrame) || atFrame < clipStart || atFrame >= clipEnd) return fail('invalid_value', { path: `items[${index}].zoom.atFrame`, value: zoom.atFrame, fix: `atFrame is a timeline frame inside the clip: ${clipStart} ≤ atFrame < ${clipEnd}.` });
         if (zoom.durationFrames !== undefined && !isFrame(zoom.durationFrames, 1)) return fail('invalid_value', { path: `items[${index}].zoom.durationFrames`, value: zoom.durationFrames, fix: 'durationFrames is an integer frame count ≥ 1; omit it to run to the end of the clip.' });
-        const scale = zoom.scale === undefined ? ZOOM_PRESETS.find((entry) => entry.id === preset)!.scale : zoom.scale;
-        if (!isFiniteNumber(scale) || scale < ZOOM_SCALE_MIN || scale > ZOOM_SCALE_MAX) return fail('invalid_value', { path: `items[${index}].zoom.scale`, value: zoom.scale, fix: `scale is a magnification between ${ZOOM_SCALE_MIN} and ${ZOOM_SCALE_MAX} on top of the clip's framing.` });
+        const scale = zoom.scale === undefined ? CAMERA_MOVES.find((entry) => entry.id === preset)!.scale : zoom.scale;
+        if (!isFiniteNumber(scale) || scale < CAMERA_MOVE_SCALE_MIN || scale > CAMERA_MOVE_SCALE_MAX) return fail('invalid_value', { path: `items[${index}].zoom.scale`, value: zoom.scale, fix: `scale is a magnification between ${CAMERA_MOVE_SCALE_MIN} and ${CAMERA_MOVE_SCALE_MAX} on top of the clip's framing.` });
         for (const axis of ['anchorX', 'anchorY'] as const) {
-          if (zoom[axis] !== undefined && (!isFiniteNumber(zoom[axis]) || (zoom[axis] as number) < 0 || (zoom[axis] as number) > 1)) return fail('invalid_value', { path: `items[${index}].zoom.${axis}`, value: zoom[axis], fix: `${axis} is the layer point 0–1 that stays still while zooming.` });
+          if (zoom[axis] !== undefined && (!isFiniteNumber(zoom[axis]) || (zoom[axis] as number) < 0 || (zoom[axis] as number) > 1)) return fail('invalid_value', { path: `items[${index}].zoom.${axis}`, value: zoom[axis], fix: `${axis} is the point 0–1 of the picture that stays still while zooming.` });
         }
-        const value = {
-          preset: preset as (typeof ZOOM_PRESETS)[number]['id'],
-          atSec: framesToSec((atFrame as number) - clipStart, fps),
-          ...(zoom.durationFrames !== undefined ? { durationSec: framesToSec(zoom.durationFrames as number, fps) } : {}),
+        const metadata = next.assets[clip.assetId]?.metadata;
+        const source = metadata?.width && metadata.height ? { width: metadata.width, height: metadata.height } : { width: next.canvas.width, height: next.canvas.height };
+        const statics: ClipPlacement = { ...(clip.box ? { box: clip.box } : {}), ...(clip.crop ? { crop: clip.crop } : {}) };
+        const move = cameraMoveKeys(statics, source, next.canvas, next.canvas.fps, clip.durationFrames, {
+          preset: preset as CameraMovePreset,
+          atFrame: (atFrame as number) - clipStart,
+          ...(zoom.durationFrames !== undefined ? { durationFrames: zoom.durationFrames as number } : {}),
           scale,
           ...(zoom.anchorX !== undefined ? { anchorX: zoom.anchorX as number } : {}),
           ...(zoom.anchorY !== undefined ? { anchorY: zoom.anchorY as number } : {}),
-        };
-        const applied = applyVideoClipSettingsPatches(next, [{ clipId, patch: { zoom: value } }]);
-        if (!applied.ok) return fail(applied.error, applied.data);
-        next = applied.document;
-        updates.push({ clipId, zoom: { preset, atFrame, ...(zoom.durationFrames !== undefined ? { durationFrames: zoom.durationFrames } : {}), scale, ...(zoom.anchorX !== undefined ? { anchorX: zoom.anchorX } : {}), ...(zoom.anchorY !== undefined ? { anchorY: zoom.anchorY } : {}) } });
+        });
+        const boxes = (clip.keyframes?.placement ?? []).flatMap(({ crop: _crop, ...key }) => (key.box ? [key] : []));
+        const keyed = writePlacementKeys(next, found.track.id, clipId, [...boxes, ...move]);
+        if ('ok' in keyed) return keyed;
+        next = keyed.document;
+        receipts.push(keyed.receipt);
+        updates.push({ clipId, zoom: { preset, atFrame, ...(zoom.durationFrames !== undefined ? { durationFrames: zoom.durationFrames } : {}), scale, ...(zoom.anchorX !== undefined ? { anchorX: zoom.anchorX } : {}), ...(zoom.anchorY !== undefined ? { anchorY: zoom.anchorY } : {}) }, placementKeys: move.length });
       }
       touched = true;
     }
-    const recipe = ['treatment', 'size', 'crop', 'scale', 'anchorX', 'anchorY', 'coordinateSpace', 'resetPrecision'].filter((key) => item[key] !== undefined);
-    if (recipe.length) {
-      if (string(item.treatment) && !treatmentIds.includes(string(item.treatment)!)) return fail(`items[${index}].treatment must be one of ${treatmentIds.join(' / ')}`);
-      const c = projectDocumentToComposition(next);
-      const shots = allVideoShots(next);
-      const row: Input = { shotId: clipId };
-      for (const key of recipe) row[key] = item[key];
-      let applied = applyShotFramingInput({ ...c, shots }, { updates: [row] }, shots);
-      if ('error' in applied) return fail(applied.error);
-      // Keep the picture over the whole canvas: an anchor past the fill range shows the canvas
-      // behind the footage (black bands on a punched-in landscape shot in a portrait frame).
-      const asset = 'assetId' in found.clip ? next.assets[found.clip.assetId] : undefined;
-      const framed = applied.updates[0]?.framing;
-      const fill = framed && !framed.coordinateSpace && asset?.metadata.width && asset.metadata.height
-        ? fillFraming(framed, asset.metadata.width, asset.metadata.height, next.canvas.width, next.canvas.height)
-        : undefined;
-      if (fill?.anchorX !== undefined || fill?.anchorY !== undefined) {
-        const clamped = { ...row, scale: framed!.scale, anchorX: fill.anchorX ?? framed!.anchorX, anchorY: fill.anchorY ?? framed!.anchorY };
-        applied = applyShotFramingInput({ ...c, shots }, { updates: [clamped] }, shots);
-        if ('error' in applied) return fail(applied.error);
-      }
-      const native = applyVideoClipSettingsPatches(next, applied.patches.map(({ shotId, patch }) => ({ clipId: shotId, patch: { framing: patch } })));
-      if (!native.ok) return fail(native.error, native.data);
-      next = native.document;
-      updates.push(...applied.updates.map((update) => (fill?.notes.length ? { ...update, notes: fill.notes } : update)));
-      touched = true;
-    }
-    if (item.transform && typeof item.transform === 'object') {
-      const edit = applyMediaTransformInput(next, { items: [{ clipId, ...(item.transform as Input) }] });
-      if (!edit.ok) return fail(edit.error, edit.data);
-      next = edit.document;
-      updates.push(...edit.updates);
-      touched = true;
-      // A transform moves the picture inside its current framing; a split or corner recipe's crop
-      // stays. Say so, since a plain transform is often what was meant.
-      if (item.treatment === undefined && item.cropInsets === undefined) {
-        const framed = next.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId) as { properties?: { treatment?: string }; mediaFraming?: { crop?: { top: number; right: number; bottom: number; left: number } } } | undefined;
-        const recipe = framed?.properties?.treatment;
-        const crop = framed?.mediaFraming?.crop;
-        const kept = crop ? (['top', 'right', 'bottom', 'left'] as const).filter((side) => crop[side] > 0.001).map((side) => `${side} ${Math.round(crop[side] * 100)}%`) : [];
-        if (recipe && recipe !== 'full' && recipe !== 'punch-in' && kept.length) {
-          updates.push({ clipId, note: `transform applied on top of ${recipe}, whose crop (${kept.join(', ')}) stays; for a plain transform send cropInsets {reset:true} with it, or set treatment full first` });
-        }
-      }
-    }
-    if (item.cropInsets && typeof item.cropInsets === 'object') {
-      const edit = applyMediaCropInput(next, { items: [{ clipId, ...(item.cropInsets as Input) }] });
-      if (!edit.ok) return fail(edit.error, edit.data);
-      next = edit.document;
-      updates.push(...edit.updates);
-      touched = true;
-    }
-    if (!touched) return fail(`items[${index}] takes a treatment recipe (treatment/size/crop/scale/anchorX/anchorY), transform {scale,offsetX,offsetY}, or cropInsets {top,right,bottom,left}`);
+    if (!touched) return fail(`items[${index}] takes preset {kind: full | zoom | corner | half}, fit (cover | contain, inside box), box {x,y,w,h}, crop {x,y,w,h} of the source or null, radius, zoom or pip`);
   }
   return mutation(next, `Updated framing for ${items.length} clip${items.length === 1 ? '' : 's'}`, receipts, { updates });
 }
 
-/* ========================== transition · canvas · layout ========================== */
 
-export function addTransitionV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function addTransitionV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const allowed = [...CUT_TRANSITION_EFFECTS.map(({ id }) => id), 'none'];
   if (input.effect !== undefined && !allowed.includes(input.effect as string)) return fail('invalid_value', { path: 'effect', value: input.effect, allowed });
   if (input.direction !== undefined && !['up', 'down', 'left', 'right'].includes(input.direction as string)) return fail('invalid_value', { path: 'direction', value: input.direction, allowed: ['up', 'down', 'left', 'right'] });
@@ -853,7 +1062,6 @@ export function addTransitionV3(document: EditorDocumentV2, input: Input): Agent
   const wanted = isFrame(input.durationFrames, 1) ? Math.min(maxFrames, input.durationFrames) : Math.round(DEFAULT_TRANSITION_SEC * fps);
   const durationFrames = Math.min(wanted, following ? following.startFrame - startFrame : Number.POSITIVE_INFINITY);
   if (durationFrames < 1) return fail(`no room for a transition at frame ${input.atFrame}`, { fix: 'Transitions there fill the lane; pick another frame or shorten a neighbour.' });
-  // Deterministic from the document, so a server replay mints the same id.
   const taken = new Set(list.map((transition) => transition.id));
   let ordinal = list.length + 1;
   while (taken.has(`transition_${ordinal}`)) ordinal += 1;
@@ -864,7 +1072,7 @@ export function addTransitionV3(document: EditorDocumentV2, input: Input): Agent
   return mutation(inserted.document, `Added a ${effect} transition at frames ${startFrame}–${startFrame + durationFrames}${note}`, [inserted.receipt], { id: newId, frames: [startFrame, startFrame + durationFrames], effect });
 }
 
-export function setCanvasV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function setCanvasV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const followsSource = typeof input.preset === 'string' && ['source', 'auto', 'follow-source'].includes(input.preset.toLowerCase());
   const size = followsSource ? canvasSizeFollowingFirstVideo(document) : canvasSizeFromInput(input);
   if (!size) return fail(followsSource ? 'cannot follow source: place a video with known dimensions first' : 'invalid canvas: use preset source / portrait / landscape / square or width+height (240..7680)');
@@ -877,7 +1085,7 @@ export function setCanvasV3(document: EditorDocumentV2, input: Input): AgentTime
   return mutation(edit.document, `Set canvas to ${size.width}×${size.height}`, edit.receipts, { canvas: size });
 }
 
-export function applyLayoutV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function applyLayoutV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const layout = string(input.layout);
   const layouts = ['picture-in-picture', 'split-left-right', 'split-top-bottom', 'grid'];
   if (!layout || !layouts.includes(layout)) return fail('invalid_value', { path: 'layout', value: input.layout, allowed: layouts });
@@ -887,8 +1095,6 @@ export function applyLayoutV3(document: EditorDocumentV2, input: Input): AgentTi
   const mediaLocations = new Map(document.timeline.tracks.flatMap((track) => track.clips.filter((clip) => clip.kind === 'media').map((clip) => [clip.id, { trackId: track.id, clip }] as const)));
   const layoutKind = layout as Parameters<typeof applyCompositionLayout>[1]['layout'];
   if (!input.shotId && blockIds.every((id) => mediaLocations.has(id))) {
-    // Media-only arrangement: the layout engine computes the boxes over stand-in blocks, then each
-    // media clip takes its box directly.
     const stand: Block[] = blockIds.map((id, index) => ({ id, templateId: 'custom', slots: { innerHtml: '<div></div>', timelineBody: '' }, startSec: 0, durationSec: 1, trackIndex: index + 1 }));
     const planned = applyCompositionLayout({ ...c, blocks: [...c.blocks, ...stand] }, { layout: layoutKind, blockIds });
     if ('error' in planned) return fail(planned.error);
@@ -904,7 +1110,6 @@ export function applyLayoutV3(document: EditorDocumentV2, input: Input): AgentTi
     }
     return mutation(next, `Applied ${layout} layout to ${blockIds.length} media clip${blockIds.length === 1 ? '' : 's'}`, receipts, { blockIds, mediaClipIds: blockIds });
   }
-  // The documented default: compose with the footage under the first graphic clip.
   let shotId = string(input.shotId);
   if (!shotId) {
     const firstGraphic = blockIds.map((id) => locatedClip(document, id)).find((found) => found && found.clip.kind !== 'media');
@@ -928,14 +1133,13 @@ export function applyLayoutV3(document: EditorDocumentV2, input: Input): AgentTi
   return mutation(edit.document, `Applied ${layout} layout`, edit.receipts, edit.layout);
 }
 
-/* ================================ tracks ================================ */
 
-export function manageTracksV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function manageTracksV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const { order, ...rest } = input;
   return manageTracks(document, { ...rest, ...(isFiniteNumber(order) ? { stackOrder: order } : {}) });
 }
 
-export function manageClipLinksV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function manageClipLinksV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   if (input.action === 'sync') {
     const { action: _action, ...rest } = input;
     return syncClips(document, rest);
@@ -943,9 +1147,8 @@ export function manageClipLinksV3(document: EditorDocumentV2, input: Input): Age
   return manageLinks(document, input);
 }
 
-/* ================================= text ================================= */
 
-export function setTextsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function setTextsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const items = Array.isArray(input.items) ? (input.items as Input[]) : [];
   if (!items.length) return fail('items is required');
   const fps = document.canvas.fps;
@@ -962,8 +1165,6 @@ export function setTextsV3(document: EditorDocumentV2, input: Input): AgentTimel
       if (!isFrame(durationFrames, 1)) return fail(`items[${index}].durationFrames must be an integer frame count ≥ 1`);
       converted.durationSec = framesToSec(durationFrames, fps);
     }
-    // id names the clip: an existing text clip is updated; an unknown id with text and startFrame
-    // creates the text under that id, so a caller can pre-mint ids instead of reading the receipt.
     const existing = string(id) ? locatedClip(document, string(id)!) : undefined;
     if (existing) updates.push({ clipId: id, ...converted });
     else {
@@ -996,12 +1197,9 @@ export function setTextsV3(document: EditorDocumentV2, input: Input): AgentTimel
   return mutation(next, summaries.filter(Boolean).join('; '), receipts, data);
 }
 
-/* =============================== captions =============================== */
 
-const CAPTION_FIX = 'Pass on, preset/yPct/scale/font, source, script, corrections, highlights, translations or relayout.';
+const CAPTION_FIX = 'Pass on, preset/template/templateProps/yPct/scale/font, source, script, corrections, highlights, translations or relayout.';
 
-/** The transcript a caption edit writes to: an explicit asset, the speech clip named (on any
- * lane), the source the caption layer is bound to, else the spine. */
 function captionTranscriptOwner(document: EditorDocumentV2, clipId: string | undefined, explicitAssetId: string | undefined): { assetId: string } | AgentTimelineOutcome {
   if (explicitAssetId) {
     if (!document.assets[explicitAssetId]) return fail('unknown_id', { path: 'assetId', value: explicitAssetId, fix: 'assetId is a registered, transcribed asset from get_state.' });
@@ -1042,10 +1240,7 @@ function captionCorrections(document: EditorDocumentV2, rows: unknown[], clipId:
   return mutation(edit.document, `Corrected ${items.length} caption row${items.length === 1 ? '' : 's'}`, edit.receipts);
 }
 
-/** Key words by transcript row and exact phrase: the same row numbers as corrections, so a model
- *  never copies long word ids. A phrase missing from its row fails the whole call with the row text. */
 function captionHighlights(document: EditorDocumentV2, highlights: Input, clipId: string | undefined): AgentTimelineOutcome {
-  // clear with items replaces the key words: clear them all, then highlight the items.
   const rawItems = Array.isArray(highlights.items) ? highlights.items : [];
   const replace = highlights.clear === true && rawItems.length > 0;
   const color = highlights.clear === true && !replace ? 'off' : highlights.color === undefined ? 'style' : highlights.color;
@@ -1115,7 +1310,6 @@ function captionTranslations(document: EditorDocumentV2, translations: Input, cl
   let subPatch: Record<string, unknown> | undefined;
   if (clear) {
     next = { ...next, semantics: { ...next.semantics, transcripts: Object.fromEntries(Object.entries(next.semantics.transcripts).map(([assetId, segments]) => [assetId, clearCaptionTranslations(segments as AsrSegment[])])) } };
-    // The second line has nothing left to show; bilingual display follows the data.
     if (currentSub.lang) { const { lang: _lang, ...rest } = currentSub; subPatch = { sub: rest }; }
     summary = 'Cleared all caption translations';
   } else {
@@ -1129,8 +1323,6 @@ function captionTranslations(document: EditorDocumentV2, translations: Input, cl
     const bad = items.filter((row) => row.index >= segments.length);
     if (bad.length) return fail(`index out of range: ${bad.map((row) => row.index).join(', ')} (this transcript has ${segments.length} rows)`);
     next = { ...next, semantics: { ...next.semantics, transcripts: { ...next.semantics.transcripts, [assetId]: applyCaptionTranslations(segments, items, lang) } } };
-    // Every entry (panel, chat, MCP) lands here, so the display language follows the write: a
-    // translation nobody can see is not delivered.
     if (currentSub.lang !== lang) subPatch = { sub: { ...currentSub, lang } };
     summary = `Set ${items.filter((row) => row.text).length} translation${items.length === 1 ? '' : 's'}`;
   }
@@ -1139,7 +1331,7 @@ function captionTranslations(document: EditorDocumentV2, translations: Input, cl
   return mutation(edit.document, documentCaptionsOn(edit.document) ? summary : `${summary} (captions are off; they show after set_captions on:true)`, edit.receipts);
 }
 
-export function setCaptionsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function setCaptionsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   let next = document;
   const receipts: EditorCommandReceipt[] = [];
   const summaries: string[] = [];
@@ -1180,17 +1372,36 @@ export function setCaptionsV3(document: EditorDocumentV2, input: Input): AgentTi
   if (typeof input.font === 'string') {
     if (input.font === 'preset') patch.font = undefined;
     else if (isDisplayTextFontId(input.font)) patch.font = input.font;
-    else if (resolveWebFontReference(input.font)) patch.font = resolveWebFontReference(input.font)!;
-    else return fail(`unknown caption font: ${input.font}. Use sans | serif | mono | local:<family> | preset, or a library font by id or name: ${webFontCatalogHint()}`);
+    else if (resolveFontReference(input.font)) patch.font = resolveFontReference(input.font)!;
+    else return fail(`unknown caption font: ${input.font}. Use an id from search_assets kind font (user:<id> for the creator's own fonts, web:<id>, google:<Family>, local:<family> on this computer), sans | serif | mono | preset, or a library font by name: ${webFontCatalogHint()}`);
   }
+  const currentStyle = next.appearance.captionStyle;
+  const templatePatch: Partial<CaptionStyle> = {};
+  let freshTemplate = false;
+  if (input.template !== undefined) {
+    if (preset) return fail('invalid_value', { path: 'template', fix: 'preset and template are two different looks: send one of them.' });
+    const built = captionTemplateCandidate(currentStyle?.template, input.template);
+    if ('ok' in built) return built;
+    templatePatch.template = built.template;
+    freshTemplate = built.fresh;
+    if (built.fresh) templatePatch.templateProps = undefined;
+  }
+  if (input.templateProps !== undefined) {
+    const props = captionTemplatePropsPatch(templatePatch.template ?? currentStyle?.template, freshTemplate ? undefined : currentStyle?.templateProps, input.templateProps);
+    if ('ok' in props) return props;
+    templatePatch.templateProps = props.templateProps;
+  }
+  if (preset && currentStyle?.template) {
+    templatePatch.template = undefined;
+    templatePatch.templateProps = undefined;
+  }
+  const templated = Object.keys(templatePatch).length > 0;
   const source = input.source && typeof input.source === 'object' ? (input.source as Input) : undefined;
   let captionSource = source
     ? string(source.trackId) ? { mode: 'track' as const, trackId: string(source.trackId)! }
       : string(source.clipId) ? { mode: 'clip' as const, clipId: string(source.clipId)! }
         : { mode: 'auto' as const }
     : undefined;
-  // Agents place narration by asset id and refer to it the same way; resolve the asset to the
-  // clip (or lane) that plays it.
   const sourceAssetId = source && captionSource?.mode === 'auto' ? string(source.assetId) : undefined;
   if (sourceAssetId) {
     const carriers = next.timeline.tracks.flatMap((track) => track.clips.flatMap((clip) => ('assetId' in clip && clip.assetId === sourceAssetId ? [{ trackId: track.id, clipId: clip.id }] : [])));
@@ -1204,14 +1415,12 @@ export function setCaptionsV3(document: EditorDocumentV2, input: Input): AgentTi
       : { mode: 'track' as const, trackId: carriers[0]!.trackId };
   }
   const script = typeof input.script === 'string' ? input.script.trim() : '';
-  const styling = input.on === true || !!preset || Object.keys(patch).length > 0 || !!captionSource || !!script;
-  /** The layer was laid or restyled with this call's position. */
+  const styling = input.on === true || !!preset || Object.keys(patch).length > 0 || templated || !!captionSource || !!script;
   let placed = false;
 
   if (script) {
     const lines = splitScriptLines(script);
     if (!lines.length) return fail('script is empty: provide the lines to show');
-    // A voice-over says the script: its lines follow the narration's clock, not the picture's.
     const narrationTrack = next.timeline.tracks.find((track) => track.role === 'narration' && !track.muted
       && track.clips.some((clip) => clip.kind === 'audio' && clip.enabled !== false));
     const spineId = next.semantics.primaryNarrativeTrackId;
@@ -1227,11 +1436,10 @@ export function setCaptionsV3(document: EditorDocumentV2, input: Input): AgentTi
     const trackId = voice.length ? narrationTrack!.id : spineId;
     if (!trackId || (!voice.length && !shots.length)) return fail('no picture clips on the timeline can carry captions: assemble the picture first');
     const plan = voice.length ? planNarrationScriptSegments(voice, lines) : planScriptCaptionSegments(shots, lines);
-    // Narration transcripts are written directly: the caption sync only takes picture-lane sources.
     const carrier = voice.length ? { ...next, semantics: { ...next.semantics, transcripts: { ...next.semantics.transcripts, ...plan.clips } } } : next;
     const edit = applyCaptionDocumentEdit({
       document: carrier,
-      patch: { on: true, ...(preset ? { preset, color: undefined, bg: undefined } : {}), ...patch },
+      patch: { on: true, ...(preset ? { preset, color: undefined, bg: undefined } : {}), ...patch, ...templatePatch },
       source: { mode: 'track', trackId },
       mainTranscript: null,
       clipTranscripts: voice.length ? {} : plan.clips,
@@ -1244,11 +1452,9 @@ export function setCaptionsV3(document: EditorDocumentV2, input: Input): AgentTi
     data.source = 'script'; data.lines = plan.lineCount;
     placed = true;
   } else if (styling && input.on !== false) {
-    const turningOn = input.on === true || !!preset || !!captionSource;
-    const stylePatch = { ...(turningOn ? { on: true } : {}), ...(preset ? { preset, color: undefined, bg: undefined } : {}), ...patch };
-    // "Turn captions on" with no style is complete: the layer needs a preset to start, so use the default.
+    const turningOn = input.on === true || !!preset || !!captionSource || !!templatePatch.template;
+    const stylePatch = { ...(turningOn ? { on: true } : {}), ...(preset ? { preset, color: undefined, bg: undefined } : {}), ...patch, ...templatePatch };
     if (input.on === true && !preset && !documentCaptionsOn(next)) stylePatch.preset = documentCaptionStyle(next).preset;
-    // Captions already shown break into lines again when the change alters how much fits on one.
     const relayout = documentCaptionsOn(next) && captionPatchBreaksLines(next.appearance.captionStyle, stylePatch);
     const edit = applyCaptionDocumentEdit({ document: next, patch: stylePatch, ...(captionSource ? { source: captionSource } : {}), ...(relayout ? { relayout: true } : {}), mainTranscript: null, clipTranscripts: {} });
     if (!edit.ok) return fail(edit.error.message, { code: edit.error.code, trackIds: edit.error.trackIds });
@@ -1258,11 +1464,9 @@ export function setCaptionsV3(document: EditorDocumentV2, input: Input): AgentTi
     }
     next = edit.document; receipts.push(...edit.receipts);
     const style = documentCaptionStyle(next);
-    summaries.push(`${turningOn ? 'Captions on' : 'Captions adjusted'}: ${getCaptionPreset(style.preset).name}`);
+    summaries.push(`${turningOn ? 'Captions on' : 'Captions adjusted'}: ${style.template ? `template ${style.template.label}` : getCaptionPreset(style.preset).name}`);
     placed = true;
   }
-  // A clamped position must say so, whichever way the captions were laid: an unchanged layer otherwise
-  // reads as an edit that did not land.
   if (placed && yPct != null && isFiniteNumber(input.yPct) && yPct !== input.yPct) {
     summaries.push(`yPct ${input.yPct} is below this canvas's caption safe area (platform buttons cover it); placed at ${yPct}, the lowest allowed`);
     data.yPct = yPct;
@@ -1289,12 +1493,15 @@ export function setCaptionsV3(document: EditorDocumentV2, input: Input): AgentTi
     if (failed) return failed;
   }
   if (!summaries.length) return fail('nothing_to_change', { fix: CAPTION_FIX });
+  if (templated) {
+    const view = captionTemplateView(next.appearance.captionStyle);
+    data.template = view ?? null;
+  }
   return mutation(next, summaries.join('; '), receipts, Object.keys(data).length ? data : undefined);
 }
 
-/* ================================ speech ================================ */
 
-export function maskWordsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function maskWordsV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const parsed = parseMaskWordsInput(input);
   if ('error' in parsed) return fail(parsed.error);
   const resolved = resolveDocumentWordIds(document, parsed.ids);
@@ -1310,15 +1517,11 @@ export function maskWordsV3(document: EditorDocumentV2, input: Input): AgentTime
   return mutation(edit.document, maskWordsSummary(parsed.ids.length, parsed.patch), edit.receipts, { wordIds: parsed.ids, ...parsed.patch });
 }
 
-/* ============================== transcript ============================== */
 
 const asAsr = (segments: TranscriptSegment[] | undefined): AsrSegment[] => desegmentCues((segments ?? []) as AsrSegment[]);
 
-/** Narrative sources with cut marks, or a plain per-asset listing: source seconds either way.
- *  With `only`, just those rows of each source, under their own numbers. */
 function formatTranscript(document: EditorDocumentV2, assetIds: readonly string[], only?: ReadonlySet<number>): string {
   const rd = (x: number) => Math.round(x * 10) / 10;
-  // Key words read back as highlights.items would write them: runs of marked words from the row.
   const keys = (segment: TranscriptSegment) => {
     const marks = (segment as AsrSegment).wordDecorations ?? {};
     const runs: string[][] = [];
@@ -1338,26 +1541,31 @@ function formatTranscript(document: EditorDocumentV2, assetIds: readonly string[
     const segments = asAsr(document.semantics.transcripts[assetId]);
     const spineClips = spine.filter((clip) => clip.assetId === assetId);
     const label = JSON.stringify(asset?.label || assetId);
+    const speakers = transcriptSpeakers(segments);
+    const tagged = speakers.length > 1;
+    const who = (segment: AsrSegment) => (tagged ? `(${speakerOf(segment) ?? '?'}) ` : '');
+    const voices = speakers.some((row) => row.voiceRange)
+      ? `\n  voice sample (one speaker alone, for manage_voices clone range): ${speakers.map((row) => `${tagged ? `${row.speaker ?? '?'} ` : ''}${row.voiceRange ? `[${row.voiceRange[0]}–${row.voiceRange[1]}s]` : 'none of 10 s'}`).join('; ')}`
+      : '';
     if (spineClips.length) {
       const shots = narrativeShots.filter((shot) => spineClips.some((clip) => clip.id === shot.id));
       const marks = narrationRowMarks(segments, shots, () => true, asset?.metadata.durationSec);
-      const rows = segments.map((segment, index) => `  ${index}. [${rd(segment.start)}–${rd(segment.end)}s] ${marks.rows[index]!.prefix}${copy(segment)}${marks.rows[index]!.gapNote}`);
+      const rows = segments.map((segment, index) => `  ${index}. [${rd(segment.start)}–${rd(segment.end)}s] ${who(segment)}${marks.rows[index]!.prefix}${copy(segment)}${marks.rows[index]!.gapNote}`);
       const lines = only
         ? rows.filter((_, index) => only.has(index))
         : [...(marks.head ? [`  ${marks.head}`] : []), ...rows, ...(marks.tail ? [`  ${marks.tail}`] : [])];
       const head = `NARRATIVE SOURCE ${label} (asset ${assetId}; clips ${spineClips.map((clip) => clip.id).join(', ')}; its own source seconds${only ? `; ${lines.length} of ${rows.length} rows` : ''})`;
-      parts.push(segments.length ? `${head}:\n${lines.join('\n')}` : `${head}: (no transcript stored)`);
+      parts.push(segments.length ? `${head}:${only ? '' : voices}\n${lines.join('\n')}` : `${head}: (no transcript stored)`);
     } else {
-      const rows = segments.map((segment, index) => `  ${index}. [${rd(segment.start)}–${rd(segment.end)}s] ${copy(segment)}`);
+      const rows = segments.map((segment, index) => `  ${index}. [${rd(segment.start)}–${rd(segment.end)}s] ${who(segment)}${copy(segment)}`);
       const lines = only ? rows.filter((_, index) => only.has(index)) : rows;
       const head = `${(asset?.kind ?? 'media').toUpperCase()} TRANSCRIPT ${label} (asset ${assetId}; source-file seconds${only ? `; ${lines.length} of ${rows.length} rows` : ''})`;
-      parts.push(segments.length ? `${head}:\n${lines.join('\n')}` : `${head}: (no speech)`);
+      parts.push(segments.length ? `${head}:${only ? '' : voices}\n${lines.join('\n')}` : `${head}: (no speech)`);
     }
   }
   return parts.join('\n\n');
 }
 
-/** Which speech-bearing assets a get_transcript call addresses; null when a named target is unknown. */
 export function transcriptTargets(document: EditorDocumentV2, input: Input): { assetIds: string[]; error?: string } {
   const ids = new Set<string>();
   const assetId = string(input.assetId);
@@ -1370,7 +1578,7 @@ export function transcriptTargets(document: EditorDocumentV2, input: Input): { a
   if (clipId) {
     const found = locatedClip(document, clipId);
     if (found && 'assetId' in found.clip && found.clip.assetId) ids.add(found.clip.assetId);
-    else if (document.assets[clipId]) ids.add(clipId); // a library asset id passed as clipId
+    else if (document.assets[clipId]) ids.add(clipId);
     else return { assetIds: [], error: `clip not found or has no media asset: ${clipId} — pass timeline clip ids as clipId and asset ids as assetId` };
   }
   if (trackId) {
@@ -1380,7 +1588,6 @@ export function transcriptTargets(document: EditorDocumentV2, input: Input): { a
   }
   if (!ids.size) {
     for (const clip of primaryNarrativeClips(document)) ids.add(clip.assetId);
-    // A voice-over on its own lane (narration over muted footage) is the video's speech too.
     for (const track of document.timeline.tracks) if (track.role === 'narration' && !track.muted) {
       for (const clip of track.clips) if ('assetId' in clip && clip.assetId) ids.add(clip.assetId);
     }
@@ -1389,18 +1596,13 @@ export function transcriptTargets(document: EditorDocumentV2, input: Input): { a
   return { assetIds: [...ids] };
 }
 
-export function getTranscriptV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function getTranscriptV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const granularity = input.granularity ?? 'segments';
   if (granularity !== 'segments' && granularity !== 'words') return fail('invalid_value', { path: 'granularity', value: granularity, allowed: ['segments', 'words'] });
-  const fps = document.canvas.fps;
   if (granularity === 'words') {
     if (!Object.values(document.semantics.transcripts).some((segments) => segments.length)) return fail('no transcript stored yet — call get_transcript (segments) first so the source is transcribed');
     if (input.fromFrame !== undefined && !isFrame(input.fromFrame)) return fail('fromFrame must be an integer frame ≥ 0');
     if (input.toFrame !== undefined && !isFrame(input.toFrame)) return fail('toFrame must be an integer frame ≥ 0');
-    // Where each word plays now, in timeline frames, so placements never derive frames from source
-    // seconds. The story spine first; a word playing nowhere has no frames. A word a cut runs through
-    // still plays in part: its frames are the part that plays, and it is marked clipped so a chopped
-    // onset or tail is visible (and restorable) rather than silent.
     const framesOf = sourceSpanFrames(document);
     const fromFrame = isFrame(input.fromFrame) ? input.fromFrame as number : 0;
     const toFrame = isFrame(input.toFrame) ? input.toFrame as number : Number.POSITIVE_INFINITY;
@@ -1410,23 +1612,16 @@ export function getTranscriptV3(document: EditorDocumentV2, input: Input): Agent
       ...(string(input.assetId) ? { assetId: string(input.assetId) } : {}),
       ...(string(input.trackId) ? { trackId: string(input.trackId) } : {}),
       ...(Array.isArray(input.segmentIndexes) ? { sentenceIndexes: input.segmentIndexes.map(Number).filter(Number.isInteger) } : {}),
-      // The window is in timeline frames: a word is in it where it plays now, not where it sits in
-      // the source (which no longer lines up once the timeline is cut or reordered).
       ...(windowed ? { where: (word: { assetId: string; start: number; end: number }) => {
         const placed = framesOf(word.assetId, word.start, word.end);
         return !!placed && placed.frames[1] > fromFrame && placed.frames[0] < toFrame;
       }, orderBy: (word: { assetId: string; start: number; end: number }) => framesOf(word.assetId, word.start, word.end)?.frames[0] ?? 0 } : {}),
       ...(Number.isInteger(input.offset) ? { offset: input.offset as number } : {}),
       ...(Number.isInteger(input.limit) ? { limit: input.limit as number } : {}),
-      // Rows asked for by index list their cut words too, so a wrongly cut passage restores by words.
       ...(Array.isArray(input.segmentIndexes) ? { includeCut: true } : {}),
     };
     const found = listDocumentAddressedWords(document, query);
     if ('error' in found) return fail(found.error);
-    // Key words read back in set_captions.highlights vocabulary: "style" or the fixed #RRGGBB.
-    // A word carries what the model edits with: its id, its text, where it plays (frames) and its
-    // row address; the source asset is named once for the list, and source seconds stay out (every
-    // word edit takes ids, every placement takes frames).
     const listed = { ...found, words: found.words.map((word) => {
       const decoration = (document.semantics.transcripts[word.assetId]?.[word.sentenceIndex] as AsrSegment | undefined)?.wordDecorations?.[String(word.wordIndex)];
       const placed = word.cut ? undefined : framesOf(word.assetId, word.start, word.end);
@@ -1445,9 +1640,7 @@ export function getTranscriptV3(document: EditorDocumentV2, input: Input): Agent
       summary: `Listed ${listed.words.length} transcript words`,
       data: listed.wordTiming === 'estimated'
         ? { ...listed, hint: document.assets[listed.assetId]?.metadata?.transcriptText
-          // Script-backed speech (generated narration): the tab measures it on a words read.
           ? 'word timing is ESTIMATED from sentence timing (script-backed source, not yet measured); the studio tab can measure it — call get_transcript {assetId} there before exact word edits'
-          // A recording whose transcript arrived without word timing: a words read does not change it.
           : 'word timing is ESTIMATED from sentence timing: this transcript came without word timing. Cuts inside a sentence can clip a word, so cut at sentence ends or leave air; for exact word timing, import the file again with the current import helper (it keeps the recognizer\'s word timing).' }
         : listed,
     };
@@ -1458,8 +1651,6 @@ export function getTranscriptV3(document: EditorDocumentV2, input: Input): Agent
   const stored = targets.assetIds.filter((id) => Object.prototype.hasOwnProperty.call(document.semantics.transcripts, id));
   if (!stored.length) return fail('transcript_missing', { assetIds: targets.assetIds, fix: 'These sources are not transcribed yet; the studio tab transcribes them when get_transcript runs there.' });
   const segments = stored.reduce((sum, id) => sum + (document.semantics.transcripts[id]?.length ?? 0), 0);
-  // Rows named by number come back alone. A read that asked for thirty sentences used to get all
-  // 337 (the list was honoured for words only): 28,000 characters the conversation then carried.
   const asked = Array.isArray(input.segmentIndexes) ? input.segmentIndexes.map(Number).filter((index) => Number.isInteger(index) && index >= 0) : [];
   const only = asked.length ? new Set(asked) : undefined;
   if (only && !stored.some((id) => [...only].some((index) => index < (document.semantics.transcripts[id]?.length ?? 0)))) {
@@ -1477,14 +1668,12 @@ export function getTranscriptV3(document: EditorDocumentV2, input: Input): Agent
   };
 }
 
-/* ============================== inspection ============================== */
 
-export function inspectMediaV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
+function inspectMediaV3(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const mode = input.mode ?? 'metadata';
   const ids = Array.isArray(input.ids) ? (input.ids as unknown[]).map(string).filter((id): id is string => !!id) : [];
   if (mode === 'metadata') {
     const clipIds = Array.isArray(input.clipIds) ? (input.clipIds as unknown[]).map(string).filter((id): id is string => !!id) : [];
-    // Models put library asset ids into clipId; an id that is not a clip on the active output is an asset.
     const extra = string(input.clipId) && !locatedClip(document, string(input.clipId)!) ? [string(input.clipId)!] : [];
     return inspectAssets(document, { assetIds: [...ids, ...extra], clipIds: [...clipIds, ...(string(input.clipId) && locatedClip(document, string(input.clipId)!) ? [string(input.clipId)!] : [])] });
   }
@@ -1493,7 +1682,6 @@ export function inspectMediaV3(document: EditorDocumentV2, input: Input): AgentT
     const block = projectOverlayBlockById(document, ids[0]!);
     if (!block) return fail(`graphic clip not found: ${ids[0]}`, { unknownIds: ids });
     const slots = block.slots as { innerHtml?: unknown; timelineBody?: unknown };
-    // Rendered in its box, as export and preview render it, so the ctx read back is the one it gets.
     const rendered = block.templateId === 'custom'
       ? { innerHtml: String(slots.innerHtml ?? ''), timelineBody: String(slots.timelineBody ?? '') }
       : renderBlock(blockInItsBox(block, document.canvas.width, document.canvas.height));
@@ -1519,13 +1707,6 @@ export function inspectMediaV3(document: EditorDocumentV2, input: Input): AgentT
   return fail(`inspect_media mode ${String(mode)} needs the live studio tab (media bytes, rendering or a paid analysis)`, { mode });
 }
 
-/* ================================ export ================================ */
-
-export const V3_DOCUMENT_TOOL_IDS: ReadonlySet<string> = new Set([
-  'add_clips', 'insert_clips', 'move_clips', 'remove_clips', 'split_clips', 'ripple_delete_ranges', 'swap_clip_media',
-  'set_clip_properties', 'set_clip_framing', 'add_transition', 'set_canvas', 'apply_layout',
-  'manage_tracks', 'manage_clip_links', 'set_texts', 'set_captions', 'mask_words', 'get_transcript', 'inspect_media',
-]);
 
 export function runV3DocumentTool(document: EditorDocumentV2, tool: string, input: Input): AgentTimelineOutcome | null {
   switch (tool) {
@@ -1537,6 +1718,8 @@ export function runV3DocumentTool(document: EditorDocumentV2, tool: string, inpu
     case 'split_clips': return splitClipsV3(document, input);
     case 'ripple_delete_ranges': return rippleDeleteRangesV3(document, input);
     case 'set_clip_properties': return setClipPropertiesV3(document, input);
+    case 'set_clip_color': return setClipColorV3(document, input);
+    case 'set_clip_effects': return setClipEffectsV3(document, input);
     case 'set_clip_framing': return setClipFramingV3(document, input);
     case 'add_transition': return addTransitionV3(document, input);
     case 'set_canvas': return setCanvasV3(document, input);
@@ -1554,5 +1737,3 @@ export function runV3DocumentTool(document: EditorDocumentV2, tool: string, inpu
     default: return null;
   }
 }
-
-export { positiveDurationFrames, timelineFramesToSeconds };

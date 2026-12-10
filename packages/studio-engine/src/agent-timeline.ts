@@ -1,14 +1,8 @@
-import { WHITEBOARD_AUTHORING_REFERENCES, type WhiteboardAuthoringReference } from '@pireel/studio-engine/whiteboard-authoring';
-/** Shared pure Agent timeline executor. Live UI, offline server, and MCP all call this contract. */
-
-import { AUDIO_DEFAULT_DB } from '@pireel/studio-engine/audio-tracks';
+import { AUDIO_DEFAULT_DB, musicPlacementFades } from '@pireel/studio-engine/audio-tracks';
 import { applyAudioDocumentEdits, ensureFreeAudioDocumentTrack } from '@pireel/studio-engine/audio-document-edit';
 import { applyOverlayDocumentEdits } from '@pireel/studio-engine/overlay-document-edit';
 import { clearOverlayRetimePath, insertOverlayDocumentClip } from '@pireel/studio-engine/overlay-track-edit';
 import { titleBlock } from '@pireel/studio-engine/block-factory';
-import type { Block } from '@pireel/studio-engine/composition-core';
-import { WHITEBOARD_FONT_ID, WHITEBOARD_TEMPLATE_ID, checkWhiteboardDoc, whiteboardDurationSec } from '@pireel/studio-engine/whiteboard-block';
-import { WHITEBOARD_DOC_SCHEMA } from '@pireel/studio-engine/agent-surface-v3/whiteboard-doc-schema';
 import {
   applyEditorCommand,
   positiveDurationFrames,
@@ -23,6 +17,7 @@ import {
   type EditorTrack,
   type EditorTrackRole,
   type EditorTrackType,
+  type MediaFollow,
   type MediaTimelineClip,
   type NarrativeTimelineClip,
   type TimelineClip,
@@ -30,6 +25,7 @@ import {
   normalizePeerNarrativeSources,
 } from '@pireel/studio-engine/editor-document';
 import type { TranscriptSegment } from '@pireel/studio-engine/project-dto';
+import type { DetectedBeats } from '@pireel/studio-engine/providers';
 import { canvasSizeFollowingFirstVideo } from '@pireel/studio-engine/editing-primitives';
 import { applyNarrationDocumentEdit } from '@pireel/studio-engine/narration-document-edit';
 import { planNarrationCuts } from '@pireel/studio-engine/editor-document/narration-cut-planner';
@@ -40,7 +36,10 @@ import { dominantTimelineSpeechTrack } from '@pireel/studio-engine/editor-docume
 import { documentWordRanges, documentWordRangesToTimeline, resolveDocumentWordIds } from '@pireel/studio-engine/editor-document/transcript-address';
 import { type CutSeamEntry, finalizeCutSeams, tightenCutRanges } from '@pireel/studio-engine/trim';
 import { runV3DocumentTool } from '@pireel/studio-engine/agent-timeline-v3';
+import { validFollow } from '@pireel/studio-engine/follow-track';
 import { placementPercentToBox } from '@pireel/studio-engine/overlay-placement';
+import { PLACEMENT_EASES, fittedPlacement, normalizePlacementKeys, placementKeysInSpan, type PictureRect, type PlacementEase, type PlacementKey } from '@pireel/studio-engine/placement';
+import { isUnderTalk } from '@pireel/studio-engine/track-stack';
 import { isDisplayTextAnimationId, isDisplayTextFontId, isDisplayTextPresetId } from '@pireel/studio-engine/display-text-presets';
 
 export const AGENT_TIMELINE_TOOL_IDS = new Set([
@@ -53,6 +52,8 @@ export const AGENT_TIMELINE_TOOL_IDS = new Set([
   'split_clips',
   'ripple_delete_ranges',
   'set_clip_properties',
+  'set_clip_color',
+  'set_clip_effects',
   'swap_clip_media',
   'set_clip_framing',
   'add_transition',
@@ -63,7 +64,6 @@ export const AGENT_TIMELINE_TOOL_IDS = new Set([
   'manage_clip_links',
   'set_texts',
   'set_captions',
-  'set_whiteboard',
   'mask_words',
   'remove_words',
   'get_beat_grid',
@@ -144,7 +144,6 @@ export function splitSpeechSentences(text: string): string[] {
   return normalized.match(/[^。！？!?；;\n]+[。！？!?；;]?/g)?.map((part) => part.trim()).filter(Boolean) ?? [normalized];
 }
 
-/** Exact TTS/script text converted to deterministic provisional timings without another paid ASR call. */
 export function transcriptFromExactText(text: string, durationSec: number): TranscriptSegment[] {
   const sentences = splitSpeechSentences(text);
   if (!sentences.length) return [];
@@ -235,7 +234,6 @@ export function importAssets(document: EditorDocumentV2, input: Input): AgentTim
       const value = segment as Partial<TranscriptSegment>;
       return Number.isFinite(value.start) && Number.isFinite(value.end) && typeof value.text === 'string' && value.end! > value.start!;
     }) : [];
-    // Measured sentence timing (a synthesizer's own) wins; an exact script alone is spread over the duration.
     const generated = supplied.length ? supplied : exactText ? transcriptFromExactText(exactText, metadata.durationSec ?? 1) : [];
     if (generated.length) transcripts = { ...transcripts, [requestedId]: generated };
     imported.push(requestedId);
@@ -316,10 +314,7 @@ function ensureTrack(
     return { document, track, receipts: [] };
   }
   const desired = expectedTrack(asset, string(item.role));
-  const roleTracks = document.timeline.tracks.filter((track) => track.type === desired.type && track.role === desired.role);
-  // A caller that omits trackId has not identified anything it intends to replace. Keep overlapping
-  // visual evidence/backgrounds and synchronous SFX on parallel free lanes; an exact trackId remains
-  // the explicit overwrite escape hatch. Narration and music retain their semantic single-lane behavior.
+  const roleTracks = document.timeline.tracks.filter((track) => track.type === desired.type && track.role === desired.role && !isUnderTalk(document, track));
   if (placement && desired.type === 'audio' && desired.role === 'sfx') {
     const allocated = ensureFreeAudioDocumentTrack({
       document,
@@ -333,17 +328,12 @@ function ensureTrack(
   }
   const useFreeLane = !!placement && desired.type === 'visual' && desired.role !== 'primaryNarrative';
   if (useFreeLane && asset.kind === 'video' && item.box === undefined) {
-    // A full-frame B-roll video never stacks on another full-frame B-roll video: the upper lane hides
-    // the lower one completely, so the overlap is always a contradiction in the caller's plan (a
-    // re-placement of what is already there, or a batch that overlaps itself) — never a composition.
-    // Silently opening one more lane per attempt let an agent pile seven layers of "B-roll" on one
-    // narration. Refuse with the exact conflict so the caller fixes the frames or removes the earlier
-    // clip; an explicit trackId remains the deliberate overwrite path. Boxed inserts (PiP, evidence
-    // over a background) and images keep their parallel lanes.
     const endFrame = placement.startFrame + placement.durationFrames;
     const overlaps = roleTracks.flatMap((track) => track.clips.flatMap((clip) => (
       clip.kind === 'media'
       && !clip.box
+      && !clip.video?.personMatte
+      && !clip.video?.objectMatte
       && document.assets[clip.assetId]?.kind === 'video'
       && clip.startFrame < endFrame
       && clip.startFrame + clip.durationFrames > placement.startFrame
@@ -361,7 +351,7 @@ function ensureTrack(
   const existing = desired.role === 'primaryNarrative'
     ? roleTracks[0]
     : useFreeLane
-    ? roleTracks.find((track) => track.clips.every((clip) => (
+    ? [...roleTracks].sort((left, right) => right.stackOrder - left.stackOrder).find((track) => track.clips.every((clip) => (
         clip.startFrame + clip.durationFrames <= placement.startFrame
         || clip.startFrame >= placement.startFrame + placement.durationFrames
       )))
@@ -387,9 +377,9 @@ function placementFor(document: EditorDocumentV2, asset: EditorMediaAsset, item:
       : asset.metadata.durationSec != null
         ? asset.metadata.durationSec - sourceInSec
         : 5;
-  // At least 0.2 s, but never past the end of a sound or video shorter than that (a 0.09 s tick plays whole).
   const remaining = asset.kind !== 'image' && asset.metadata.durationSec != null ? asset.metadata.durationSec - sourceInSec : Number.POSITIVE_INFINITY;
-  const requestedDuration = Number.isFinite(explicitDurationSec) ? explicitDurationSec : Math.min(Math.max(0.2, inferredDuration), remaining);
+  const audioRate = asset.kind === 'audio' ? Math.max(0.5, sec(item.speed, 1)) : 1;
+  const requestedDuration = Number.isFinite(explicitDurationSec) ? explicitDurationSec : Math.min(Math.max(0.2, inferredDuration), remaining) / audioRate;
   if (requestedDuration <= 0) return fail('durationSec must be positive');
   const durationFrames = positiveDurationFrames(requestedDuration, document.canvas.fps);
   const id = uniqueId(string(item.id) ?? `clip_${asset.id}`, used);
@@ -403,10 +393,12 @@ function placementFor(document: EditorDocumentV2, asset: EditorMediaAsset, item:
   };
   if (asset.kind === 'audio') {
     const role = string(item.role) ?? 'narration';
-    // An explicit level is the caller's decision; the role default applies only when none was given.
     const requestedVolumeDb = typeof item.volumeDb === 'number' ? item.volumeDb : undefined;
     const initialVolumeDb = requestedVolumeDb ?? (role === 'narration' ? 4 : role === 'music' ? -24 : undefined);
-    const sourceOutSec = sec(item.sourceOutSec, sourceInSec + requestedDuration * Math.max(0.5, sec(item.speed, 1)));
+    const sourceOutSec = sec(item.sourceOutSec, Math.min(sourceInSec + remaining, sourceInSec + requestedDuration * audioRate));
+    const fades = role === 'music' ? musicPlacementFades(timelineFramesToSeconds(durationFrames, document.canvas.fps)) : null;
+    const fadeInSec = typeof item.fadeInSec === 'number' ? item.fadeInSec : fades?.fadeInSec;
+    const fadeOutSec = typeof item.fadeOutSec === 'number' ? item.fadeOutSec : fades?.fadeOutSec;
     const clip: TimelineClipPlacement = {
       ...common,
       kind: 'audio',
@@ -415,8 +407,8 @@ function placementFor(document: EditorDocumentV2, asset: EditorMediaAsset, item:
       sourceOutSec,
       properties: {
         ...(initialVolumeDb != null ? { volumeDb: initialVolumeDb } : {}),
-        ...(typeof item.fadeInSec === 'number' ? { fadeInSec: item.fadeInSec } : {}),
-        ...(typeof item.fadeOutSec === 'number' ? { fadeOutSec: item.fadeOutSec } : {}),
+        ...(fadeInSec != null ? { fadeInSec } : {}),
+        ...(fadeOutSec != null ? { fadeOutSec } : {}),
         ...(typeof item.speed === 'number' ? { speed: item.speed } : {}),
         ...(typeof item.muted === 'boolean' ? { muted: item.muted } : {}),
       },
@@ -437,6 +429,13 @@ function placementFor(document: EditorDocumentV2, asset: EditorMediaAsset, item:
   if (item.anchorX !== undefined && anchorX === undefined) return fail('anchorX must be within 0..1');
   if (item.anchorY !== undefined && anchorY === undefined) return fail('anchorY must be within 0..1');
   if (item.opacity !== undefined && opacity === undefined) return fail('opacity must be within 0..1');
+  const source = asset.metadata.width && asset.metadata.height ? { width: asset.metadata.width, height: asset.metadata.height } : document.canvas;
+  const placed = (fit: 'contain' | 'cover') => fittedPlacement(source, document.canvas, {
+    fit,
+    ...(box ? { area: box } : {}),
+    ...(anchorX != null ? { anchorX } : {}),
+    ...(anchorY != null ? { anchorY } : {}),
+  });
   if (wantsPrimary) {
     const sourceOutSec = sec(item.sourceOutSec, sourceInSec + requestedDuration);
     const sourceDurationSec = sourceOutSec - sourceInSec;
@@ -455,15 +454,8 @@ function placementFor(document: EditorDocumentV2, asset: EditorMediaAsset, item:
       assetId: asset.id,
       sourceInSec,
       sourceOutSec,
-      ...(box ? { box } : {}),
+      ...placed('cover'),
       properties: {
-        treatment: 'full',
-        preciseFraming: {
-          scale: 1,
-          anchorX: anchorX ?? 0.5,
-          anchorY: anchorY ?? 0.5,
-          coordinateSpace: 'source-normalized',
-        },
         ...(typeof item.volumeDb === 'number' ? { volumeDb: item.volumeDb } : {}),
         ...(typeof item.muted === 'boolean' ? { audioMuted: item.muted } : {}),
         ...(typeof item.fadeInSec === 'number' ? { audioFadeInSec: item.fadeInSec } : {}),
@@ -481,19 +473,11 @@ function placementFor(document: EditorDocumentV2, asset: EditorMediaAsset, item:
     assetId: asset.id,
     sourceInSec,
     sourceOutSec: sec(item.sourceOutSec, sourceInSec + requestedDuration),
-    fit: item.fit === 'contain' ? 'contain' : 'cover',
-    ...(box ? { box } : {}),
-    ...(anchorX != null ? { anchorX } : {}),
-    ...(anchorY != null ? { anchorY } : {}),
+    ...placed(item.fit === 'contain' ? 'contain' : 'cover'),
     ...(opacity != null ? { opacity } : {}),
-    // Overlay media keeps its audio settings under `video` (the shot-scoped controls). B-roll footage
-    // is a cutaway under the narration: its own sound is off unless the caller asks for it (mute:false).
-    // Fades ride along here: a value the caller wrote and the receipt did not show was the worst kind
-    // of failure, a silent one.
-    ...(asset.kind === 'video' || typeof item.muted === 'boolean'
+    ...(asset.kind === 'video'
       ? {
           video: {
-            treatment: 'full',
             audioMuted: typeof item.muted === 'boolean' ? item.muted : true,
             ...(typeof item.fadeInSec === 'number' ? { audioFadeInSec: item.fadeInSec } : {}),
             ...(typeof item.fadeOutSec === 'number' ? { audioFadeOutSec: item.fadeOutSec } : {}),
@@ -512,18 +496,18 @@ function resizedMediaKeyframes(
 ): MediaTimelineClip['keyframes'] {
   if (!clip.keyframes) return undefined;
   const shift = clip.startFrame - newStartFrame;
-  const rows = <T extends { frame: number }>(values: readonly T[] | undefined): T[] | undefined => values
+  const opacity = clip.keyframes.opacity
     ?.map((value) => ({ ...value, frame: value.frame + shift }))
     .filter((value) => value.frame >= 0 && value.frame <= newDurationFrames);
-  const box = rows(clip.keyframes.box);
-  const opacity = rows(clip.keyframes.opacity);
+  const placement = placementKeysInSpan(clip, -shift, newDurationFrames - shift);
+  const follow = clip.keyframes.follow;
   return {
-    ...(box?.length ? { box } : {}),
+    ...(placement?.length ? { placement } : {}),
     ...(opacity?.length ? { opacity } : {}),
+    ...(follow ? { follow } : {}),
   };
 }
 
-/** Trim/extend one ordinary visual-lane clip without changing its playback speed. */
 export function resizeVisualTimelineClip(
   document: EditorDocumentV2,
   clipId: string,
@@ -608,9 +592,6 @@ export function resizeVisualTimelineClip(
   });
 }
 
-/** Trim/extend one primary narrative clip from its own edge. Edge extensions on a packed primary
- * track ripple later sync-locked material so source handles can be restored without overlap. A
- * transition attached to the changed cut is cleared because it no longer describes the boundary. */
 export function resizeNarrativeTimelineClip(
   document: EditorDocumentV2,
   clipId: string,
@@ -636,8 +617,6 @@ export function resizeNarrativeTimelineClip(
   const previousEndFrame = siblings
     .filter((clip) => clip.startFrame + clip.durationFrames <= oldStartFrame)
     .reduce((end, clip) => Math.max(end, clip.startFrame + clip.durationFrames), 0);
-  // A packed clip at timeline zero still has a usable source head. Its left-handle pointer can be
-  // negative even though the committed timeline remains non-negative, so preserve that signed delta.
   const requestedFrame = edge === 'left' ? Math.round(atSec * fps) : secondsToTimelineFrames(Math.max(0, atSec), fps);
   const sourceRate = (found.clip.sourceOutSec - found.clip.sourceInSec)
     / timelineFramesToSeconds(found.clip.durationFrames, fps);
@@ -740,11 +719,6 @@ export function resizeNarrativeTimelineClip(
   });
 }
 
-/** Slip one primary narrative clip: shift WHICH source range plays while the clip's timeline
- * position and duration stay untouched. `sourceDeltaSec` is in SOURCE seconds (positive = later
- * material), clamped to the asset's head (0) and tail (metadata duration when known). The span
- * sourceOutSec−sourceInSec is preserved EXACTLY — there is no speed field, so any span drift
- * would silently retime the clip. Cut boundaries are unchanged, so transitions stay. */
 export function slipNarrativeTimelineClip(
   document: EditorDocumentV2,
   clipId: string,
@@ -787,7 +761,6 @@ export function slipNarrativeTimelineClip(
   });
 }
 
-/** Bounded edit distance for id-typo detection; bails out once the distance exceeds `cap`. */
 function boundedEditDistance(left: string, right: string, cap: number): number {
   if (Math.abs(left.length - right.length) > cap) return cap + 1;
   let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
@@ -805,9 +778,6 @@ function boundedEditDistance(left: string, right: string, cap: number): number {
   return previous[right.length]!;
 }
 
-/** A model retyping an id from memory usually lands within a few edits of the real one (an extra
- * character, one swapped uuid group). Naming the nearest registered id turns a dead-end retry
- * loop into a one-shot correction. */
 function closestAssetId(assets: EditorDocumentV2['assets'], requested: string): string | null {
   const needle = requested.replace(/^local:/, '');
   let best: string | null = null;
@@ -820,8 +790,6 @@ function closestAssetId(assets: EditorDocumentV2['assets'], requested: string): 
     }
   }
   if (best) return best;
-  // A dropped uuid segment puts the retype far beyond any edit-distance cap, yet the intact
-  // prefix — at least the full first uuid group — still names the asset when it is unique.
   let bestPrefix: string | null = null;
   let bestLength = 0;
   let ambiguous = false;
@@ -839,16 +807,13 @@ function closestAssetId(assets: EditorDocumentV2['assets'], requested: string): 
   return !ambiguous && bestLength >= 'local_'.length + 8 ? bestPrefix : null;
 }
 
-/** Validate a whole batch before mutating anything: every full-frame B-roll video row that would
- * overlap an existing full-frame B-roll video, or another row of the same batch, is listed at once
- * with the lane's free gaps — one correction instead of one error per conflict. */
 function brollBatchOverlaps(document: EditorDocumentV2, items: Input[], input: Input): AgentTimelineOutcome | null {
   const fps = document.canvas.fps;
   type Span = { label: string; assetId: string; start: number; end: number; clipId?: string; trackId?: string };
   const existing: Span[] = document.timeline.tracks
     .filter((track) => track.type === 'visual' && track.role === 'broll')
     .flatMap((track) => track.clips.flatMap((clip) => (
-      clip.kind === 'media' && !clip.box && document.assets[clip.assetId]?.kind === 'video'
+      clip.kind === 'media' && !clip.box && !clip.video?.personMatte && !clip.video?.objectMatte && document.assets[clip.assetId]?.kind === 'video'
         ? [{ label: `${clip.id} on ${track.id}`, assetId: clip.assetId, start: clip.startFrame, end: clip.startFrame + clip.durationFrames, clipId: clip.id, trackId: track.id }]
         : []
     )));
@@ -922,9 +887,6 @@ export function placeClips(document: EditorDocumentV2, input: Input, mode: 'over
     }
     const placement = placementFor(next, asset, item, used);
     if ('ok' in placement) return placement;
-    // No explicit start = append after the destination lane's current content (including clips
-    // placed earlier in this batch). Defaulting to 0 made every unanchored clip overwrite its
-    // predecessors at the head of the track, shredding a batched montage into fragments.
     const hasExplicitStart = item.startSec != null || input.atSec != null;
     let atFrame: number;
     if (hasExplicitStart) {
@@ -961,7 +923,10 @@ export function placeClips(document: EditorDocumentV2, input: Input, mode: 'over
       includeLinked: input.includeLinked !== false,
       ...(string(item.sceneId) ? { sceneId: string(item.sceneId) } : {}),
     });
-    if (!inserted.ok) return fail(inserted.error.message, inserted.error);
+    if (!inserted.ok) {
+      const ofRow = inserted.error.code !== 'invalid-document' && inserted.error.path?.startsWith('timeline.');
+      return fail(ofRow ? `clips[${index}] (${string(item.id) ?? placement.id}): ${inserted.error.message}` : inserted.error.message, inserted.error);
+    }
     next = inserted.document;
     receipts.push(inserted.receipt);
     created.push(placement.id);
@@ -1003,8 +968,6 @@ export function placeClips(document: EditorDocumentV2, input: Input, mode: 'over
       );
     }
   }
-  // Music under narration sits at -24 dB unless a level was set on purpose: a clip placed in this
-  // batch with an explicit volumeDb keeps it. Whatever the sweep changes is reported, never silent.
   const explicitLevelClipIds = new Set(items.flatMap((item) => (typeof item.volumeDb === 'number' && string(item.id) ? [string(item.id)!] : [])));
   const autoMix: { clipId: string; fromDb: number; toDb: number }[] = [];
   const hasNarration = next.timeline.tracks.some((track) => track.role === 'narration' && track.clips.some((clip) => clip.kind === 'audio' && clip.enabled));
@@ -1041,8 +1004,6 @@ export function placeClips(document: EditorDocumentV2, input: Input, mode: 'over
     }];
   });
   const overwrittenClipIds = [...new Set(receipts.flatMap((receipt) => receipt.removedClipIds))];
-  // Sound that runs past the last picture is sometimes wanted (a tail under the outro), so it is a
-  // note, not a refusal — but the agent must hear about it.
   const pictureEndFrame = Math.max(0, ...next.timeline.tracks.flatMap((track) => track.type === 'audio' ? [] : track.clips
     .filter((clip) => (clip.kind === 'narrative' || clip.kind === 'media') && clip.enabled)
     .map((clip) => clip.startFrame + clip.durationFrames)));
@@ -1064,6 +1025,7 @@ export function placeClips(document: EditorDocumentV2, input: Input, mode: 'over
       ...(autoMix.length ? { autoMix } : {}),
       ...(pastPictureEnd.length ? { pastPictureEnd } : {}),
       clipIds: activePlacements.map((placement) => placement.clipId),
+      rowClipIds: created,
       placements: activePlacements,
       ...(overwrittenClipIds.length ? { overwrittenClipIds } : {}),
     },
@@ -1099,8 +1061,6 @@ export function setVideoSpeed(document: EditorDocumentV2, input: Input): AgentTi
     if (!found || (found.clip.kind !== 'narrative' && found.clip.kind !== 'media')) return fail(`video clip not found: ${target.clip.id}`);
     const sourceDurationSec = found.clip.sourceOutSec - found.clip.sourceInSec;
     if (found.clip.kind === 'narrative' && input.ripple === false) {
-      // The spine never overlaps itself: without ripple a spine clip keeps its slot and plays less
-      // (or more) of its source at the new speed.
       const sourceOutSec = Math.round((found.clip.sourceInSec + (found.clip.durationFrames / next.canvas.fps) * speed) * 1000) / 1000;
       const available = next.assets[found.clip.assetId]?.metadata.durationSec;
       if (typeof available === 'number' && sourceOutSec > available + 1e-3) return fail(`${found.clip.id} has ${Math.max(0, available - found.clip.sourceInSec).toFixed(2)}s of source after its in point; at ${speed}x its slot needs ${(sourceOutSec - found.clip.sourceInSec).toFixed(2)}s — ripple it instead, or pick a lower speed`);
@@ -1134,13 +1094,11 @@ export function setVideoSpeed(document: EditorDocumentV2, input: Input): AgentTi
   });
 }
 
-/** Second-based clip patches shared by the v3 tools (source range, fit, box, anchors, opacity, audio knobs). */
 export function setClipPatches(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const items = Array.isArray(input.items) ? input.items : [];
   if (!items.length) return fail('items is required');
   let next = document;
   const receipts: EditorCommandReceipt[] = [];
-  const unchangedPrimaryFillClipIds: string[] = [];
   let visualSourceChanged = false;
   for (const [index, raw] of items.entries()) {
     const item = (raw ?? {}) as Input;
@@ -1169,10 +1127,6 @@ export function setClipPatches(document: EditorDocumentV2, input: Input): AgentT
       const oldTimelineDurationSec = timelineFramesToSeconds(found.clip.durationFrames, next.canvas.fps);
       const playbackSpeed = oldTimelineDurationSec > 0 ? oldSourceDurationSec / oldTimelineDurationSec : 1;
       const newDurationFrames = positiveDurationFrames((sourceOutSec - sourceInSec) / Math.max(0.01, playbackSpeed), next.canvas.fps);
-      // On the story spine each edge moves time where it is: a new out-point gains or gives up frames at
-      // the clip's end, a new in-point at its start, and every sync-locked lane follows at that same
-      // place (a graphic over a trimmed head is cut with it; one inside the clip stays on its words).
-      // Other clips keep their start and change at the tail.
       const ripple = found.clip.kind === 'narrative';
       const framesPerSourceSec = found.clip.durationFrames / Math.max(1e-6, oldSourceDurationSec);
       const headFrames = ripple ? Math.round((found.clip.sourceInSec - sourceInSec) * framesPerSourceSec) : 0;
@@ -1210,32 +1164,28 @@ export function setClipPatches(document: EditorDocumentV2, input: Input): AgentT
       ...(patchesVisualSource && visualAsset?.kind === 'video' && typeof item.sourceInSec === 'number' ? { sourceInSec: item.sourceInSec } : {}),
       ...(patchesVisualSource && visualAsset?.kind === 'video' && typeof item.sourceOutSec === 'number' ? { sourceOutSec: item.sourceOutSec } : {}),
     };
-    if (item.fit === 'contain' || item.fit === 'cover') {
-      if (found.clip.kind === 'narrative') {
-        if (item.fit === 'contain') {
-          return fail(`items[${index}] fit=contain is not supported for primary narrative clips; use box for canvas placement or set_clip_framing for source crop`);
-        }
-        // Primary narrative video is cover-filled by definition. Treat an explicit cover request as
-        // confirmation, not as an invalid media-only patch that aborts the whole batch.
-        unchangedPrimaryFillClipIds.push(found.clip.id);
-      } else {
-        commonPatch.fit = item.fit;
-      }
-    }
+    let box: { x: number; y: number; w: number; h: number } | undefined;
     if (item.box !== undefined) {
-      const box = mediaBox(item.box);
+      box = mediaBox(item.box);
       if (!box) return fail(`items[${index}] box must be a positive normalized rect inside the canvas`);
+    }
+    const anchors: { anchorX?: number; anchorY?: number } = {};
+    for (const axis of ['anchorX', 'anchorY'] as const) {
+      if (item[axis] === undefined) continue;
+      const value = unit(item[axis]);
+      if (value === undefined) return fail(`items[${index}] ${axis} must be within 0..1`);
+      anchors[axis] = value;
+    }
+    const fits = item.fit === 'contain' || item.fit === 'cover' || anchors.anchorX !== undefined || anchors.anchorY !== undefined;
+    if (fits && (found.clip.kind === 'media' || found.clip.kind === 'narrative')) {
+      const metadata = next.assets[found.clip.assetId]?.metadata;
+      const source = metadata?.width && metadata.height ? { width: metadata.width, height: metadata.height } : next.canvas;
+      const area = box ?? found.clip.box;
+      const fitted = fittedPlacement(source, next.canvas, { fit: item.fit === 'contain' ? 'contain' : 'cover', ...(area ? { area } : {}), ...anchors });
+      commonPatch.box = fitted.box ?? { x: 0, y: 0, w: 1, h: 1 };
+      commonPatch.crop = fitted.crop ?? null;
+    } else if (box) {
       commonPatch.box = box;
-    }
-    if (item.anchorX !== undefined) {
-      const value = unit(item.anchorX);
-      if (value === undefined) return fail(`items[${index}] anchorX must be within 0..1`);
-      commonPatch.anchorX = value;
-    }
-    if (item.anchorY !== undefined) {
-      const value = unit(item.anchorY);
-      if (value === undefined) return fail(`items[${index}] anchorY must be within 0..1`);
-      commonPatch.anchorY = value;
     }
     if (item.opacity !== undefined) {
       const value = unit(item.opacity);
@@ -1272,52 +1222,107 @@ export function setClipPatches(document: EditorDocumentV2, input: Input): AgentT
     next = relayed.document;
     receipts.push(relayed.receipt);
   }
-  const changedCount = receipts.filter((receipt) => receipt.affectedTrackIds.length > 0).length;
-  const summary = changedCount === 0 && unchangedPrimaryFillClipIds.length
-    ? `Primary video already fills the canvas for ${unchangedPrimaryFillClipIds.length} clip${unchangedPrimaryFillClipIds.length === 1 ? '' : 's'}`
-    : `Updated ${items.length} clip${items.length === 1 ? '' : 's'}`;
-  return mutation(next, summary, receipts, unchangedPrimaryFillClipIds.length ? { unchangedPrimaryFillClipIds } : undefined);
+  return mutation(next, `Updated ${items.length} clip${items.length === 1 ? '' : 's'}`, receipts);
+}
+
+function keyRect(value: unknown, inside: boolean): PictureRect | undefined {
+  const rect = value as Partial<PictureRect> | null;
+  if (!rect || typeof rect !== 'object') return undefined;
+  const { x, y, w, h } = rect;
+  if (![x, y, w, h].every((n) => typeof n === 'number' && Number.isFinite(n)) || !(w! > 0 && h! > 0)) return undefined;
+  if (inside && (x! < -0.0005 || y! < -0.0005 || x! + w! > 1.0005 || y! + h! > 1.0005)) return undefined;
+  return { x: x!, y: y!, w: w!, h: h! };
+}
+
+function setPlacementKeys(document: EditorDocumentV2, trackId: string, clip: NarrativeTimelineClip | MediaTimelineClip, rows: unknown[]): AgentTimelineOutcome {
+  const fps = document.canvas.fps;
+  const keys: PlacementKey[] = [];
+  for (const [index, raw] of rows.entries()) {
+    if (!raw || typeof raw !== 'object') return fail(`keyframes[${index}] must be an object`);
+    const row = raw as Input;
+    const frame = row.frame !== undefined ? Number(row.frame) : Number(row.atSec) * fps;
+    if (!Number.isFinite(frame) || frame < 0) return fail(`keyframes[${index}] needs frame (clip-relative frame) or atSec (clip-relative seconds), not negative`);
+    if (frame > clip.durationFrames) return fail(`keyframes[${index}] falls after the clip's end (frame ${clip.durationFrames})`);
+    const box = row.box === undefined ? undefined : keyRect(row.box, false);
+    if (row.box !== undefined && !box) return fail(`keyframes[${index}].box is {x, y, w, h} in canvas units with positive size`);
+    const crop = row.crop === undefined ? undefined : keyRect(row.crop, true);
+    if (row.crop !== undefined && !crop) return fail(`keyframes[${index}].crop is {x, y, w, h} of the source picture (0–1) with positive size`);
+    if (!box && !crop) return fail(`keyframes[${index}] needs box, crop or both`);
+    if (row.ease !== undefined && !PLACEMENT_EASES.includes(row.ease as PlacementEase)) return fail(`keyframes[${index}].ease must be one of ${PLACEMENT_EASES.join(', ')}`);
+    keys.push({ frame, ...(box ? { box } : {}), ...(crop ? { crop } : {}), ...(row.ease !== undefined ? { ease: row.ease as PlacementEase } : {}) });
+  }
+  const placement = normalizePlacementKeys(keys, clip.durationFrames);
+  const follow = clip.kind === 'media' && placement.some((key) => key.box) ? clip.keyframes?.follow : undefined;
+  const result = applyEditorCommand(document, { type: 'clip.patch', trackId, clipId: clip.id, patch: { placementKeys: placement.length ? placement : null } });
+  if (!result.ok) return fail(result.error.message, result.error);
+  let next = result.document;
+  const receipts = [result.receipt];
+  if (follow) {
+    const updated = locatedClip(next, clip.id)!.clip as MediaTimelineClip;
+    const { follow: _follow, ...rest } = updated.keyframes ?? {};
+    const cleared = applyEditorCommand(next, { type: 'clip.patch', trackId, clipId: clip.id, patch: { keyframes: Object.keys(rest).length ? rest : null } });
+    if (!cleared.ok) return fail(cleared.error.message, cleared.error);
+    next = cleared.document;
+    receipts.push(cleared.receipt);
+  }
+  return mutation(next, `${placement.length ? 'Set' : 'Cleared'} placement keyframes on clip ${clip.id}`, receipts, { clipId: clip.id, property: 'placement', keyframeCount: placement.length, ...(follow ? { note: 'The follow was removed: the keys now move the box.' } : {}) });
 }
 
 function setKeyframes(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const clipId = string(input.clipId);
   const property = string(input.property);
   const found = clipId ? locatedClip(document, clipId) : undefined;
+  if (property === 'box') return fail('property box is now placement: keys {frame or atSec, box {x,y,w,h}, crop?, ease?}');
+  if (property === 'placement') {
+    if (!found || (found.clip.kind !== 'media' && found.clip.kind !== 'narrative')) return fail('clipId must identify a video or image clip');
+    if (!Array.isArray(input.keyframes)) return fail('keyframes is required');
+    return setPlacementKeys(document, found.track.id, found.clip, input.keyframes);
+  }
   if (!found || found.clip.kind !== 'media') return fail('clipId must identify a visual media clip');
-  if (property !== 'box' && property !== 'opacity') return fail('property must be box or opacity');
+  if (property === 'follow') return setFollow(document, found.track.id, found.clip, input.follow);
+  if (property !== 'opacity') return fail('property must be placement, opacity or follow');
   if (!Array.isArray(input.keyframes)) return fail('keyframes is required');
   const fps = document.canvas.fps;
-  const rowsByFrame = new Map<number, Record<string, number>>();
+  const rowsByFrame = new Map<number, { frame: number; value: number }>();
   for (const [index, raw] of input.keyframes.entries()) {
     if (!raw || typeof raw !== 'object') return fail(`keyframes[${index}] must be an object`);
     const row = raw as Input;
-    const atSec = Number(row.atSec);
-    if (!Number.isFinite(atSec) || atSec < 0) return fail(`keyframes[${index}].atSec must be a non-negative clip-local second`);
-    const frame = secondsToTimelineFrames(atSec, fps);
+    const frame = row.frame !== undefined ? Number(row.frame) : secondsToTimelineFrames(Number(row.atSec), fps);
+    if (!Number.isInteger(frame) || frame < 0) return fail(`keyframes[${index}] needs frame (a clip-relative whole frame) or atSec (clip-relative seconds), not negative`);
     if (frame > found.clip.durationFrames) return fail(`keyframes[${index}] falls after the clip duration`);
-    if (property === 'box') {
-      const box = mediaBox(row);
-      if (!box) return fail(`keyframes[${index}] requires finite canvas-relative x/y and positive w/h`);
-      rowsByFrame.set(frame, { frame, ...box });
-    } else {
-      const value = unit(row.value);
-      if (value === undefined) return fail(`keyframes[${index}].value must be within 0..1`);
-      rowsByFrame.set(frame, { frame, value });
-    }
+    const value = unit(row.value);
+    if (value === undefined) return fail(`keyframes[${index}].value must be within 0..1`);
+    rowsByFrame.set(frame, { frame, value });
   }
   const current = found.clip.keyframes ?? {};
-  const ordered = [...rowsByFrame.values()].sort((left, right) => left.frame! - right.frame!);
-  const keyframes = property === 'box'
-    ? { ...current, box: ordered as Array<{ frame: number; x: number; y: number; w: number; h: number }> }
-    : { ...current, opacity: ordered as Array<{ frame: number; value: number }> };
-  if (!keyframes.box?.length) delete keyframes.box;
-  if (!keyframes.opacity?.length) delete keyframes.opacity;
+  const ordered = [...rowsByFrame.values()].sort((left, right) => left.frame - right.frame);
+  const keyframes = { ...current, opacity: ordered };
+  if (!keyframes.opacity.length) delete (keyframes as { opacity?: unknown }).opacity;
   const result = applyEditorCommand(document, {
     type: 'clip.patch', trackId: found.track.id, clipId: found.clip.id,
     patch: { keyframes: Object.keys(keyframes).length ? keyframes : null },
   });
   if (!result.ok) return fail(result.error.message, result.error);
   return mutation(result.document, `${ordered.length ? 'Set' : 'Cleared'} ${property} keyframes on clip ${clipId}`, [result.receipt], { clipId, property, keyframeCount: ordered.length });
+}
+
+function setFollow(document: EditorDocumentV2, trackId: string, clip: MediaTimelineClip, raw: unknown): AgentTimelineOutcome {
+  const current = clip.keyframes ?? {};
+  if (raw === null || raw === undefined) {
+    const { follow: _old, ...rest } = current;
+    const result = applyEditorCommand(document, { type: 'clip.patch', trackId, clipId: clip.id, patch: { keyframes: rest.placement?.length || rest.opacity?.length ? rest : null } });
+    if (!result.ok) return fail(result.error.message, result.error);
+    return mutation(result.document, `Cleared follow on clip ${clip.id}`, [result.receipt], { clipId: clip.id, property: 'follow', following: false });
+  }
+  if (!validFollow(raw)) return fail('follow needs assetId (the footage) and track: [sourceSec, x, y, …] in time order, x and y 0–1 of that footage\'s picture');
+  if (!document.assets[raw.assetId]) return fail(`follow.assetId ${raw.assetId} is not an asset of this project`);
+  if (!clip.box) return fail('give the clip a box first (set_clip_framing or add_clips box): the follow moves that box, keeping its size');
+  const follow: MediaFollow = { assetId: raw.assetId, track: raw.track.map((n) => Math.round(n * 10000) / 10000), ...(raw.point ? { point: raw.point } : {}), ...(raw.offset ? { offset: raw.offset } : {}) };
+  const { placement, ...rest } = current;
+  const crops = (placement ?? []).flatMap(({ box: _box, ...key }) => (key.crop ? [key] : []));
+  const result = applyEditorCommand(document, { type: 'clip.patch', trackId, clipId: clip.id, patch: { keyframes: { ...rest, ...(crops.length ? { placement: crops } : {}), follow } } });
+  if (!result.ok) return fail(result.error.message, result.error);
+  return mutation(result.document, `Clip ${clip.id} now follows ${follow.point ?? 'a point'} of ${follow.assetId}`, [result.receipt], { clipId: clip.id, property: 'follow', rows: follow.track.length / 3 });
 }
 
 export function manageTracks(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
@@ -1332,8 +1337,6 @@ export function manageTracks(document: EditorDocumentV2, input: Input): AgentTim
       ...(typeof input.muted === 'boolean' ? { muted: input.muted } : {}), ...(typeof input.hidden === 'boolean' ? { hidden: input.hidden } : {}),
       ...(typeof input.locked === 'boolean' ? { locked: input.locked } : {}), ...(typeof input.syncLocked === 'boolean' ? { syncLocked: input.syncLocked } : {}),
       ...(typeof input.stackOrder === 'number' ? { stackOrder: Math.trunc(input.stackOrder) } : {}),
-      // A lane the agent asked for is meant to be filled later; the commit normalizer must not
-      // prune it the moment it is created.
       keepEmpty: true,
     } });
   } else if (action === 'update') {
@@ -1422,7 +1425,6 @@ export function syncClips(document: EditorDocumentV2, input: Input): AgentTimeli
     next = linked.document;
     receipts.push(linked.receipt);
   }
-  // Each clip's real move: the reference only moves when the group had to be pushed off frame 0.
   const moves = [...before].map(([clipId, fromFrame]) => {
     const toFrame = clipId === referenceClipId ? fromFrame + shiftFrames : desired.get(clipId)! + shiftFrames;
     return { clipId, fromFrame, toFrame, byFrames: toFrame - fromFrame };
@@ -1432,33 +1434,64 @@ export function syncClips(document: EditorDocumentV2, input: Input): AgentTimeli
   });
 }
 
+interface BeatPoint { index: number; sourceSec: number; downbeat?: boolean; beatInBar?: number }
+
+function detectedPoints(detected: DetectedBeats, subdivision: number, sourceDuration: number): BeatPoint[] {
+  const downs = new Set(detected.downbeats.map((at) => Math.round(at * 1000)));
+  const points: BeatPoint[] = [];
+  let inBar = 0;
+  detected.beats.forEach((at, i) => {
+    const downbeat = downs.has(Math.round(at * 1000));
+    inBar = downbeat ? 1 : inBar ? inBar + 1 : 0;
+    const next = detected.beats[i + 1];
+    const step = next !== undefined ? (next - at) / subdivision : 0;
+    for (let k = 0; k < (next !== undefined ? subdivision : 1); k++) {
+      const sourceSec = Math.round((at + k * step) * 1000) / 1000;
+      if (sourceDuration > 0 && sourceSec > sourceDuration + 1e-6) break;
+      points.push({ index: points.length, sourceSec, ...(k === 0 && downbeat ? { downbeat: true } : {}), ...(k === 0 && inBar ? { beatInBar: inBar } : {}) });
+    }
+  });
+  return points;
+}
+
 function getBeatGrid(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const clipId = string(input.clipId);
   const found = clipId ? locatedClip(document, clipId) : undefined;
   const assetId = string(input.assetId) ?? (found && 'assetId' in found.clip ? found.clip.assetId : undefined);
   const asset = assetId ? document.assets[assetId] : undefined;
   if (!asset) return fail('assetId or a media-bearing clipId is required');
-  const bpm = sec(input.bpm, asset.metadata.bpm ?? 0);
-  if (!(bpm > 0 && bpm <= 400)) return fail('known bpm within 1..400 is required; this tool does not analyze audio bytes');
+  const bpmSet = sec(input.bpm, asset.metadata.bpm ?? 0);
+  const detected = !(bpmSet > 0) ? detectedBeatsOf(input.detectedBeats) : null;
+  if (!(bpmSet > 0 && bpmSet <= 400) && !detected) {
+    return fail(bpmSet > 400
+      ? 'bpm must be within 1..400'
+      : 'this asset has no BPM set and its beats could not be detected here (detection runs in the Pireel desktop app on files on this computer): pass bpm and offsetSec, or set them with organize_media');
+  }
   const subdivision = input.subdivision === 2 || input.subdivision === 4 ? input.subdivision : 1;
-  const step = 60 / bpm / subdivision;
-  const offset = Math.max(0, sec(input.offsetSec, asset.metadata.beatOffsetSec ?? 0));
   const sourceDuration = asset.metadata.durationSec ?? (found && (found.clip.kind === 'media' || found.clip.kind === 'narrative') ? found.clip.sourceOutSec : found?.clip.kind === 'audio' ? found.clip.sourceOutSec : undefined) ?? 0;
-  const requestedStart = Math.max(0, sec(input.startSec));
-  const requestedEnd = sec(input.endSec, found ? timelineFramesToSeconds(found.clip.startFrame + found.clip.durationFrames, document.canvas.fps) : sourceDuration);
-  const beats: Array<{ index: number; sourceSec: number; timelineSec?: number; timelineFrame?: number }> = [];
-  const firstIndex = Math.max(0, Math.ceil((0 - offset) / step));
-  for (let index = firstIndex; beats.length < 1000; index++) {
-    const sourceSec = offset + index * step;
-    if (sourceDuration > 0 && sourceSec > sourceDuration + 1e-6) break;
-    if (!found) {
-      if (sourceSec >= requestedStart - 1e-6 && sourceSec <= requestedEnd + 1e-6) beats.push({ index, sourceSec });
-      if (sourceSec > requestedEnd + 1e-6) break;
-      continue;
+  const offset = Math.max(0, sec(input.offsetSec, asset.metadata.beatOffsetSec ?? 0));
+  const bpm = detected ? detected.bpm : bpmSet;
+  let points: BeatPoint[];
+  if (detected) points = detectedPoints(detected, subdivision, sourceDuration);
+  else {
+    const step = 60 / bpmSet / subdivision;
+    const limit = sourceDuration > 0 ? sourceDuration : offset + step * 4000;
+    points = [];
+    for (let index = 0; points.length < 20_000; index++) {
+      const sourceSec = offset + index * step;
+      if (sourceSec > limit + 1e-6) break;
+      points.push({ index, sourceSec });
     }
-    let sourceInSec = 0;
-    let sourceOutSec = sourceDuration;
-    let rate = 1;
+  }
+  if (input.downbeatsOnly === true && !detected) return fail('downbeatsOnly needs detected beats: this grid comes from a BPM, so take every 4th beat (or the meter you know) instead');
+  if (input.downbeatsOnly === true) points = points.filter((point) => point.downbeat);
+  const requestedStart = Math.max(0, sec(input.startSec));
+  const requestedEnd = sec(input.endSec, found ? timelineFramesToSeconds(found.clip.startFrame + found.clip.durationFrames, document.canvas.fps) : sourceDuration || Infinity);
+  const beats: Array<BeatPoint & { timelineSec?: number; timelineFrame?: number }> = [];
+  let sourceInSec = 0;
+  let sourceOutSec = sourceDuration;
+  let rate = 1;
+  if (found) {
     if (found.clip.kind === 'media' || found.clip.kind === 'narrative') {
       sourceInSec = found.clip.sourceInSec;
       sourceOutSec = found.clip.sourceOutSec;
@@ -1468,17 +1501,50 @@ function getBeatGrid(document: EditorDocumentV2, input: Input): AgentTimelineOut
       sourceOutSec = found.clip.sourceOutSec ?? sourceDuration;
       rate = found.clip.properties.speed ?? 1;
     } else return fail('clipId must identify media, narrative, or audio');
-    if (sourceSec < sourceInSec - 1e-6) continue;
-    if (sourceSec > sourceOutSec + 1e-6) break;
-    const timelineSec = timelineFramesToSeconds(found.clip.startFrame, document.canvas.fps) + (sourceSec - sourceInSec) / Math.max(1e-9, rate);
+  }
+  for (const point of points) {
+    if (beats.length >= 1000) break;
+    if (!found) {
+      if (point.sourceSec >= requestedStart - 1e-6 && point.sourceSec <= requestedEnd + 1e-6) beats.push(point);
+      if (point.sourceSec > requestedEnd + 1e-6) break;
+      continue;
+    }
+    if (point.sourceSec < sourceInSec - 1e-6) continue;
+    if (point.sourceSec > sourceOutSec + 1e-6) break;
+    const timelineSec = timelineFramesToSeconds(found.clip.startFrame, document.canvas.fps) + (point.sourceSec - sourceInSec) / Math.max(1e-9, rate);
     if (timelineSec < requestedStart - 1e-6) continue;
     if (timelineSec > requestedEnd + 1e-6) break;
-    beats.push({ index, sourceSec, timelineSec, timelineFrame: secondsToTimelineFrames(timelineSec, document.canvas.fps) });
+    beats.push({ ...point, timelineSec, timelineFrame: secondsToTimelineFrames(timelineSec, document.canvas.fps) });
   }
   return {
     ok: true,
-    summary: `${beats.length} beat-grid points at ${bpm} BPM`,
-    data: { assetId, ...(clipId ? { clipId } : {}), bpm, offsetSec: offset, subdivision, beats, truncated: beats.length >= 1000 },
+    summary: detected ? `${beats.length} detected beat${beats.length === 1 ? '' : 's'}${bpm ? ` at about ${bpm} BPM` : ''}` : `${beats.length} beat-grid points at ${bpm} BPM`,
+    data: {
+      assetId,
+      ...(clipId ? { clipId } : {}),
+      source: detected ? 'detected' : 'bpm',
+      bpm,
+      ...(detected ? { beatsPerBar: detected.beatsPerBar, ...(detected.tempo.length > 1 ? { tempo: detected.tempo } : {}), ...(detected.analysedSec < detected.durationSec - 1 ? { analysedSec: detected.analysedSec } : {}) } : { offsetSec: offset }),
+      subdivision,
+      beats,
+      truncated: beats.length >= 1000,
+      ...(detected ? { note: 'No BPM is set for this asset: these beats were detected from its sound (downbeat marks the first beat of a bar). Pass bpm to use a fixed grid instead.' } : {}),
+    },
+  };
+}
+
+function detectedBeatsOf(value: unknown): DetectedBeats | null {
+  const row = value as Partial<DetectedBeats> | null | undefined;
+  if (!row || !Array.isArray(row.beats) || !row.beats.length) return null;
+  const numbers = (list: unknown) => (Array.isArray(list) ? list.filter((item): item is number => typeof item === 'number' && Number.isFinite(item)) : []);
+  return {
+    durationSec: Number(row.durationSec) || 0,
+    analysedSec: Number(row.analysedSec) || 0,
+    bpm: typeof row.bpm === 'number' ? row.bpm : null,
+    beatsPerBar: typeof row.beatsPerBar === 'number' ? row.beatsPerBar : null,
+    beats: numbers(row.beats),
+    downbeats: numbers(row.downbeats),
+    tempo: Array.isArray(row.tempo) ? row.tempo.filter((span) => span && typeof span.bpm === 'number') : [],
   };
 }
 
@@ -1492,11 +1558,6 @@ export function swapClipMedia(document: EditorDocumentV2, input: Input): AgentTi
   return mutation(result.document, `Swapped media on clip ${clipId}`, [result.receipt], { clipId, assetId });
 }
 
-/** Deterministic overlay-text layout guard. Two collisions kept recurring in delivered edits:
- * a title placed into the caption band (both stacked at the bottom), and two titles visible at
- * the same time on intersecting boxes. Both are geometry facts the engine can resolve — captions
- * own their bottom band whenever they are on, and a later title is lifted above a concurrent
- * peer. Model-authored placement stays authoritative everywhere these rules are not violated. */
 const OVERLAY_TEXT_SAFE_TOP = 0.06;
 const CAPTION_BAND_HEIGHT_FRAC = 0.14;
 const OVERLAY_TEXT_GAP = 0.02;
@@ -1509,7 +1570,6 @@ function overlayTextLayoutGuard(
   const box = { ...requested };
   const caption = document.appearance.captionStyle;
   if (caption?.on) {
-    // captionStyle.yPct = caption bottom edge from canvas top (%); reserve up to two lines above.
     const captionBottom = Math.min(1, Math.max(0, (caption.yPct ?? 88) / 100));
     const bandTop = captionBottom - CAPTION_BAND_HEIGHT_FRAC;
     if (box.y + box.h > bandTop - OVERLAY_TEXT_GAP && box.y < captionBottom + OVERLAY_TEXT_GAP) {
@@ -1530,7 +1590,7 @@ function overlayTextLayoutGuard(
     ));
     if (!hit) break;
     const lifted = Math.max(OVERLAY_TEXT_SAFE_TOP, hit.y - OVERLAY_TEXT_GAP - box.h);
-    if (lifted === box.y) break; // crowded against the top: keep the residual rather than thrash
+    if (lifted === box.y) break;
     box.y = lifted;
   }
   return box;
@@ -1543,9 +1603,6 @@ export function addTexts(document: EditorDocumentV2, input: Input): AgentTimelin
   const receipts: EditorCommandReceipt[] = [];
   const clipIds: string[] = [];
   const skippedDuplicates: string[] = [];
-  // A requested track is honoured: an unknown id is created once and every later item naming it
-  // lands there. A requested track already occupied over the text's window is not overwritten —
-  // that text goes to a free lane and the receipt says so.
   const relocated: string[] = [];
   const used = new Set(next.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
   for (const [index, raw] of items.entries()) {
@@ -1560,9 +1617,6 @@ export function addTexts(document: EditorDocumentV2, input: Input): AgentTimelin
     if (placement.error) return fail(`items[${index}] ${placement.error}`);
     const startSec = Math.max(0, sec(item.startSec));
     const durationSec = Math.max(0.2, sec(item.durationSec, 3));
-    // Duplicate protection: a second styling pass once re-ADDED an existing line instead of
-    // updating it, stacking two copies of the same words on screen. Identical text overlapping
-    // the same time window is an update target, never a second copy.
     const itemEndSec = startSec + durationSec;
     const duplicate = next.timeline.tracks.some((track) => track.clips.some((clip) => {
       if (clip.kind !== 'graphic' || clip.block.templateId !== 'title') return false;
@@ -1591,8 +1645,6 @@ export function addTexts(document: EditorDocumentV2, input: Input): AgentTimelin
       ...(fontFamily ? { fontFamily } : {}),
       ...(align ? { align } : {}),
     });
-    // Agent-created native text must remain positionable. Manual/legacy titleBlock callers retain
-    // their established full-canvas behaviour; this tool supplies the editable safe-area geometry.
     block.box = overlayTextLayoutGuard(
       next,
       placement.box ?? { x: 0.1, y: 0.34, w: 0.8, h: 0.32 },
@@ -1682,7 +1734,6 @@ export function updateTexts(document: EditorDocumentV2, input: Input): AgentTime
       } } : {}),
     });
   }
-  // A text moved or lengthened onto another clip changes lane instead of cutting into it.
   let laned = document;
   const laneReceipts: EditorCommandReceipt[] = [];
   for (const update of updates) {
@@ -1696,89 +1747,14 @@ export function updateTexts(document: EditorDocumentV2, input: Input): AgentTime
   return mutation(edited.document, `Updated ${items.length} text clip${items.length === 1 ? '' : 's'}`, [...laneReceipts, ...edited.receipts]);
 }
 
-const WHITEBOARD_FIX = 'Pass doc (the board document; describe: true returns its format) and, for a new board, startFrame; pass id to replace an existing whiteboard clip.';
-
-/** set_whiteboard describe: the board document format, read before writing a board. Changes nothing. */
-export function whiteboardFormat(reference?: unknown): AgentTimelineOutcome {
-  return { ok: true, summary: 'Whiteboard document format', data: { format: WHITEBOARD_DOC_SCHEMA, references: Object.keys(WHITEBOARD_AUTHORING_REFERENCES), ...(typeof reference === 'string' && Object.hasOwn(WHITEBOARD_AUTHORING_REFERENCES, reference) ? { authoring: WHITEBOARD_AUTHORING_REFERENCES[reference as WhiteboardAuthoringReference] } : {}) } };
-}
-
-/**
- * set_whiteboard: create or replace one whiteboard clip. The board document is stored whole in the
- * block's `doc` slot and rendered by the host's `whiteboard` template; the clip spans the narration
- * (declared durationSec or last timed word) plus a closing hold unless durationFrames says otherwise.
- * New boards cover the full canvas on a free graphics lane. An id naming an existing whiteboard clip
- * replaces its document (and timing when given); an unknown id creates the board under that id.
- */
-export function setWhiteboard(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
-  if (input.describe === true) return whiteboardFormat(input.reference);
-  if (input.reference !== undefined) return fail('reference requires describe:true');
-  if (input.doc === undefined) return fail('doc is required', { fix: WHITEBOARD_FIX });
-  const fps = document.canvas.fps;
-  const check = checkWhiteboardDoc(input.doc);
-  if (!check.ok) return fail('invalid_whiteboard_doc', { errors: check.errors, fix: WHITEBOARD_FIX });
-  const doc = input.doc as Record<string, unknown>;
-  const startFrame = input.startFrame;
-  const durationFrames = input.durationFrames;
-  if (startFrame !== undefined && !(Number.isInteger(startFrame) && (startFrame as number) >= 0)) return fail('startFrame must be an integer frame ≥ 0', { fix: WHITEBOARD_FIX });
-  if (durationFrames !== undefined && !(Number.isInteger(durationFrames) && (durationFrames as number) >= 1)) return fail('durationFrames must be an integer frame count ≥ 1', { fix: WHITEBOARD_FIX });
-  const durationSec = durationFrames !== undefined ? timelineFramesToSeconds(durationFrames as number, fps) : whiteboardDurationSec(doc);
-  const slots = { doc, fontFamily: WHITEBOARD_FONT_ID };
-  const summaryOf = (verb: string, clipId: string) => `${verb} whiteboard ${JSON.stringify(clipId)}: ${check.nodes} node${check.nodes === 1 ? '' : 's'}, ${check.beats} beat${check.beats === 1 ? '' : 's'}`;
-
-  const id = string(input.id);
-  const existing = id ? locatedClip(document, id) : undefined;
-  if (existing) {
-    if (existing.clip.kind !== 'graphic' || existing.clip.block.templateId !== WHITEBOARD_TEMPLATE_ID) {
-      return fail('wrong_kind', { path: 'id', value: id, fix: 'id must name a whiteboard clip; omit it to create a new board.' });
-    }
-    const timing = { ...(startFrame !== undefined ? { startSec: timelineFramesToSeconds(startFrame as number, fps) } : {}), durationSec };
-    const path = clearOverlayRetimePath(document, existing.clip.id, timing);
-    if (!path.ok) return fail(path.error.message, path.error);
-    const edited = applyOverlayDocumentEdits({
-      document: path.document,
-      updates: [{ clipId: existing.clip.id, ...timing, block: { slots: { ...existing.clip.block.slots, ...slots } } }],
-    });
-    if (!edited.ok) return fail(edited.error.message, edited.error);
-    return mutation(edited.document, summaryOf('Replaced', existing.clip.id), edited.receipts, { clipId: existing.clip.id, durationFrames: positiveDurationFrames(durationSec, fps) });
-  }
-
-  if (startFrame === undefined) return fail('a new whiteboard needs startFrame', { fix: WHITEBOARD_FIX });
-  const startSec = timelineFramesToSeconds(startFrame as number, fps);
-  const used = new Set(document.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
-  const block: Block = {
-    id: uniqueId(id ?? 'whiteboard', used),
-    templateId: WHITEBOARD_TEMPLATE_ID,
-    slots,
-    startSec,
-    durationSec,
-    trackIndex: freeGraphicsStackOrder(document, startSec, durationSec),
-    box: { x: 0, y: 0, w: 1, h: 1 },
-    label: typeof doc.title === 'string' && doc.title.trim() ? doc.title.trim() : 'Whiteboard',
-  };
-  const requestedTrackId = string(input.trackId);
-  const inserted = insertOverlayDocumentClip({ document, block, ...(requestedTrackId ? { toTrackId: requestedTrackId } : {}) });
-  if (!inserted.ok) return fail(inserted.error.message, inserted.error);
-  return mutation(inserted.document, summaryOf('Added', block.id), inserted.receipts, { clipId: block.id, durationFrames: positiveDurationFrames(durationSec, fps) });
-}
-
 const RANGES_NOT_ON_TIMELINE_FIX = 'None of these source-second spans is still on the timeline: they were cut already, sit outside every remaining clip that plays this transcript (any lane), or lie entirely inside protected speech that is not fully covered. Re-read get_transcript for what remains, or pass wordIds for exact words.';
 
-/**
- * remove_words: cut spoken content by the transcript. `ranges` are [inSec, outSec] pairs on the
- * primary footage's source clock (whole ideas, retakes, dead passages); `wordIds` are exact words
- * from get_transcript. Both selectors land in one narration edit so overlays and captions re-lay
- * once. Runs identically in the tab and in the offline executor: everything it needs is in the
- * document (clips, transcripts), and the receipt speaks actual seconds removed.
- */
 function removeWords(document: EditorDocumentV2, input: Input): AgentTimelineOutcome {
   const rawRanges = Array.isArray(input.ranges) ? input.ranges : [];
   const wordIds = Array.isArray(input.wordIds) ? [...new Set(input.wordIds.map(String).filter(Boolean))] : [];
   if (!rawRanges.length && !wordIds.length) {
     return fail('remove_words needs ranges or wordIds', { fix: 'Pass ranges as [[inSec, outSec], …] from get_transcript segments, or wordIds from get_transcript words.' });
   }
-  // ranges are source seconds of ONE transcript: the one named, else the spine's, else the lane
-  // that speaks most (generated narration placed as audio). wordIds carry their own asset.
   const explicitAsset = string(input.assetId);
   if (explicitAsset && !document.assets[explicitAsset]) return fail('unknown_id', { path: 'assetId', value: explicitAsset, fix: 'assetId is a registered asset from get_state or get_transcript.' });
   const assetId = explicitAsset ?? firstNarrativeAssetId(document) ?? dominantTimelineSpeechTrack(document)?.clips[0]?.assetId;
@@ -1800,7 +1776,6 @@ function removeWords(document: EditorDocumentV2, input: Input): AgentTimelineOut
     }
     const transcriptRows = document.semantics.transcripts[assetId!] ?? [];
     const words = transcriptRows.flatMap((segment) => segment.words ?? []);
-    // The receipt names WHAT each cut removed; a range without words is dead air and says so by omission.
     const snippetOf = (from: number, to: number): string | undefined => {
       const inside = words.filter((word) => word.start >= from - 0.02 && word.end <= to + 0.02).map((word) => word.text.trim());
       if (!inside.length) return undefined;
@@ -1857,7 +1832,6 @@ function removeWords(document: EditorDocumentV2, input: Input): AgentTimelineOut
 export function runAgentTimelineTool(document: EditorDocumentV2, tool: string, input: Input): AgentTimelineOutcome {
   const outcome = runTimelineToolOnce(document, tool, input);
   if (!outcome.ok || !outcome.document || outcome.document === document) return outcome;
-  // Whatever the tool did, the story spine stays one unbroken run (story-spine.ts).
   const whole = keepStorySpineWhole(document, outcome.document);
   if (!whole.ok) return fail(whole.error);
   return whole.document === outcome.document ? outcome : { ...outcome, document: whole.document, receipts: [...(outcome.receipts ?? []), ...whole.receipts] };
@@ -1872,8 +1846,6 @@ function runTimelineToolOnce(document: EditorDocumentV2, tool: string, input: In
     case 'set_keyframes': return setKeyframes(document, input);
     case 'get_beat_grid': return getBeatGrid(document, input);
     case 'remove_words': return removeWords(document, input);
-    case 'set_whiteboard': return setWhiteboard(document, input);
-    // Internal (plan_montage writes its fitted picks through it): not a model-facing tool.
     case 'lay_montage': return compileMontage(document, Array.isArray(input.shots) ? input.shots as MontageCompileShot[] : []);
     default: return fail(`unsupported timeline tool: ${tool}`);
   }

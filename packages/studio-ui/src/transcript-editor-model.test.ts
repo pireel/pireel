@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { emptyComposition, firstNarrativeAssetId, applyEditorCommand } from '@pireel/studio-engine/composition';
 import { compositionToEditorDocument } from '@pireel/studio-engine/project-document';
 import { applyCaptionDocumentEdit } from '@pireel/studio-engine/caption-document-edit';
-import { activeTranscriptTokenIndex, transcriptTokens, transcriptSelectionEdits, transcriptParagraphs } from './transcript-editor-model';
+import { activeTranscriptTokenIndex, transcriptTokens, transcriptSelectionEdits, transcriptParagraphs, transcriptSpeechKey } from './transcript-editor-model';
 
 function fixture() {
   const document = compositionToEditorDocument({ projectId: 'transcript-ui', videoSig: 'voice', composition: {
     ...emptyComposition(), video: { url: 'blob:voice', durationSec: 10 },
-    shots: [{ id: 'voice-clip', srcStart: 0, srcEnd: 10, treatment: 'full' }],
+    shots: [{ id: 'voice-clip', srcStart: 0, srcEnd: 10 }],
   } }).document;
   const assetId = firstNarrativeAssetId(document)!;
   document.semantics.transcripts[assetId] = [
@@ -20,6 +20,18 @@ function fixture() {
   ];
   return { document, assetId };
 }
+
+describe('what the transcript depends on', () => {
+  it('stays the same through a picture-only change and moves with a trim of the speech', () => {
+    const { document } = fixture();
+    const spine = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId)!;
+    const clip = spine.clips[0]!;
+    const graded = { ...document, timeline: { ...document.timeline, tracks: document.timeline.tracks.map((track) => (track === spine ? { ...track, clips: [{ ...clip, filter: { brightness: 1.2 } } as typeof clip] } : track)) } };
+    expect(transcriptSpeechKey(graded)).toBe(transcriptSpeechKey(document));
+    const trimmed = { ...document, timeline: { ...document.timeline, tracks: document.timeline.tracks.map((track) => (track === spine ? { ...track, clips: [{ ...clip, durationFrames: clip.durationFrames - 10 } as typeof clip] } : track)) } };
+    expect(transcriptSpeechKey(trimmed)).not.toBe(transcriptSpeechKey(document));
+  });
+});
 
 describe('continuous transcript editing', () => {
   it('keeps exact word addresses and irregular timestamps instead of splitting display cues', () => {
@@ -109,7 +121,6 @@ describe('removed source in the captions script', () => {
   it('keeps cut words and pauses at their cut, struck through and restorable', async () => {
     const { document, assetId } = fixture();
     const trackId = document.semantics.primaryNarrativeTrackId!;
-    // Cut "世界。" with the pause before it (source 0.4–3.9 s) and the head word "你好".
     const cut = applyEditorCommand(document, { type: 'range.remove', trackId, startFrame: 12, endFrame: 117, mode: 'ripple', includeLinked: true });
     expect(cut.ok).toBe(true);
     if (!cut.ok) throw new Error(cut.error.message);
@@ -124,7 +135,6 @@ describe('removed source in the captions script', () => {
     const order = paragraphs.flatMap((paragraph) => paragraph.items.map((item) => item.type === 'word' ? item.token.text : item.type === 'removed' ? `~${item.removal.parts.map((part) => part.text || 'pause').join('')}~` : 'pause'));
     expect(order.slice(0, 3)).toEqual(['你好', '~pause世界。~', '这是']);
 
-    // Restoring the word puts it back at its cut; only the pause stays removed.
     const { insertNarrativeAssetRange } = await import('@pireel/studio-engine/composition');
     const removal = removals[0]!;
     const neighbour = cut.document.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === removal.clipId)!;

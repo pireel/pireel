@@ -12,12 +12,12 @@ describe('primary narrative render plan', () => {
     track.clips = [
       {
         id: 'disabled', kind: 'narrative', assetId: 'main', startFrame: 30, durationFrames: 60,
-        sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' }, enabled: false,
+        sourceInSec: 0, sourceOutSec: 2, properties: {}, enabled: false,
       },
       {
         id: 'active', kind: 'narrative', assetId: 'main', startFrame: 120, durationFrames: 30,
         sourceInSec: 2, sourceOutSec: 3, box: { x: 0.1, y: 0.2, w: 0.7, h: 0.7 },
-        properties: { treatment: 'full' }, enabled: true,
+        properties: {}, enabled: true,
       },
     ];
 
@@ -33,5 +33,18 @@ describe('primary narrative render plan', () => {
       shotId: 'active', startSec: 4, endSec: 5, box: { x: 0.1, y: 0.2, w: 0.7, h: 0.7 },
     }]);
     expect(primary.activeEntries.map((entry) => entry.clipId)).toEqual(['active']);
+  });
+
+  it('carries only the box of a boxed talk piece to the renderers', () => {
+    const document = emptyEditorDocumentV2({ fps: 30 });
+    document.assets.main = { id: 'main', kind: 'video', locator: { localSig: 'main' }, metadata: { durationSec: 3 } };
+    const box = { x: 0.04, y: 0.5, w: 0.3, h: 0.3 };
+    document.timeline.tracks[0]!.clips = [{
+      id: 'window', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 30, sourceInSec: 0, sourceOutSec: 1,
+      box, properties: {}, enabled: true,
+    }];
+    expect(primaryNarrativeRenderPlan(editorDocumentRenderPlan(document)).activePlacements).toEqual([
+      { shotId: 'window', startSec: 0, endSec: 1, box },
+    ]);
   });
 });

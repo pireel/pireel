@@ -6,7 +6,7 @@ import { transcriptSectionRuns, isTranscriptSourceClip } from './transcript-sect
 function fixture(fps = 100): EditorDocumentV2 {
   const document = emptyEditorDocumentV2({ fps });
   document.assets.voice = { id: 'voice', kind: 'video', locator: { remoteUrl: 'https://media.test/talk.mp4' }, metadata: { durationSec: 4 } };
-  document.timeline.tracks[0]!.clips = [{ id: 'take', kind: 'narrative', assetId: 'voice', startFrame: 0, durationFrames: 4 * fps, enabled: true, sourceInSec: 0, sourceOutSec: 4, properties: { treatment: 'full' } }];
+  document.timeline.tracks[0]!.clips = [{ id: 'take', kind: 'narrative', assetId: 'voice', startFrame: 0, durationFrames: 4 * fps, enabled: true, sourceInSec: 0, sourceOutSec: 4, properties: {} }];
   document.semantics.transcripts.voice = [{ start: 0, end: 4, text: '你好世界', words: [
     { text: '你好', start: 0.2, end: 0.4 }, { text: '世界', start: 0.59, end: 3.7 },
   ] }];
@@ -38,7 +38,7 @@ describe('manual transcript pause markers', () => {
     expect(transcriptSectionRuns(cleaned.timeline.tracks[0]!.clips.filter(isTranscriptSourceClip), 100)).toHaveLength(1);
     expect(transcriptPauses(cleaned).map((pause) => Number((pause.endSec - pause.startSec).toFixed(2)))).toEqual([0.2, 0.3]);
     expect(cleaned.semantics.transcripts).toEqual(document.semantics.transcripts);
-    expect(transcriptPauses(document)).toHaveLength(3); // original document remains an undo snapshot
+    expect(transcriptPauses(document)).toHaveLength(3);
   });
 
   it('does not invent word-level gaps when timestamps are estimated from a sentence', () => {

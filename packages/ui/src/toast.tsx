@@ -1,15 +1,5 @@
 'use client';
 
-/**
- * Lightweight Toast — replaces alert(). No deps, singleton store + useSyncExternalStore.
- *
- * Usage:
- *   import { toast } from './toast';
- *   toast.error('Upload failed, please retry');
- *   toast.success('Saved');
- *
- * Mount <Toaster /> in the root layout (once; mounting more than once shows duplicates).
- */
 
 import { useSyncExternalStore } from 'react';
 import { useUiI18n } from './i18n';
@@ -36,21 +26,22 @@ function dismiss(id: string) {
   emit();
 }
 
-function push(item: Omit<ToastItem, 'id'>, ttl = DEFAULT_TTL_MS) {
+function push(item: Omit<ToastItem, 'id'>, ttl = DEFAULT_TTL_MS): string {
   const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   queue = [...queue, { id, ...item }];
   emit();
   if (ttl > 0) {
     setTimeout(() => dismiss(id), ttl);
   }
+  return id;
 }
 
 export const toast = {
-  info: (message: string, title?: string) => push({ level: 'info', message, title }),
-  success: (message: string, title?: string) => push({ level: 'success', message, title }),
-  error: (message: string, title?: string) => push({ level: 'error', message, title }),
-  warn: (message: string, title?: string) => push({ level: 'warn', message, title }),
-  /** Manual dismiss is rarely needed; exposed for the few cases wanting a "persistent toast with a button" */
+  info: (message: string, title?: string) => void push({ level: 'info', message, title }),
+  success: (message: string, title?: string) => void push({ level: 'success', message, title }),
+  error: (message: string, title?: string) => void push({ level: 'error', message, title }),
+  warn: (message: string, title?: string) => void push({ level: 'warn', message, title }),
+  keep: (message: string, level: Level = 'error') => push({ level, message }, 0),
   dismiss,
 };
 

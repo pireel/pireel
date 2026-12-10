@@ -1,8 +1,8 @@
 import type { EditorDocumentV2 } from '../types';
 import { validLoudness, validateEditorDocumentV2 } from '../validation';
 import { commandFailure, emptyCommandReceipt, type EditorCommandResult, type ProcessingPatch } from './types';
+import { structuralEqual } from '../../structural-equal';
 
-/** Patch optional document processing settings; explicit undefined removes a setting. */
 export function patchEditorProcessing(document: EditorDocumentV2, patch: ProcessingPatch): EditorCommandResult {
   const issue = validateEditorDocumentV2(document).find((candidate) => candidate.severity === 'error');
   if (issue) return commandFailure(document, 'invalid-document', issue.message, { path: issue.path });
@@ -19,7 +19,7 @@ export function patchEditorProcessing(document: EditorDocumentV2, patch: Process
   const processing = { ...(document.processing ?? {}), ...patch };
   for (const key of Object.keys(patch) as (keyof ProcessingPatch)[]) if (patch[key] === undefined) delete processing[key];
   const nextProcessing = Object.keys(processing).length ? processing : undefined;
-  if (JSON.stringify(nextProcessing) === JSON.stringify(document.processing)) {
+  if (structuralEqual(nextProcessing, document.processing)) {
     return { ok: true, document, receipt: emptyCommandReceipt('processing.patch') };
   }
   const next = { ...document };

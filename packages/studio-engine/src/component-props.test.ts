@@ -25,7 +25,6 @@ const MANIFEST = {
   layout: { type: 'string', title: '布局', default: 'row', enum: ['row', 'column'] },
 };
 const SCHEMA = JSON.stringify(MANIFEST);
-// The markup consumes the props (used by componentPropsUsage); the schema now lives in a slot, not here.
 const markup = `<div class="wrap"><style>#b1 .bar{width:calc(var(--p-value) * 1%);background:var(--p-accent)} #b1[data-p-layout="column"] .wrap{flex-direction:column} #b1[data-p-badge="false"] .badge{display:none}</style><b class="bar"></b><i class="badge"></i></div>`;
 const schema = (m: unknown) => (typeof m === 'string' ? m : JSON.stringify(m));
 
@@ -42,14 +41,11 @@ describe('component props schema (JSON Schema properties)', () => {
   });
 
   it('reads the schema from slots.propsSchema, or falls back to a legacy inline data-props attribute', () => {
-    // New model: the schema lives in slots.propsSchema.
     expect(blockPropsSchema({ templateId: 'custom', slots: { propsSchema: SCHEMA } })).toBe(SCHEMA);
-    // Back-compat: a component saved before the move keeps its inline data-props attribute (entity-encoded too).
     const legacyInner = `<div data-props='${SCHEMA}'></div>`;
     expect(parseComponentProps(blockPropsSchema({ templateId: 'custom', slots: { innerHtml: legacyInner } })).specs).toHaveLength(4);
     const entityInner = `<div data-props="${SCHEMA.replaceAll('"', '&quot;')}"></div>`;
     expect(parseComponentProps(blockPropsSchema({ templateId: 'custom', slots: { innerHtml: entityInner } })).specs).toHaveLength(4);
-    // slots.propsSchema wins over any inline attribute.
     expect(blockPropsSchema({ templateId: 'custom', slots: { propsSchema: SCHEMA, innerHtml: '<div data-props=\'{"x":1}\'></div>' } })).toBe(SCHEMA);
     expect(blockPropsSchema({ templateId: 'custom', slots: { innerHtml: '<div></div>' } })).toBeUndefined();
   });
@@ -138,7 +134,7 @@ describe('component props schema (JSON Schema properties)', () => {
     expect(componentPropsRequirement(undefined)).toMatch(/must declare editable properties/);
     expect(componentPropsRequirement(schema({ n: { type: 'number', default: 1 } }))).toMatch(/at least one color/);
     expect(componentPropsRequirement(SCHEMA)).toBeNull();
-    expect(componentPropsRequirement('{oops')).toBeNull(); // props-invalid owns that report
+    expect(componentPropsRequirement('{oops')).toBeNull();
   });
 
   it('lists text and image slots the inspector edits through the existing paths', () => {

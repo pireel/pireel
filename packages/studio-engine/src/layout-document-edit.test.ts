@@ -7,7 +7,7 @@ function layoutFixture(): { composition: Composition; document: ReturnType<typeo
   const composition: Composition = {
     ...emptyComposition(),
     video: { url: 'blob:main', durationSec: 8 },
-    shots: [{ id: 'main', srcStart: 0, srcEnd: 8, treatment: 'full' }],
+    shots: [{ id: 'main', srcStart: 0, srcEnd: 8 }],
     blocks: [
       { id: 'left-card', templateId: 'custom', slots: {}, startSec: 0, durationSec: 4, trackIndex: 2, box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, contentBox: { x: 0, y: 0, w: 1, h: 1 }, fitScale: 0.8 },
       { id: 'right-card', templateId: 'custom', slots: {}, startSec: 1, durationSec: 4, trackIndex: 7, box: { x: 0.7, y: 0.1, w: 0.2, h: 0.2 } },
@@ -36,15 +36,14 @@ describe('native layout document edit', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const projected = projectDocumentToComposition(result.document);
-    expect(projected.shots![0]).toMatchObject({ treatment: 'split-l', treatSize: 50, partnerBlockId: 'left-card' });
+    expect(projected.shots![0]).toMatchObject({ box: { x: 0, y: 0, w: 0.5, h: 1 }, partnerBlockId: 'left-card' });
+    expect(result.layout.videoSide).toBe('left');
     expect(projected.blocks.map((block) => block.box)).toEqual([
       { x: 0.555, y: 0.075, w: 0.1825, h: 0.75 },
       { x: 0.7625, y: 0.075, w: 0.1825, h: 0.75 },
     ]);
     expect(projected.blocks[0]).not.toHaveProperty('contentBox');
     expect(projected.blocks[0]).not.toHaveProperty('fitScale');
-    // A layout arranges boxes only: the 4 s cards keep their timing under the 8 s shot instead of
-    // being stretched to the shot's span by the framing partner rule.
     expect(projected.blocks.map((block) => [block.startSec, block.durationSec])).toEqual([[0, 4], [1, 4]]);
     expect(result.document.timeline.tracks.find((track) => track.id === 'native-empty')).toMatchObject({
       hidden: true, syncLocked: false, stackOrder: 30, clips: [],
@@ -61,7 +60,7 @@ describe('native layout document edit', () => {
     });
     expect(result).toMatchObject({ ok: false, document, error: { code: 'track-locked' } });
     expect(document.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === 'main')).toMatchObject({
-      kind: 'narrative', properties: { treatment: 'full' },
+      kind: 'narrative', properties: {},
     });
   });
 

@@ -1,6 +1,5 @@
 'use client';
 
-/** Progress and result of "export for other editors": what is happening, cancel, then what did not carry over. */
 
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import type { NleNote } from '@pireel/studio-engine/nle-export/index';
@@ -21,7 +20,7 @@ export function NleExportDialog({ state, onCancel, onClose }: {
   const running = state?.phase === 'running';
   return (
     <Dialog open={!!state} onOpenChange={(open) => { if (!open && !running) onClose(); }}>
-      <DialogContent aria-describedby={undefined} className="bg-panel border-line w-[min(440px,calc(100vw-2rem))] gap-0 p-5">
+      <DialogContent aria-describedby={undefined} className="bg-panel border-popup-line w-[min(440px,calc(100vw-2rem))] gap-0 p-5">
         <DialogTitle className="text-ink text-[15px]">{t('nleExport.title')}</DialogTitle>
         {state?.phase === 'running' && (
           <div className="mt-5">

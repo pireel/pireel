@@ -1,12 +1,6 @@
 import { applyEditorCommand, type EditorCommandReceipt, type EditorDocumentV2 } from '@pireel/studio-engine/editor-document';
 
-/**
- * The story spine (the primary narrative track) is one unbroken run of picture from frame 0: no gap
- * between clips, no clip over another. Every agent edit that changes the spine's layout leaves it that
- * way through this module, so no tool has its own rule for what happens to the spine.
- */
 
-/** Whether the spine already runs unbroken from frame 0. An empty spine is intact. */
 export function storySpineIntact(document: EditorDocumentV2): boolean {
   const spine = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId);
   if (!spine?.clips.length) return true;
@@ -18,11 +12,6 @@ export function storySpineIntact(document: EditorDocumentV2): boolean {
   return true;
 }
 
-/**
- * Lay the spine end to end from frame 0 in the order its clips start. `firstOnTie` names a clip that
- * goes before any clip starting on the same frame (a clip just moved there). A clip that moves takes
- * its linked partners on other tracks with it; everything else keeps its timeline position.
- */
 export function packStorySpine(document: EditorDocumentV2, firstOnTie?: string): EditorDocumentV2 {
   const trackId = document.semantics.primaryNarrativeTrackId;
   const spine = document.timeline.tracks.find((track) => track.id === trackId);
@@ -56,17 +45,11 @@ export function packStorySpine(document: EditorDocumentV2, firstOnTie?: string):
   return { ...document, timeline: { ...document.timeline, tracks } };
 }
 
-/** The spine's layout: which clips, where and how long. Styling a clip does not change it. */
 function spineLayout(document: EditorDocumentV2): string {
   const spine = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId);
   return (spine?.clips ?? []).map((clip) => `${clip.id}@${clip.startFrame}+${clip.durationFrames}`).sort().join('|');
 }
 
-/**
- * Close the spine after an edit changed its layout and left it broken, and re-lay the captions that
- * follow it. An edit that leaves the spine's layout alone (a filter, a level, a graphic) never
- * touches it, so a gap someone left there on purpose survives unrelated edits.
- */
 export function keepStorySpineWhole(before: EditorDocumentV2, document: EditorDocumentV2): { ok: true; document: EditorDocumentV2; receipts: EditorCommandReceipt[] } | { ok: false; error: string } {
   if (storySpineIntact(document) || spineLayout(before) === spineLayout(document)) return { ok: true, document, receipts: [] };
   const packed = packStorySpine(document);

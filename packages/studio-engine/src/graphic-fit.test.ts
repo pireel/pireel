@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { atomicMediaFramingFromTreatment } from './composition-core';
-import { fitGraphic, headRectFromFace, mediaWindowBox, minReadableGraphicFontPx } from './graphic-fit';
+import { fitGraphic, headRectFromFace, minReadableGraphicFontPx } from './graphic-fit';
+import { cornerPlacement } from './placement';
 
 const canvas = { width: 1080, height: 1920 };
 const head = { ...headRectFromFace({ x: 300, y: 700, w: 480, h: 400 }), kind: 'face' as const };
@@ -26,11 +26,9 @@ describe('fitGraphic', () => {
     expect(fit.geometry).not.toBeNull();
     expect(fit.geometry!.scale).toBe(1);
     expect(fit.changes.join(' ')).toContain('to clear the face');
-    // Its ink now ends above the head (with a margin) and stays inside the frame.
     const dy = fit.geometry!.box.y * 1920 - 0.19 * 1920;
     expect(370 + dy + 300).toBeLessThanOrEqual(head.y);
     expect(370 + dy).toBeGreaterThanOrEqual(1920 * 0.03 - 1);
-    // The layout box keeps its size: the piece does not reflow.
     expect(fit.geometry!.contentBox.w).toBeCloseTo(0.8, 3);
     expect(fit.geometry!.contentBox.h).toBeCloseTo(0.2, 3);
   });
@@ -58,8 +56,6 @@ describe('fitGraphic', () => {
     expect(spilled.changes.join(' ')).toContain('spilled');
     expect(spilled.geometry!.box.y + spilled.geometry!.box.h).toBeGreaterThanOrEqual((80 + 220) / 1920 - 1e-3);
 
-    // A tall card between the face and the top edge: a slightly smaller copy fits above the head,
-    // which beats moving it to the other end of the frame.
     const squeezed = fitGraphic({
       canvas,
       geometry: { box: { x: 0.06, y: 0.05, w: 0.88, h: 0.3 } },
@@ -83,8 +79,6 @@ describe('fitGraphic', () => {
   });
 
   it('keeps a full-width panel full width: its fill reaches the sides by design', () => {
-    // A solid lower-half panel, clear of the face and with captions off, used to shrink to ~93% only
-    // because its fill crossed the side margins meant for loose marks.
     const fit = fitGraphic({
       canvas,
       geometry: { box: { x: 0, y: 0.55, w: 1, h: 0.45 } },
@@ -105,7 +99,6 @@ describe('fitGraphic', () => {
   });
 
   it('moves a full-width panel only up or down, never out of the frame sideways', () => {
-    // Another graphic over its upper half: sideways it could only leave the frame.
     const fit = fitGraphic({
       canvas,
       geometry: { box: { x: 0, y: 0.6, w: 1, h: 0.3 } },
@@ -153,12 +146,11 @@ describe('fitGraphic growth limits', () => {
   });
 
   it('keeps a chart pushed off the captions out of a corner speaker\'s window', () => {
-    const window = mediaWindowBox(atomicMediaFramingFromTreatment('corner-tr', 40));
+    const window = cornerPlacement({ width: 1080, height: 1920 }, canvas, { position: 'top-right', width: 0.36 }).box!;
     expect(window.x + window.w).toBeCloseTo(0.98, 2);
     expect(window.y).toBeCloseTo(0.02, 2);
     const speaker = { x: window.x * 1080, y: window.y * 1920, w: window.w * 1080, h: window.h * 1920, kind: 'speaker' as const };
     const captions = { x: 60, y: 1300, w: 960, h: 260, kind: 'captions' as const };
-    // A wide chart sitting on the captions: up would land it in the window, so it goes the other way or shrinks.
     const ink = { x: 70, y: 1150, w: 940, h: 400 };
     const fit = fitGraphic({ canvas, geometry: { box: { x: 0.06, y: 0.59, w: 0.88, h: 0.22 } }, measure: { ink, paint: ink, minFontPx: 40 }, obstacles: [speaker, captions] });
     expect(fit.geometry).not.toBeNull();

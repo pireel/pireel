@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { Composition } from '@pireel/studio-engine/composition';
 import { captionBlocksFromAsr } from '@pireel/studio-engine/build-blocks';
 import { CAP_LANE, TIMELINE_METRICS } from '../timeline-utils';
-import { type TimelineItem, itemBox, itemsBetween, timelineLayout } from './layout';
+import { emptyEditorDocumentV2, type EditorTrack } from '@pireel/studio-engine/editor-document';
+import { timelineTrackOrder } from '@pireel/studio-engine/track-stack';
+import type { TimelineTrackState } from '../studio-timeline';
+import { type TimelineItem, audioLaneKey, itemBox, itemsBetween, timelineLayout, visualLaneKey } from './layout';
 
 const metrics = TIMELINE_METRICS.comfortable;
 const item = (id: string, startSec: number, endSec: number): TimelineItem => ({ kind: 'pending', id, lane: 0, startSec, endSec, top: 0, height: 10, minWidth: 28, gapRight: 0, range: { id, startSec, endSec, label: id, lane: { kind: 'new' } } });
@@ -53,5 +56,24 @@ describe('timelineLayout', () => {
   it('shows a lane to drop sound on while an audio asset is dragged', () => {
     const dragging = timelineLayout({ comp, metrics, durationSec: 10, transitionsEditable: true, audioDropLane: true });
     expect(dragging.lanes.at(-1)).toMatchObject({ audio: true, height: metrics.audioRowH });
+  });
+  it('shows the lanes in the order they are drawn, highest on top, the talk among them and sound after', () => {
+    const base = emptyEditorDocumentV2({ fps: 30 });
+    const spineId = base.semantics.primaryNarrativeTrackId;
+    const row = (id: string, type: EditorTrack['type'], stackOrder: number, role?: EditorTrack['role']): EditorTrack =>
+      ({ id, type, ...(role ? { role } : {}), stackOrder, muted: false, hidden: false, locked: false, syncLocked: true, clips: [] });
+    const document = { ...base, timeline: { tracks: [
+      row(spineId, 'visual', 0, 'primaryNarrative'), row('music', 'audio', 0, 'music'), row('captions', 'caption', 5, 'managedCaptions'),
+      row('under', 'visual', -1, 'broll'), row('broll', 'visual', 2, 'broll'), row('titles', 'graphics', 3),
+    ] } };
+    const order = timelineTrackOrder(document).map((track) => track.id);
+    const trackStates: TimelineTrackState[] = document.timeline.tracks.map((track) => ({
+      trackId: track.id, timelineIndex: order.indexOf(track.id), type: track.type, ...(track.role ? { role: track.role } : {}), stackOrder: track.stackOrder, hidden: false, muted: false,
+      ranges: track.type === 'audio' ? [{ clipId: 'bed', startSec: 0, endSec: 4 }] : [],
+    }));
+    const audioComp = { ...comp, blocks: [], audioTracks: [{ id: 'bed', src: 'bed.mp3', startSec: 0, durationSec: 4 }] } as unknown as Composition;
+    const lanes = timelineLayout({ comp: audioComp, metrics, durationSec: 10, trackStates, transitionsEditable: false, audioDropLane: false }).lanes;
+    expect(lanes.map((lane) => lane.key)).toEqual([visualLaneKey('captions'), visualLaneKey('titles'), visualLaneKey('broll'), 0, visualLaneKey('under'), audioLaneKey('music')]);
+    expect(lanes.map((lane) => lane.stackOrder)).toEqual([5, 3, 2, 0, -1, 0]);
   });
 });

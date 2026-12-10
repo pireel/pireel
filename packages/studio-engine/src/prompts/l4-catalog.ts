@@ -1,15 +1,6 @@
-/**
- * L4 — the query-time vocabulary: which retrieved Motion Graphic Components this moment can use, described from
- * their schemas.
- *
- * Derived, never authored. Adding a preset grows the retrieval index, not every prompt; adding
- * a prop, enum member or cap changes the section only when that preset is retrieved.
- */
 
 import { catalogText, components, surfaceText } from '@pireel/studio-kit';
 
-/** The catalogue section for a preset's Motion Graphic Component list. Unknown ids are skipped rather than
- *  failing: a preset naming a Component that has since been removed still generates. */
 export function catalogSection(componentIds: string[]): string {
   const subset = Object.fromEntries(componentIds.filter((id) => id in components).map((id) => [id, components[id as keyof typeof components]]));
   if (!Object.keys(subset).length) {
@@ -26,12 +17,6 @@ ${surfaceText()}
   footage or a flat backdrop, "none" with the type set directly on it reads more confident.`;
 }
 
-/**
- * The same catalogue, framed for the MARKUP path. A themed fragment renders one of the house
- * Motion Graphic Component types in the THEME's own language — same vocabulary as the preset path, derived
- * from the same schemas, so the two paths cannot disagree about what a metric or a kpi is.
- * Deliberately a floor, not a ceiling: free-form markup may go beyond when the content demands.
- */
 export function componentNormsSection(componentIds: string[]): string {
   if (!componentIds.some((id) => id in components)) {
     return 'HOUSE MOTION GRAPHIC TYPES: retrieval found no close house Motion Graphic Component for this request. Compose the requested content freely; do not imitate or invent a registered schema.';

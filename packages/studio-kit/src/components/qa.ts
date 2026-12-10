@@ -1,11 +1,3 @@
-/**
- * qa — a question answered on screen.
- *
- * Variants:
- *  - tags   "Q" / "A" tag blocks: the question, then a short answer landing big with its reason.
- *           The default.
- *  - flip   the question sits small above; the answer takes the whole block.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';

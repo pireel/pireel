@@ -1,4 +1,3 @@
-/** Stable-id overlay edits shared by live/manual browser surfaces and the offline MCP executor. */
 
 import {
   applyEditorCommand,
@@ -49,7 +48,6 @@ function isOverlayClip(clip: TimelineClip): boolean {
   return clip.kind === 'graphic' || clip.kind === 'caption';
 }
 
-/** Apply overlay timing/payload changes as one publish transaction. */
 export function applyOverlayDocumentEdits(input: OverlayDocumentPatchInput): OverlayDocumentEditResult {
   const updates: OverlayClipPatchUpdate[] = [];
   for (const [index, update] of input.updates.entries()) {
@@ -100,7 +98,6 @@ export function applyOverlayDocumentEdits(input: OverlayDocumentPatchInput): Ove
   };
 }
 
-/** Remove overlay identities across any number of lanes without shifting survivors. */
 export function removeOverlayDocumentClips(input: OverlayDocumentRemovalInput): OverlayDocumentEditResult {
   const ids = [...new Set(input.clipIds)];
   if (!ids.length) return failure(input.document, 'invalid-command', 'At least one overlay clip id is required.', { path: 'clipIds' });

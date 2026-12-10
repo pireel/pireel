@@ -7,7 +7,6 @@ it('matches the BS.1770 reference: a full-scale 997 Hz sine reads -3.01 LUFS in 
   expect(integratedLoudness([tone], 48000)).toBeCloseTo(-3.01, 1);
   expect(integratedLoudness([tone, tone], 48000)).toBeCloseTo(0, 1);
   expect(integratedLoudness([sine(5, 10 ** (-20 / 20))], 48000)).toBeCloseTo(-23.01, 1);
-  // Rate-correct filters: the same tone at 44.1 kHz reads the same.
   expect(integratedLoudness([sine(5, 1, 44100)], 44100)).toBeCloseTo(-3.01, 1);
 });
 
@@ -16,7 +15,6 @@ it('returns -Infinity for silence or too-short input, and gating ignores long si
   expect(integratedLoudness([sine(.2, 1)], 48000)).toBe(-Infinity);
   expect(integratedLoudness([sine(5, 1, 1000, 100)], 1000)).toBe(-Infinity);
   const speechThenSilence = new Float32Array(48000 * 30); speechThenSilence.set(sine(5, .1));
-  // Only the few blocks straddling the tone's end count toward the gated mean (within 0.3 LU).
   expect(Math.abs(integratedLoudness([speechThenSilence], 48000) - integratedLoudness([sine(5, .1)], 48000))).toBeLessThan(.3);
 });
 

@@ -8,7 +8,7 @@ describe('EditorDocument V2 clip patch command', () => {
     const track = document.timeline.tracks[0]!;
     track.clips = [{
       id: 'talk', kind: 'narrative', assetId: 'main', startFrame: 90, durationFrames: 60,
-      sourceInSec: 2, sourceOutSec: 4, properties: { treatment: 'full' }, enabled: true,
+      sourceInSec: 2, sourceOutSec: 4, properties: {}, enabled: true,
     }];
 
     const result = applyEditorCommand(document, {
@@ -30,7 +30,7 @@ describe('EditorDocument V2 clip patch command', () => {
     track.locked = true;
     track.clips = [{
       id: 'talk', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 30,
-      sourceInSec: 0, sourceOutSec: 1, properties: { treatment: 'full' }, enabled: true,
+      sourceInSec: 0, sourceOutSec: 1, properties: {}, enabled: true,
     }];
     const result = applyEditorCommand(document, {
       type: 'clip.patch', trackId: track.id, clipId: 'talk', patch: { enabled: false },
@@ -45,19 +45,20 @@ describe('EditorDocument V2 clip patch command', () => {
     track.clips = [{
       id: 'talk', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 60,
       sourceInSec: 0, sourceOutSec: 2,
-      properties: { treatment: 'punch-in', preciseFraming: { scale: 1.5, anchorX: 0.4, anchorY: 0.5 } },
+      crop: { x: 0.2, y: 0.1, w: 0.6, h: 0.6 },
+      properties: {},
       enabled: true,
     }];
 
     const result = applyEditorCommand(document, {
       type: 'clip.patch', trackId: track.id, clipId: 'talk',
-      patch: { box: { x: -0.1, y: 0.2, w: 1.2, h: 0.8 } },
+      patch: { box: { x: 0.1, y: 0.2, w: 0.8, h: 0.8 } },
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.document.timeline.tracks[0]!.clips[0]).toMatchObject({
-      box: { x: -0.1, y: 0.2, w: 1.2, h: 0.8 },
-      properties: { treatment: 'punch-in', preciseFraming: { scale: 1.5, anchorX: 0.4, anchorY: 0.5 } },
+      box: { x: 0.1, y: 0.2, w: 0.8, h: 0.8 },
+      crop: { x: 0.2, y: 0.1, w: 0.6, h: 0.6 },
     });
   });
 });

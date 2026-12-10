@@ -28,7 +28,7 @@ describe('project-level local asset directory', () => {
     inactive.timeline.tracks[0]!.clips.push({
       id: 'shared-video-clip', kind: 'narrative', assetId: sharedAsset.id,
       startFrame: 0, durationFrames: 30, enabled: true,
-      sourceInSec: 0, sourceOutSec: 1, properties: { treatment: 'full' },
+      sourceInSec: 0, sourceOutSec: 1, properties: {},
     });
     const context = {
       schemaVersion: 3,
@@ -63,7 +63,7 @@ describe('project-level local asset directory', () => {
     active.timeline.tracks[0]!.clips.push({
       id: 'legacy-clip', kind: 'narrative', assetId: 'legacy-document-id',
       startFrame: 0, durationFrames: 30, enabled: true,
-      sourceInSec: 0, sourceOutSec: 1, properties: { treatment: 'full' },
+      sourceInSec: 0, sourceOutSec: 1, properties: {},
     });
     const synced = {
       assetId: 'library-asset-id',
@@ -96,7 +96,7 @@ describe('project-level local asset directory', () => {
     active.timeline.tracks[0]!.clips.push({
       id: 'legacy-clip', kind: 'narrative', assetId: 'legacy-document-id',
       startFrame: 0, durationFrames: 30, enabled: true,
-      sourceInSec: 0, sourceOutSec: 1, properties: { treatment: 'full' },
+      sourceInSec: 0, sourceOutSec: 1, properties: {},
     });
     const localAssets = ['asset-a', 'asset-b'].map((assetId, index) => ({
       assetId,
@@ -122,12 +122,12 @@ describe('project-level local asset directory', () => {
     active.timeline.tracks[0]!.clips.push({
       id: 'active-clip', kind: 'narrative', assetId: staleAsset.id,
       startFrame: 0, durationFrames: 30, enabled: true,
-      sourceInSec: 0, sourceOutSec: 1, properties: { treatment: 'full' },
+      sourceInSec: 0, sourceOutSec: 1, properties: {},
     });
     inactive.timeline.tracks[0]!.clips.push({
       id: 'inactive-clip', kind: 'narrative', assetId: staleAsset.id,
       startFrame: 0, durationFrames: 30, enabled: true,
-      sourceInSec: 0, sourceOutSec: 1, properties: { treatment: 'full' },
+      sourceInSec: 0, sourceOutSec: 1, properties: {},
     });
     const renamed = {
       assetId: staleAsset.id,

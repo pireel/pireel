@@ -1,29 +1,21 @@
 'use client';
 import { editorRequest } from '@pireel/studio-ui/host-request';
 
-/**
- * Studio visual analysis: observe footage without prescribing an edit. It produces:
- *  1) Real source cuts (detectScenes, browser-local).
- *  2) Dense local geometry and ranked technical-quality windows.
- *  3) Sparse semantic labels (one VLM frame per sampled interval, including subdivisions of long uncut takes).
- * Real cuts remain distinct from observation intervals; downstream editorial judgment chooses the shot ranges.
- */
 
-import { detectScenes } from '@pireel/studio-engine/video-edit/scene-detection';
-import { FOOTAGE_FRAME, analysisSegmentsFromCuts, capSegments, footageWindows } from '@pireel/studio-engine/video-edit/footage-windows';
+import { sceneCutTimes } from './host-measure';
+import { analysisSegmentsFromCuts, capSegments } from '@pireel/studio-engine/video-edit/footage-windows';
 import { extractThumbnails } from '@pireel/studio-engine/video-edit/thumbnails';
-import { type NRect, type SafeZone, analyzeGeometryAndQuality, analyzeGeometryRange, analyzeQualityAtTimes, geomNote, safeZoneForRange } from '@pireel/studio-ui/geometry';
+import { type NRect, analyzeGeometryAndQuality, analyzeQualityAtTimes, geomNote, safeZoneForRange } from '@pireel/studio-ui/geometry';
 import { type DerivedPalette, extractPalette } from '@pireel/studio-ui/palette';
 import { fileSig } from '@pireel/studio-ui/media';
 import { buildVisualQualityWindows, fineQualitySampleTimes, type VisualQualityWindow } from '@pireel/studio-engine/visual-quality';
 
-// Data contracts live in the engine package (analysis impl stays here): layoutFromPlan etc. consume these shapes
 export type { VisualLabel, VisualSegment, VisualTimeline } from '@pireel/studio-engine/visual-types';
 import type { VisualLabel, VisualSegment, VisualTimeline } from '@pireel/studio-engine/visual-types';
 
-const MAX_VLM = 8; // VLM (paid) cost cap: segments are NOT dropped; only this many points are sampled to the VLM, other segments inherit semantics from the nearest
-const VLM_CONCURRENCY = 2; // Avoid bursting every sampled frame into the same pinned upstream at once.
-const CAPTION_RESERVE = 0.16; // fixed bottom 16% reserved for captions (don't detect original captions: the start often has none, and captions get added to the bottom in post)
+const MAX_VLM = 8;
+const VLM_CONCURRENCY = 2;
+const CAPTION_RESERVE = 0.16;
 const DEFAULT_LABEL: VisualLabel = { content: 'talkinghead', person: 'center', safe: 'full', hasText: false, desc: '' };
 const geometryCache = new Map<string, VisualTimeline>();
 
@@ -47,9 +39,6 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
-/* ---------- Visual-analysis cache (localStorage, keyed by file fingerprint; same clip doesn't rerun the VLM) ---------- */
-// v6: quality windows also carry subject-centeredness for brief-specific editorial ranking.
-// v7: scene cuts consolidated (SCENE_DETECTION_VERSION 2) — v6 entries carry fragmented boundaries.
 const VPREFIX = 'pinshot:studio:visual:v7:';
 export function getCachedVisual(sig: string): VisualTimeline | null {
   if (!sig || typeof localStorage === 'undefined') return null;
@@ -65,11 +54,9 @@ function setCachedVisual(sig: string, v: VisualTimeline): void {
   try {
     localStorage.setItem(VPREFIX + sig, JSON.stringify(v));
   } catch {
-    /* quota full / private mode: silent */
   }
 }
 
-/** Clear the visual-analysis cache: clears one entry for a given sig, otherwise clears all (for forcing a rerun while debugging). */
 export function clearVisualCache(sig?: string): void {
   if (sig) geometryCache.delete(sig);
   else geometryCache.clear();
@@ -84,7 +71,6 @@ export function clearVisualCache(sig?: string): void {
       if (k && k.startsWith(VPREFIX)) localStorage.removeItem(k);
     }
   } catch {
-    /* silent */
   }
 }
 
@@ -97,63 +83,18 @@ async function blobToBase64(blob: Blob): Promise<{ base64: string; mime: string 
 
 export { analysisSegmentsFromCuts };
 
-/** Footage shot: its window on the source and three frames across it (start, middle, end). */
-export interface FootageShot { start: number; end: number; frames: { base64: string; mime: string }[] }
-/**
- * Footage for cut-aways, cheaply (no geometry or quality pass): the windows `footageWindows` picks
- * from its scene cuts, with their frames. The measuring service picks the same windows from frames
- * ffmpeg decodes (services/brand-measure/node/footage.ts).
- */
-export async function prepareFootageShots(file: File, durationSec: number, maxShots = MAX_VLM): Promise<FootageShot[]> {
-  const cuts = (await detectScenes(file).catch(() => [])).map((cut) => cut.timestamp);
-  const windows = footageWindows(cuts, durationSec, maxShots);
-  const thumbs = await extractThumbnails(file, windows.flatMap((window) => window.frames), FOOTAGE_FRAME);
-  try {
-    const frames = await Promise.all(thumbs.map(async (thumb) => ({ timestamp: thumb.timestamp, ...(await blobToBase64(thumb.blob)) })));
-    return windows.map(({ start, end }) => ({ start, end, frames: frames.filter((frame) => frame.timestamp >= start - 0.05 && frame.timestamp <= end + 0.05).map(({ base64, mime }) => ({ base64, mime })) })).filter((shot) => shot.frames.length);
-  } finally { thumbs.forEach((thumb) => URL.revokeObjectURL(thumb.url)); }
-}
-
-/** Person bbox -> which side of the frame (for framing direction). null / tiny occupancy = none (no person / pure scenery). */
 function personFromSubject(subject: NRect | null): VisualLabel['person'] {
   if (!subject || subject.w * subject.h < 0.02) return 'none';
   const cx = subject.x + subject.w / 2;
   return cx < 0.4 ? 'left' : cx > 0.6 ? 'right' : 'center';
 }
 
-/* ---------- Inserted-clip geometry (MediaPipe geometry pass only, free; NO VLM, don't burn money on inserted clips) ---------- */
 
-/** Session-level cache: fileSig+range -> safe zone. Caches null on failure too — if one inserted source's analysis fails,
- *  each re-split in the same session shouldn't repeatedly rerun it (same policy as clipAsrFailRef). */
-const clipZoneCache = new Map<string, SafeZone | null>();
-
-/** Geometry safe zone for inserted clip [srcStart,srcEnd]: sample ~6 frames uniformly through MediaPipe, aggregate the
- *  range's rects (empty rects, largest first) + face, and subtract the bottom caption-reserve band (same convention as the main source).
- *  MediaPipe unavailable / frame sampling failed -> null (cached), caller falls back to FULL_GRAPHIC_BOX. */
-export async function insertedClipSafeZone(file: File, srcStart: number, srcEnd: number): Promise<SafeZone | null> {
-  const key = `${fileSig(file)}:${srcStart.toFixed(1)}-${srcEnd.toFixed(1)}`;
-  if (clipZoneCache.has(key)) return clipZoneCache.get(key) ?? null;
-  let zone: SafeZone | null = null;
-  try {
-    const frames = await analyzeGeometryRange(file, srcStart, srcEnd, 6);
-    if (frames?.length) {
-      zone = safeZoneForRange(frames, srcStart, srcEnd, [{ x: 0, y: 1 - CAPTION_RESERVE, w: 1, h: CAPTION_RESERVE }]);
-    }
-  } catch {
-    zone = null;
-  }
-  clipZoneCache.set(key, zone);
-  return zone;
-}
-
-/** Everything except the semantics pass (cuts/frame extraction/geometry/palette, all free) — shared by both the hosted
- *  path (VLM) and the BYO path (inspect_media brief: frames handed directly to an external agent to look at). Label assembly goes through finishVisualAnalysis. */
 export interface VisualPrep {
   sig: string;
   durationSec: number;
   cuts: number[];
   segsAll: { start: number; end: number }[];
-  /** VLM sampling frames (base64, timestamp = the actual sampled moment; extractThumbnails silently skips points it can't decode). */
   frames: { timestamp: number; base64: string; mime: string }[];
   geomFrames: Awaited<ReturnType<typeof analyzeGeometryAndQuality>>['frames'];
   qualityWindows: VisualQualityWindow[];
@@ -168,28 +109,24 @@ export async function prepareVisualAnalysis(
   const sig = fileSig(file);
   const cached = getCachedVisual(sig);
   if (cached) {
-    onProgress?.(1, 1); // cache hit: report complete immediately
+    onProgress?.(1, 1);
     return { cached };
   }
 
-  const cutObjs = await detectScenes(file).catch(() => []);
-  const cuts = cutObjs.map((c) => c.timestamp).filter((t) => t > 0.3 && t < durationSec - 0.1);
+  const cuts = (await sceneCutTimes(file)).filter((t) => t > 0.3 && t < durationSec - 0.1);
 
-  const segsAll = analysisSegmentsFromCuts(cuts, durationSec); // all analysis intervals, covering the whole clip (not dropped -> no gaps)
-  const vlmSegs = capSegments(segsAll, MAX_VLM); // only these points get semantic sampling; other segments inherit from the nearest
+  const segsAll = analysisSegmentsFromCuts(cuts, durationSec);
+  const vlmSegs = capSegments(segsAll, MAX_VLM);
 
   const stamps = vlmSegs.map((s) => Math.min(s.end - 0.05, s.start + (s.end - s.start) / 2));
   const thumbs = await extractThumbnails(file, stamps, { width: 360 });
-  const palettePromise = extractPalette(thumbs); // reuse the same batch of thumbnail frames to sample the palette
-  // The geometry pass (MediaPipe, per-frame) is the long pole; progress tracks it
+  const palettePromise = extractPalette(thumbs);
   const [local, palette] = await Promise.all([
     analyzeGeometryAndQuality(file, durationSec, (done, total) => {
       onProgress?.((total > 0 ? done / total : 0) * 0.72, 1);
     }).catch(() => ({ frames: null, quality: [] })),
     palettePromise,
   ]);
-  // Coarse observations only locate promising neighborhoods. They deliberately bypass absolute
-  // thresholds because sparse samples can land on a transient blink/blur and hide a clean nearby span.
   const coarseWindows = buildVisualQualityWindows(local.quality, durationSec, cuts, {
     maxWindows: 12,
     enforceThresholds: false,
@@ -204,8 +141,6 @@ export async function prepareVisualAnalysis(
         onProgress?.(0.72 + (total > 0 ? done / total : 0) * 0.28, 1);
       }).catch(() => [])
     : [];
-  // The final list always uses absolute gates. If refinement failed, strict coarse results are safer
-  // than returning the relaxed shortlist or forcing a "best of bad" candidate.
   const qualityWindows = buildVisualQualityWindows(
     fineQuality.length ? fineQuality : local.quality,
     durationSec,
@@ -221,15 +156,12 @@ export async function prepareVisualAnalysis(
   return { prep: { sig, durationSec, cuts, segsAll, frames, geomFrames: local.frames, qualityWindows, palette } };
 }
 
-/** Semantic labels (labels[i] maps 1:1 to prep.frames[i], null = that frame got none) -> assemble the full VisualTimeline and cache it. */
 export function finishVisualAnalysis(
   prep: VisualPrep,
   labels: (VisualLabel | null)[],
   options: { cache?: boolean } = {},
 ): VisualTimeline {
   const { cuts, segsAll, frames, geomFrames, qualityWindows, palette } = prep;
-  // Sample points (actual sampled frame time -> label), letting non-sampled segments inherit semantics (content/hasText/desc) from the nearest.
-  // Match back by the frames' own timestamp, not by index against vlmSegs (index misalignment would smear labels across segments).
   const vlmPts = frames.map((f, i) => ({ t: f.timestamp, label: labels[i] ?? DEFAULT_LABEL }));
   const nearestVlm = (t: number): VisualLabel => {
     let best = vlmPts[0]?.label ?? DEFAULT_LABEL;
@@ -244,11 +176,8 @@ export function finishVisualAnalysis(
     return best;
   };
 
-  // Caption reserve: always subtract a bottom band as a hard no-go zone (don't detect original captions); placements always avoid it, leaving room for post-added captions
   const textBands: NRect[] = [{ x: 0, y: 1 - CAPTION_RESERVE, w: 1, h: CAPTION_RESERVE }];
 
-  // Build every segment: geometry (dense, free) computed independently per segment -> person position/framing direction accurate across the whole clip;
-  // semantics inherited from the nearest sparse sample; the bottom reserve band is subtracted in every segment (hard no-go zone)
   const segments: VisualSegment[] = segsAll.map((s) => {
     const geom = geomFrames ? safeZoneForRange(geomFrames, s.start, s.end, textBands) : undefined;
     const base = nearestVlm((s.start + s.end) / 2);
@@ -264,15 +193,11 @@ export function finishVisualAnalysis(
     ...(textBands.length ? { textBands } : {}),
     ...(palette ? { palette } : {}),
   };
-  // Only cache results where "at least one pass succeeded": semantics all failed + geometry pass all failed = pure fallback data;
-  // caching that would pin the failure (reopening the same clip hits the cache and never retries). Partial success is cacheable; use clearVisualCache to force a rerun.
   const vlmOk = labels.some((l) => l !== null);
   if (options.cache !== false && (vlmOk || geomFrames || qualityWindows.length)) setCachedVisual(prep.sig, result);
   return result;
 }
 
-/** Local-only visual measurements. This path never calls the VLM and never writes the semantic
- * cache, so a later content/design request still performs full visual understanding. */
 export async function analyzeVisualGeometry(
   file: File,
   durationSec: number,
@@ -303,7 +228,6 @@ export async function analyzeVisual(
 ): Promise<VisualTimeline> {
   const r = await prepareVisualAnalysis(file, durationSec, onProgress);
   if ('cached' in r) return r.cached;
-  // Hosted semantics pass: send sampling frames to our own VLM (paid; the BYO path skips this step — the agent looks at the frames itself)
   const labels = await mapWithConcurrency(
     r.prep.frames,
     VLM_CONCURRENCY,

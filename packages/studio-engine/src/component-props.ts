@@ -1,28 +1,3 @@
-/**
- * Editable properties of a bespoke Motion Graphic component.
- *
- * The generating model declares a small properties SCHEMA (JSON Schema `properties`) as its own
- * fenced ```json block, and Studio stores it in `slots.propsSchema` — the SAME vocabulary the
- * registered (kit) components use: `{"accent":{"type":"string","format":"color","title":"强调色","default":"#ff5a36"},
- * "value":{"type":"number","minimum":0,"maximum":100,"default":72},"badge":{"type":"boolean","default":true},
- * "layout":{"type":"string","enum":["row","column"],"default":"row"},"face":{"type":"string","format":"font","default":"sans"}}`.
- * One schema vocabulary means one form, one agent tool, one read-back for bespoke and registered
- * components alike (see component-schema.ts). Keeping the schema out of the markup — instead of an
- * inline `data-props` attribute — avoids JSON-in-an-HTML-attribute escaping and lets the model emit
- * it as a clean fence.
- * The markup consumes a property only through `var(--p-<key>)` (colour, unitless number) and
- * `#ID[data-p-<key>="v"]` attribute selectors (boolean "true"/"false", select option). It never
- * writes `--p-*` or `data-p-*` itself: the assembler materializes every declared property
- * (override ?? default) as inline custom properties and `data-p-*` attributes on the block
- * CONTAINER, so inline beats every stylesheet, the live preview channel writes the same things
- * without a rebuild, and the export (which serializes the container verbatim) carries them.
- *
- * Overrides persist in `slots.props` (additive, optional); defaults live in the schema. Text is
- * not a property — `data-edit` already covers it; images are `<img>` slots.
- *
- * This module imports only the two formatting helpers from composition-core so assemble, lint,
- * the v3 state view and the UI can all depend on it without cycles.
- */
 import { escapeAttr, n } from './composition-core';
 import { displayTextFontCss, isDisplayTextFontId } from './display-text-presets';
 
@@ -44,14 +19,11 @@ export type ComponentPropsOverrides = Record<string, ComponentPropValue>;
 
 export const COMPONENT_PROPS_MAX = 8;
 export const COMPONENT_PROP_KEY = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
-/** A literal hex colour, or a theme token with an optional literal hex fallback: var(--up, #2fbf71). */
 const COLOR_VALUE = /^(#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})|var\(--[a-z][\w-]*(\s*,\s*#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8}))?\))$/i;
 const OPTION_TOKEN = /^[a-z0-9][a-z0-9-]*$/;
 const MANIFEST_ATTR = /\sdata-props\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 const TYPES: ReadonlySet<string> = new Set(['color', 'number', 'boolean', 'select', 'font']);
 
-/** Decode the entities an HTML serializer can put into an attribute (DOMParser round-trips in the
- *  editor rewrite `'…"…'` into `"…&quot;…"`). Both quote styles must parse to the same manifest. */
 function decodeEntities(value: string): string {
   return value
     .replace(/&quot;|&#34;|&#x22;/gi, '"')
@@ -61,9 +33,6 @@ function decodeEntities(value: string): string {
     .replace(/&amp;/gi, '&');
 }
 
-/** The properties schema for a component: its own `slots.propsSchema` string, or — for a component
- *  saved before the schema moved out of the markup — the legacy inline `data-props` attribute value
- *  extracted from `slots.innerHtml`. Back-compat with zero migration. */
 export function blockPropsSchema(block: { templateId: string; slots: Record<string, unknown> }): string | undefined {
   const schema = block.slots.propsSchema;
   if (typeof schema === 'string' && schema.trim()) return schema;
@@ -75,8 +44,6 @@ export function blockPropsSchema(block: { templateId: string; slots: Record<stri
   return undefined;
 }
 
-/** Pull the bare `properties` map out of a schema string — accepting both `{properties:{…}}` (a whole
- *  schema) and the bare map. `null` when the string is absent/empty or not a JSON object. */
 function propertiesOf(schemaJson: string | undefined): Record<string, unknown> | null {
   if (!schemaJson || !schemaJson.trim()) return null;
   let parsed: unknown;
@@ -93,13 +60,10 @@ function propertiesOf(schemaJson: string | undefined): Record<string, unknown> |
   return props && !Array.isArray(props) ? props : null;
 }
 
-/** Whether a component declares a properties schema (present and a non-empty object, or present but
- *  malformed — still "declared", so the lint reports props-invalid rather than "missing"). */
 export function hasComponentPropsManifest(schemaJson: string | undefined): boolean {
   if (!schemaJson || !schemaJson.trim()) return false;
   const props = propertiesOf(schemaJson);
   if (props) return Object.keys(props).length > 0;
-  // Non-empty string that is not a valid properties object: declared but broken.
   return true;
 }
 
@@ -107,10 +71,6 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-/** Read the properties schema (JSON Schema `properties`). Never throws: an invalid schema yields
- *  `specs: []` plus one issue per problem, so rendering degrades to "no properties" while the lint
- *  reports exactly what to fix. Each property becomes a normalized spec the rest of the module works
- *  from. `undefined`/empty → no properties (not an error). */
 export function parseComponentProps(schemaJson: string | undefined): { specs: ComponentPropSpec[]; issues: string[] } {
   if (!schemaJson || !schemaJson.trim()) return { specs: [], issues: [] };
   let parsed: unknown;
@@ -119,7 +79,6 @@ export function parseComponentProps(schemaJson: string | undefined): { specs: Co
   } catch {
     return { specs: [], issues: ['the properties schema is not valid JSON (an object of JSON Schema properties: {"<key>":{"type":…,"default":…}})'] };
   }
-  // `{properties:{…}}` (a whole schema) and the bare properties map are both accepted.
   const props = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
     ? ('properties' in (parsed as Record<string, unknown>) && typeof (parsed as Record<string, unknown>).properties === 'object'
       ? (parsed as { properties: Record<string, unknown> }).properties
@@ -234,9 +193,6 @@ export function parseComponentProps(schemaJson: string | undefined): { specs: Co
     if (!ok) continue;
     specs.push(spec);
   }
-  // One malformed property must not take the rest down with it: every var(--p-*) the markup reads
-  // would otherwise be undefined and the component could render invisible. Valid properties stay;
-  // the malformed ones are reported.
   return { specs, issues };
 }
 
@@ -264,8 +220,6 @@ function coerce(spec: ComponentPropSpec, value: unknown): ComponentPropValue {
   }
 }
 
-/** Effective value of every declared property: override when valid, else the default. Unknown
- *  override keys are dropped, wrong types fall back, numbers clamp — this never throws. */
 export function resolveComponentProps(specs: readonly ComponentPropSpec[], overrides: unknown): Record<string, ComponentPropValue> {
   const source = overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? (overrides as Record<string, unknown>) : {};
   const out: Record<string, ComponentPropValue> = {};
@@ -273,8 +227,6 @@ export function resolveComponentProps(specs: readonly ComponentPropSpec[], overr
   return out;
 }
 
-/** Overrides worth persisting: only keys the current schema declares, coerced, and only where
- *  they differ from the default. Empty result means "delete slots.props". */
 export function pruneComponentProps(schemaJson: string | undefined, overrides: unknown): ComponentPropsOverrides | undefined {
   const { specs } = parseComponentProps(schemaJson);
   if (!specs.length) return undefined;
@@ -288,20 +240,16 @@ export function pruneComponentProps(schemaJson: string | undefined, overrides: u
   return Object.keys(out).length ? out : undefined;
 }
 
-/** `{ props }` to spread into the slots of a rewritten component so the user's tuned values survive
- *  a regeneration that kept the keys — or `{}` when nothing applies to the new schema. */
 export function componentPropsCarry(schemaJson: string | undefined, overrides: unknown): { props: ComponentPropsOverrides } | Record<string, never> {
   const props = pruneComponentProps(schemaJson, overrides);
   return props ? { props } : {};
 }
 
 const cssValue = (spec: ComponentPropSpec, value: ComponentPropValue): string => (spec.type === 'number' ? n(Number(value)) : String(value));
-/** What `--p-<key>` holds: a font id becomes its CSS family stack; everything else is the value itself. */
 const varValue = (spec: ComponentPropSpec, value: ComponentPropValue): string =>
   (spec.type === 'font' ? displayTextFontCss(String(value)) ?? 'inherit' : cssValue(spec, value));
 const IN_VARS: ReadonlySet<ComponentPropType> = new Set(['color', 'number', 'font']);
 
-/** `--p-<key>:<v>;` for colour and number properties — the inline declarations on the container. */
 export function componentPropsInlineCss(specs: readonly ComponentPropSpec[], values: Record<string, ComponentPropValue>): string {
   return specs
     .filter((spec) => IN_VARS.has(spec.type))
@@ -309,12 +257,10 @@ export function componentPropsInlineCss(specs: readonly ComponentPropSpec[], val
     .join('');
 }
 
-/** `data-p-<key>="<v>"` for every property (booleans as "true"/"false"), so attribute selectors work. */
 export function componentPropsAttrs(specs: readonly ComponentPropSpec[], values: Record<string, ComponentPropValue>): string {
   return specs.map((spec) => `data-p-${spec.key}="${escapeAttr(cssValue(spec, values[spec.key] ?? spec.default))}"`).join(' ');
 }
 
-/** What the live preview channel writes on the container: the same formatting as the assembler. */
 export function componentPropsLiveMessage(specs: readonly ComponentPropSpec[], values: Record<string, ComponentPropValue>): {
   vars: Record<string, string>;
   attrs: Record<string, string>;
@@ -329,13 +275,10 @@ export function componentPropsLiveMessage(specs: readonly ComponentPropSpec[], v
   return { vars, attrs };
 }
 
-/** Read-back shape for agents and for the brief: one row per declared property with its effective value. */
 export function componentPropsView(specs: readonly ComponentPropSpec[], values: Record<string, ComponentPropValue>): Array<{ key: string; type: ComponentPropType; value: ComponentPropValue }> {
   return specs.map((spec) => ({ key: spec.key, type: spec.type, value: values[spec.key] ?? spec.default }));
 }
 
-/** JSON Schema (draft 2020-12) in the shapes the props form already renders: format:'color', enum,
- *  minimum/maximum/multipleOf, title = the declared label, default. */
 export function componentPropsJsonSchema(specs: readonly ComponentPropSpec[]): {
   type: 'object';
   additionalProperties: false;
@@ -361,10 +304,6 @@ export function componentPropsJsonSchema(specs: readonly ComponentPropSpec[]): {
   return { type: 'object', additionalProperties: false, properties, required: [] };
 }
 
-/** How the markup uses its schema. `unused` keys are never read (soft lint). `ownDeclarations` are
- *  `--p-*:` declarations or `data-p-*=` attributes the model wrote itself: a value set on a descendant
- *  shadows the container's inherited one and silently defeats overrides and the live channel (hard lint).
- *  Attribute SELECTORS (`[data-p-key="v"]`) are the intended use and are not flagged. */
 export function componentPropsUsage(innerHtml: string, specs: readonly ComponentPropSpec[]): { unused: string[]; ownDeclarations: string[] } {
   const unused = specs
     .filter((spec) => !new RegExp(`var\\(\\s*--p-${spec.key}\\s*[,)]`).test(innerHtml) && !new RegExp(`\\[\\s*data-p-${spec.key}\\b`).test(innerHtml))
@@ -376,9 +315,6 @@ export function componentPropsUsage(innerHtml: string, specs: readonly Component
   return { unused, ownDeclarations: [...new Set(ownDeclarations)] };
 }
 
-/** Rewrite the schema defaults to the given effective values (save-as-element bakes the tuned look
- *  into the library copy). Returns the baked schema string, or the input unchanged when it declares
- *  no valid properties. */
 export function bakeComponentPropsDefaults(schemaJson: string | undefined, values: Record<string, ComponentPropValue>): string | undefined {
   const { specs } = parseComponentProps(schemaJson);
   if (!specs.length) return schemaJson;
@@ -386,10 +322,7 @@ export function bakeComponentPropsDefaults(schemaJson: string | undefined, value
   return JSON.stringify(baked);
 }
 
-/** Font ids a bespoke component's font-type properties resolve to (effective values), so the
- *  document, the parent page and the export load their stylesheets like any other font in use. */
 export function componentPropsFontIds(block: { templateId: string; slots: Record<string, unknown> }): string[] {
-  // Registered components take their typeface from the shared style group (`font`).
   if (block.templateId.startsWith('kit:')) {
     const font = (block.slots.props as { font?: unknown } | undefined)?.font;
     return typeof font === 'string' && font ? [font] : [];
@@ -401,18 +334,14 @@ export function componentPropsFontIds(block: { templateId: string; slots: Record
   return specs.map((spec) => String(values[spec.key]));
 }
 
-/** The generation contract's floor, checked by the lint gate when `requireProps` is on: a bespoke
- *  component must declare editable properties, and at least one of them a colour. */
 export function componentPropsRequirement(schemaJson: string | undefined): string | null {
   if (!hasComponentPropsManifest(schemaJson)) return 'a bespoke component must declare editable properties as a ```json fence — {"<key>":{"type":…,"default":…}} (JSON Schema properties, the vocabulary registered components use) — with at least one color property (the accent), plus the number / boolean / enum / font values a user would tune';
   const { specs, issues } = parseComponentProps(schemaJson);
-  if (issues.length) return null; // reported as props-invalid already
+  if (issues.length) return null;
   if (!specs.some((spec) => spec.type === 'color')) return 'the properties schema must include at least one color property (the accent colour the user is most likely to change)';
   return null;
 }
 
-/** Where a data-edit element's content sits: every marked opening tag paired with its own closing
- *  tag (nested elements of the same tag are counted), in document order. */
 function dataEditRanges(innerHtml: string): Array<{ key: string; from: number; to: number }> {
   const out: Array<{ key: string; from: number; to: number }> = [];
   for (const m of innerHtml.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\sdata-edit\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi)) {
@@ -434,8 +363,6 @@ function dataEditRanges(innerHtml: string): Array<{ key: string; from: number; t
   return out;
 }
 
-/** Text slots: every `data-edit` element with its current text, in document order — the "text
- *  properties" of the inspector. Editing writes back through the editor's data-edit path. */
 export function dataEditFields(innerHtml: string): Array<{ key: string; text: string }> {
   const out: Array<{ key: string; text: string }> = [];
   const seen = new Set<string>();
@@ -449,17 +376,11 @@ export function dataEditFields(innerHtml: string): Array<{ key: string; text: st
 
 const escapeText = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/**
- * Replace the text of the element marked data-edit="<key>" (its whole content becomes the plain
- * text, as the canvas double-click edit does). Returns null when no such element exists.
- */
 export function setDataEditText(innerHtml: string, key: string, text: string): string | null {
   const range = dataEditRanges(innerHtml).find((candidate) => candidate.key === key);
   return range ? innerHtml.slice(0, range.from) + escapeText(text) + innerHtml.slice(range.to) : null;
 }
 
-/** Image slots: every `<img>` (not a media-block body) with its src and alt, indexed in document order —
- *  the same index the editor's click-to-replace path uses. */
 export function imageSlots(innerHtml: string): Array<{ index: number; src: string; alt: string }> {
   const out: Array<{ index: number; src: string; alt: string }> = [];
   let index = 0;

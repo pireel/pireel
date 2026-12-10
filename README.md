@@ -1,49 +1,38 @@
-# Pireel: open-source AI video editor
+# Pireel: the video editor's open-source packages
 
-An open-source AI video editor you can run on its own or embed in your app: the full Pireel workbench with canvas, timeline, transcript, captions, assets, AI chat and editing tools. Export an MP4, or a timeline for Premiere Pro and DaVinci Resolve.
+The packages of the Pireel video editor: the composition engine, the editor interface with its canvas, timeline, transcript, captions and panels, typed motion-graphics components and the UI kit. The [Pireel desktop app](https://pireel.com/download) for Mac and Windows is built on them.
 
 English · [简体中文](README.zh-CN.md)
 
 https://github.com/user-attachments/assets/33e01643-d849-41a1-a6e0-d28180bf1d30
 
-## Run the example
+## Packages
+
+| Package | What it is | License |
+| --- | --- | --- |
+| `@pireel/studio-engine` | The composition model, timeline arithmetic, captions, the agent tool schemas and the export for Premiere Pro, DaVinci Resolve and Final Cut Pro | AGPL-3.0-only |
+| `@pireel/studio-ui` | The editor: canvas, timeline, transcript, captions, media, effects and export panels | AGPL-3.0-only |
+| `@pireel/studio-kit` | Typed motion-graphics components: JSON in, animated HTML out | AGPL-3.0-only |
+| `@pireel/ui` | UI components and theme | MIT |
+
+## Running it
+
+The editor runs inside the Pireel desktop app. It expects the app's services (project folders, media, native export, on-device models, transcription and generation) through `StudioProviders` in `@pireel/studio-engine/providers`, and fails when a required one is missing. This repository has no standalone example app or browser shell, and the editor has no chat of its own: agents in the desktop app edit through the tool schemas in `@pireel/studio-engine`.
+
+To work on the packages:
 
 ```bash
 git clone https://github.com/pireel/pireel.git
 cd pireel
 corepack enable
 pnpm install
-pnpm dev
+pnpm test
 ```
 
-Local import, editing, preview and export run independently. AI remains part of the component; the embedding host supplies model, transcription, generation and persistence services.
+## The Pireel app
 
-## Embed
-
-```tsx
-import { PireelEditor } from '@pireel/studio-ui/editor';
-import { unavailableProviders } from '@pireel/studio-engine/providers';
-
-const providers = {
-  ...unavailableProviders(),
-  chatEndpoint: '/api/editor/chat',
-  request: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
-};
-export function EditorPage() {
-  return <PireelEditor projectId="local" locale="en" providers={providers} className="h-screen w-full" />;
-}
-```
-
-Implement the chat service and other capabilities using `StudioProviders`. Runtime service configuration is shared per page; use one provider configuration on a page. The editor includes no platform credentials.
-
-The optional `extensions` prop supplies host UI and catalogs. `StudioShell.WorkflowEntry` mounts a product-owned workflow surface. Complete scene pages and recipes (dubbing, B-roll, erasure and other production flows), official playbooks, billing and platform services remain in the hosted product.
-
-Load Tailwind v4, `@pireel/ui/theme.css` and `@pireel/studio-ui/studio.css` in the host; the example app contains the complete stylesheet entry. External Agent connections use the optional `bridgeUrl` port.
-
-## Hosted product
-
-[Pireel](https://pireel.com) offers the complete connected production workflows. The [public Agent connector](https://github.com/pireel/pireel-agent) connects to that service.
+[Pireel](https://pireel.com) is the product built on these packages: a desktop app where you edit by talking to an agent (Claude Code, Codex or Pireel's own) and on the timeline. Download it at [pireel.com/download](https://pireel.com/download).
 
 ## License
 
-[AGPL-3.0-only](LICENSE). The separate Agent connector is Apache-2.0.
+[AGPL-3.0-only](LICENSE), except `@pireel/ui`, which is MIT.

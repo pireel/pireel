@@ -13,6 +13,7 @@ import {
 import type { StudioScenarioSkillOption, StudioSkillMarketMetadata } from '@pireel/studio-ui/shell-context';
 import { ScenarioSkillIcon } from '@pireel/studio-ui/scenario-skill-icon';
 import { t } from '@pireel/studio-ui/i18n';
+import { SkillGallery } from '@pireel/studio-ui/chat-skill-gallery';
 
 interface SkillOption {
   id: string;
@@ -51,42 +52,6 @@ function SkillGlyph({ id, compact = false }: { id: StudioScenarioSkillId; compac
           <path d="m17.1 3 .55 1.45L19.1 5l-1.45.55L17.1 7l-.55-1.45L15.1 5l1.45-.55z" stroke={accent} />
           <path d="m20.15 12.5.35.9.9.35-.9.35-.35.9-.35-.9-.9-.35.9-.35z" stroke={accent} />
           <path d="m9.1 3.75.4 1.05 1.05.4-1.05.4-.4 1.05-.4-1.05-1.05-.4 1.05-.4z" />
-        </svg>
-      );
-    case 'talking-head-edit':
-      return (
-        <svg {...common}>
-          <path d="M4 7V4h3M17 4h3v3M4 15v3h3M17 18h3v-3" />
-          <circle cx="12" cy="8.5" r="2.25" />
-          <path d="M8.2 15.5c.8-2.3 2.1-3.5 3.8-3.5s3 1.2 3.8 3.5" />
-          <path d="M5 21h14M8 19.5V22M12 19.5V22M16 19.5V22" />
-          <path d="M12 18.8V22" stroke={accent} strokeWidth="2" />
-          <circle cx="12" cy="18.5" r="1" stroke={accent} />
-        </svg>
-      );
-    case 'montage-edit':
-      return (
-        <svg {...common}>
-          <rect x="2.5" y="3" width="5" height="5" rx="1" />
-          <rect x="9.5" y="3" width="5" height="5" rx="1" />
-          <rect x="16.5" y="3" width="5" height="5" rx="1" />
-          <path d="m3.5 7 1.4-1.5L6.5 7M11 6.8c.2-1.3.6-2 1-2s.8.7 1 2M18 6.5h2M18 5h1.2" />
-          <path d="M5 8v3M12 8v3M19 8v3" strokeDasharray="1.2 1.8" />
-          <rect x="2.5" y="12" width="19" height="7.5" rx="1.5" />
-          <path d="m4.8 14.2 2.4 1.5-2.4 1.5zM9.5 15.8h8M18.5 14v3.5" />
-          <path d="M12 11v9.5" stroke={accent} strokeWidth="2" />
-          <circle cx="12" cy="11.5" r="1" stroke={accent} />
-        </svg>
-      );
-    case 'short-video-ad-remix':
-      return (
-        <svg {...common}>
-          <rect x="2.5" y="8" width="5" height="7" rx="1.2" />
-          <path d="M4 6.5h2V8M4 11h2v2H4zM7.5 11.5h2" />
-          <circle cx="12" cy="11.5" r="2.5" stroke={accent} strokeWidth="1.9" />
-          <path d="m10.6 10.3 2.8 2.4M13.4 10.3l-2.8 2.4" />
-          <path d="M14.5 11.5c1.5 0 .9-6 3.1-6H19M14.5 11.5H19M14.5 11.5c1.5 0 .9 6 3.1 6H19" strokeDasharray="1.3 1.7" />
-          <path d="m19.5 4 1 1.5L22 6l-1.5.5-1 1.5-1-1.5L17 6l1.5-.5zM18 11.5c1.2-1.2 2.4-1.2 3.5 0M18 17.5c1.1-1.5 2.3-1.5 3.5 0" />
         </svg>
       );
     default:
@@ -132,7 +97,7 @@ function SkillMarketDetailDialog({
   return (
     <Dialog open={!!option && !!market} onOpenChange={(open) => { if (!open) onClose(); }}>
       {option && market && (
-        <DialogContent className="bg-panel border-line w-[min(520px,calc(100vw-2rem))] gap-0 overflow-hidden p-0">
+        <DialogContent className="bg-panel border-popup-line w-[min(520px,calc(100vw-2rem))] gap-0 overflow-hidden p-0">
           <DialogHeader className="border-line border-b px-5 pb-4 pt-5 pr-12">
             <div className="flex items-start gap-3.5">
               <span className="border-line bg-bg text-ink grid size-11 shrink-0 place-items-center rounded-xl border shadow-sm">
@@ -217,11 +182,22 @@ export function ChatSkillPicker({
   onOpenSkillMarket?: () => void;
   onCreateSkill?: () => void;
   onDeleteCustom?: (id: string) => Promise<void>;
-  /** Remove the `/query` token when the picker was opened from the composer. */
   onTriggerPick?: () => void;
 }) {
   const popoverRef = useRef<TriggerPopoverHandle>(null);
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const deleteCustom = async (id: string, title: string) => {
+    if (deletingId || !onDeleteCustom || !(await confirm({ title: t('chatGen.skill.deleteConfirm', { title }), tone: 'danger' }))) return;
+    setDeletingId(id);
+    void onDeleteCustom(id)
+      .then(() => {
+        if (id === skillId) onChange(STUDIO_AUTO_SKILL_ID);
+        toast.success(t('chatGen.skill.deleted'));
+      })
+      .catch(() => toast.error(t('chatGen.skill.deleteFailed')))
+      .finally(() => setDeletingId(null));
+  };
   const [detail, setDetail] = useState<SkillOption | null>(null);
   const selectableOptions = useMemo<SkillOption[]>(
     () => [
@@ -258,7 +234,6 @@ export function ChatSkillPicker({
   ], [selectableOptions, onCreateSkill, onOpenSkillMarket]);
   const selected = selectableOptions.find((item) => item.id === skillId) ?? selectableOptions[0]!;
 
-  // No host catalog means there is nothing useful to choose: keep the empty Skill state visually quiet.
   if (selectableOptions.length === 1 && !onOpenSkillMarket && !onCreateSkill) return null;
 
   return (
@@ -266,7 +241,7 @@ export function ChatSkillPicker({
       <button
         type="button"
         disabled={disabled}
-        onClick={(event) => popoverRef.current?.open(event.currentTarget)}
+        onClick={() => setGalleryOpen(true)}
         title={t('chatGen.skillCurrent', { title: selected.label })}
         aria-label={t('chatGen.skillCurrent', { title: selected.label })}
         className={`inline-flex h-7 max-w-[124px] items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-30 ${
@@ -375,17 +350,9 @@ export function ChatSkillPicker({
                     aria-label={t('chatGen.skill.delete')}
                     title={t('chatGen.skill.delete')}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={async (event) => {
+                    onClick={(event) => {
                       event.stopPropagation();
-                      if (deletingId || !(await confirm({ title: t('chatGen.skill.deleteConfirm', { title: item.label }), tone: 'danger' }))) return;
-                      setDeletingId(item.id);
-                      void onDeleteCustom(item.id)
-                        .then(() => {
-                          if (selectedItem) onChange(STUDIO_AUTO_SKILL_ID);
-                          toast.success(t('chatGen.skill.deleted'));
-                        })
-                        .catch(() => toast.error(t('chatGen.skill.deleteFailed')))
-                        .finally(() => setDeletingId(null));
+                      void deleteCustom(item.id, item.label);
                     }}
                     className="text-ink-4 hover:bg-line hover:text-ink grid size-7 place-items-center rounded-md transition-colors"
                   >
@@ -398,6 +365,19 @@ export function ChatSkillPicker({
         }}
       />
       <SkillMarketDetailDialog option={detail} onClose={() => setDetail(null)} />
+      <SkillGallery
+        open={galleryOpen}
+        onOpenChange={setGalleryOpen}
+        skills={skills}
+        skillId={skillId}
+        onPick={onChange}
+        deletingId={deletingId}
+        {...(onDeleteCustom ? { onDeleteCustom: (id: string) => void deleteCustom(id, skills.find((skill) => skill.id === id)?.title ?? id) } : {})}
+        actions={[
+          ...(onCreateSkill ? [{ id: 'create', label: t('chatGen.skill.create.title'), icon: 'create' as const, run: onCreateSkill }] : []),
+          ...(onOpenSkillMarket ? [{ id: 'market', label: t('chatGen.skill.market.title'), icon: 'market' as const, run: onOpenSkillMarket }] : []),
+        ]}
+      />
     </>
   );
 }

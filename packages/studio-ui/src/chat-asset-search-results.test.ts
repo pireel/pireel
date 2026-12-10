@@ -8,14 +8,14 @@ describe('assetSearchCardItems', () => {
       data: {
         results: [
           {
-            assetId: 'sticker:ocean',
+            assetId: 'bgm:ocean',
             label: 'Ocean',
-            kind: 'image',
+            kind: 'audio',
             scope: 'official',
-            origin: 'sticker',
+            origin: 'bgm',
             locator: {
-              url: 'https://cdn.example/ocean.png',
-              thumbUrl: 'https://cdn.example/ocean-thumb.png',
+              url: 'https://cdn.example/ocean.mp3',
+              thumbUrl: 'https://cdn.example/ocean-cover.png',
               component: 'ignored-component',
               templateId: 'el-big-number',
               elementId: 'saved-1',
@@ -30,20 +30,25 @@ describe('assetSearchCardItems', () => {
 
     expect(items).toEqual([
       {
-        assetId: 'sticker:ocean',
+        assetId: 'bgm:ocean',
         label: 'Ocean',
-        kind: 'image',
+        kind: 'audio',
         scope: 'official',
-        origin: 'sticker',
+        origin: 'bgm',
         locator: {
-          url: 'https://cdn.example/ocean.png',
-          thumbUrl: 'https://cdn.example/ocean-thumb.png',
+          url: 'https://cdn.example/ocean.mp3',
+          thumbUrl: 'https://cdn.example/ocean-cover.png',
           component: 'ignored-component',
           templateId: 'el-big-number',
-          elementId: 'saved-1',
         },
       },
     ]);
+  });
+
+  it('shows stock footage found online, by its title and still', () => {
+    expect(assetSearchCardItems({ ok: true, data: { provider: 'pexels', results: [
+      { assetId: 'px_1', kind: 'video', title: 'person cleaning a glass', thumbUrl: 'https://images.pexels.com/1.jpeg', provider: 'pexels' },
+    ] } })).toEqual([{ assetId: 'px_1', label: 'person cleaning a glass', kind: 'video', scope: 'stock', locator: { thumbUrl: 'https://images.pexels.com/1.jpeg' } }]);
   });
 
   it('returns an empty list for malformed receipts', () => {

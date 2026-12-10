@@ -1,4 +1,3 @@
-/** Public Agent choices. Provider credentials and billing stay on the host. */
 export const STUDIO_AGENT_MODELS = [
   { id: 'auto', label: 'Auto', version: 'Sonnet + DeepSeek' },
   { id: 'deepseek', label: 'DeepSeek', version: 'V4.1 Flash' },
@@ -12,6 +11,5 @@ export function isStudioAgentModelId(value: unknown): value is StudioAgentModelI
   return STUDIO_AGENT_MODELS.some(model => model.id === value);
 }
 export function studioAgentModelId(value: unknown): StudioAgentModelId {
-  // Old saved projects/threads did not select a model and ran on DeepSeek.
   return isStudioAgentModelId(value) ? value : 'deepseek';
 }

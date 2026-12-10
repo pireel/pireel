@@ -91,7 +91,6 @@ describe('look in the document', () => {
     const block = assembleBlockHtml(instance, comp());
     expect(block.html).toContain('class="look-piece"');
     expect(block.timelineBody).toContain('window.__look.run("item-card", {"title":"VIP 年卡"}');
-    // The piece is told its box in px and its own duration.
     expect(block.timelineBody).toContain('"width":540,"height":192,"duration":3');
     expect(blockPreviewDoc(comp(), instance)).toContain('window.__look');
   });

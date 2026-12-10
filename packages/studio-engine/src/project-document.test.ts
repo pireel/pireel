@@ -16,7 +16,7 @@ describe('native project document boundary', () => {
     const composition = {
       ...emptyComposition(),
       video: { url: 'blob:main', durationSec: 4, sourceWidth: 1920, sourceHeight: 1080 },
-      shots: [{ id: 'talk', srcStart: 0, srcEnd: 4, treatment: 'full' as const }],
+      shots: [{ id: 'talk', srcStart: 0, srcEnd: 4 }],
     };
     const converted = compositionToEditorDocument({ projectId: 'project-1', composition, videoSig: 'video-sig' });
     expect(converted.issues).toEqual([]);
@@ -45,13 +45,20 @@ describe('native project document boundary', () => {
     expect(prepared).not.toHaveProperty('arbitrary');
   });
 
+  it('keeps the project\'s LUTs through persistence', () => {
+    const base = compositionToEditorDocument({ projectId: 'project-1', composition: emptyComposition() }).document;
+    const luts = { film: { id: 'film', label: 'Film', size: 33, file: 'luts/Film.cube', locator: { localSig: 'sig-lut' } } };
+    expect(prepareEditorDocumentForPersistence({ ...base, luts }).luts).toEqual(luts);
+    expect(prepareEditorDocumentForPersistence({ ...base, luts: {} })).not.toHaveProperty('luts');
+  });
+
   it('counts native visual/graphic content and treats audio-only timelines as content', () => {
     const visual = compositionToEditorDocument({
       projectId: 'project-1',
       composition: {
         ...emptyComposition(),
         video: { url: 'https://cdn.test/video.mp4', durationSec: 2, sourceWidth: 100, sourceHeight: 100 },
-        shots: [{ id: 'talk', srcStart: 0, srcEnd: 2, treatment: 'full' as const }],
+        shots: [{ id: 'talk', srcStart: 0, srcEnd: 2 }],
         blocks: [{ id: 'title', templateId: 'custom', slots: {}, startSec: 0, durationSec: 1, trackIndex: 2 }],
       },
     }).document;
@@ -80,13 +87,12 @@ describe('native project document boundary', () => {
       document: native,
       plan: { version: 1 },
       localAssets: [{ assetId: 'clip-asset', contentSig: 'clip.mp4:9:1', sig: 'clip.mp4:9:1', label: 'clip.mp4', kind: 'video', createdAt: 1 }],
-      cloudMedia: { clips: { 'clip.mp4:9:1': { key: 'studio/media/clip' } } },
     });
     expect(merged.timeline.tracks.find((track) => track.id === customTrack.id)).toEqual(customTrack);
     expect(merged.semantics.plan).toEqual({ version: 1 });
     expect(Object.values(merged.assets)).toContainEqual(expect.objectContaining({
       label: 'clip.mp4',
-      locator: { localSig: 'clip.mp4:9:1', cloudKey: 'studio/media/clip' },
+      locator: { localSig: 'clip.mp4:9:1' },
       library: { createdAt: 1 },
     }));
   });
@@ -97,7 +103,7 @@ describe('native project document boundary', () => {
       composition: {
         ...emptyComposition(),
         video: { url: 'blob:main', durationSec: 4, sourceWidth: 1920, sourceHeight: 1080 },
-        shots: [{ id: 'talk', srcStart: 0, srcEnd: 4, treatment: 'full' as const }],
+        shots: [{ id: 'talk', srcStart: 0, srcEnd: 4 }],
       },
       videoSig: 'source.mp4:20:3',
     }).document;
@@ -135,7 +141,6 @@ describe('applyEditorDocumentPersistenceMetadata (library metadata)', () => {
     });
     expect(folded.assets.broll?.metadata).toEqual({ width: 1280, height: 720, durationSec: 6 });
     expect(folded.assets.tone?.metadata).toEqual({ durationSec: 1 });
-    // A second fold over the existing asset keeps it too.
     const again = applyEditorDocumentPersistenceMetadata({ projectId: 'p1', document: folded, localAssets: [
       { assetId: 'tone', contentSig: 't.wav:1:1', sig: 't.wav:1:1', label: 'Tone', kind: 'audio', createdAt: 1, w: null, h: null, durationSec: 1 },
     ] });

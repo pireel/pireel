@@ -6,7 +6,7 @@ describe('installMediaBunnyWarningFilter', () => {
     const warn = vi.fn();
     const target = { warn };
     installMediaBunnyWarningFilter(target);
-    installMediaBunnyWarningFilter(target); // idempotent
+    installMediaBunnyWarningFilter(target);
     target.warn("Unsupported audio codec (sample entry type 'apac').");
     target.warn("Unsupported audio codec (sample entry type 'apac').");
     target.warn("Unsupported audio codec (sample entry type 'apac').");

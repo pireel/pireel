@@ -19,7 +19,6 @@ export function normalizeNarrationSplitPoints(
   return [...new Set(atSecs as number[])].sort((left, right) => left - right);
 }
 
-/** Split at real V2 timeline seconds. Gaps are rejected instead of being compacted away. */
 export function applyNarrationSplitCommands(
   document: EditorDocumentV2,
   atSecs: readonly unknown[],

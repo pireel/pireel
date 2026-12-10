@@ -1,8 +1,3 @@
-/**
- * The canvas timeline's colours, read from the same utility classes the DOM timeline wears, so the
- * two match in every theme without a second palette: each class is put on a hidden probe and the
- * browser's own computed colour is what the canvas paints with.
- */
 import type { BlockKind } from '@pireel/studio-engine/composition';
 
 const BACKGROUNDS = {
@@ -57,7 +52,6 @@ const TEXTS = {
   onAccent: 'text-accent-foreground',
   white: 'text-white',
 } as const;
-/** Per block kind: resting fill, selected fill, resting frame, selected frame (and handle), icon. */
 const KINDS: Record<BlockKind, [string, string, string, string, string]> = {
   caption: ['bg-rose-500/15', 'bg-rose-500/30', 'bg-rose-400/30', 'bg-rose-600 dark:bg-rose-400', 'text-rose-500'],
   title: ['bg-amber-500/15', 'bg-amber-500/30', 'bg-amber-400/30', 'bg-amber-600 dark:bg-amber-400', 'text-amber-600'],
@@ -71,12 +65,10 @@ const KINDS: Record<BlockKind, [string, string, string, string, string]> = {
 export interface KindColors { fill: string; fillSelected: string; line: string; lineSelected: string; icon: string }
 export type TimelineColors = { [K in keyof typeof BACKGROUNDS]: string } & { [K in keyof typeof TEXTS]: string } & {
   kinds: Record<BlockKind, KindColors>;
-  /** The page's text face, for labels. */
   font: string;
   monoFont: string;
 };
 
-/** Reads every colour once; call again when the theme changes. */
 export function readTimelineColors(host: HTMLElement): TimelineColors {
   const box = document.createElement('div');
   box.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none';

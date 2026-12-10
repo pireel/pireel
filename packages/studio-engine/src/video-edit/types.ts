@@ -1,10 +1,3 @@
-/**
- * Shared types for the video-edit module.
- *
- * Scope: browser-side video processing infrastructure — probe / extract-audio /
- * scene detection / thumbnails / render. No business orchestration (LLM timeline,
- * persistence, etc.) — that lives in higher-level components.
- */
 
 export type ClipMeta = {
   width: number;
@@ -16,9 +9,7 @@ export type ClipMeta = {
 };
 
 export type SceneCut = {
-  /** Timestamp of the cut (seconds) */
   timestamp: number;
-  /** HSV difference score, for tuning the threshold */
   score: number;
 };
 
@@ -28,10 +19,7 @@ export type SceneSegment = {
 };
 
 export type Thumbnail = {
-  /** Frame timestamp (seconds) */
   timestamp: number;
-  /** Object URL pointing at the Blob — remember to revoke */
   url: string;
-  /** The Blob itself, for when you need to upload */
   blob: Blob;
 };

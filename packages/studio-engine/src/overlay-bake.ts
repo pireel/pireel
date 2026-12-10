@@ -1,8 +1,3 @@
-/**
- * Replace a graphic clip with rendered footage of itself, in place. The clip keeps its identity,
- * lane, frames and links, so scene anchors and stacking survive; only its kind changes. Used after a
- * component has been baked to a video outside the closed component runtime.
- */
 
 import { runAgentTimelineTool } from '@pireel/studio-engine/agent-timeline';
 import {
@@ -11,11 +6,11 @@ import {
   type EditorDocumentV2,
   type MediaTimelineClip,
 } from '@pireel/studio-engine/editor-document';
+import { fittedPlacement } from '@pireel/studio-engine/placement';
 
 export interface BakeOverlayClipToMediaInput {
   document: EditorDocumentV2;
   clipId: string;
-  /** The rendered footage, registered as a video asset before the swap. */
   asset: { id: string; label?: string; url: string; durationSec: number; width: number; height: number };
 }
 
@@ -50,9 +45,8 @@ export function bakeOverlayClipToMedia(input: BakeOverlayClipToMediaInput): Bake
     ...(original.linkGroupId ? { linkGroupId: original.linkGroupId } : {}),
     sourceInSec: 0,
     sourceOutSec: durationFrames / document.canvas.fps,
-    fit: 'contain',
-    box: { x: 0, y: 0, w: 1, h: 1 },
-    video: { treatment: 'full', audioMuted: true },
+    ...fittedPlacement(asset, document.canvas, { fit: 'contain' }),
+    video: { audioMuted: true },
   };
   const baked: EditorDocumentV2 = {
     ...registered.document,

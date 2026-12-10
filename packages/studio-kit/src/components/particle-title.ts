@@ -1,14 +1,3 @@
-/**
- * particleTitle — a title that assembles out of particles, then resolves into crisp type.
- *
- * Variants:
- *  - converge  particles fly in from around the box and settle into the letterforms. The default.
- *  - rise      particles rise from below like sparks and lock into place.
- *
- * WebGL, drawn as a pure function of time: seeking any frame redraws it exactly, so preview and
- * export match. The particles fade out as the real type fades in, which keeps the final hold
- * sharp and selectable. Without WebGL the type simply appears.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -26,7 +15,6 @@ export const particleTitleSchema = defineSchema({
 
 export type ParticleTitleProps = PropsOf<typeof particleTitleSchema>;
 
-/** JSON for a timeline string: safe inside the <script> that carries the timeline. */
 const js = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
 
 export function renderParticleTitle(id: string, raw: unknown, ctx: RenderCtx): RenderResult {
@@ -36,12 +24,11 @@ export function renderParticleTitle(id: string, raw: unknown, ctx: RenderCtx): R
   const subH = p.sub ? s.label * 1.8 : 0;
   const size = fitDown(s.hero, p.text.length, cjk, ctx.box.w - s.pad * 2, Math.min(s.head, 28));
   const glW = Math.max(1, Math.round(ctx.box.w - s.pad * 2));
-  // The canvas takes the whole stage so particles have room to travel; the title sits centred in it.
   const glH = Math.max(1, Math.round(Math.max(size * 1.6, ctx.box.h - s.pad * 2 - subH)));
   const subSize = fitDown(s.label, p.sub.length, cjk, ctx.box.w - s.pad * 2, Math.min(s.label, 18));
   const shadow = p.surface === 'card' ? '' : 'text-shadow:var(--sk-ink-shadow, 0 4px 26px rgb(0 0 0 / 0.45));';
   const life = ctx.durationSec && ctx.durationSec > 1.8 ? ctx.durationSec : 4;
-  const settle = 1.45; // particles hand over to the crisp type here
+  const settle = 1.45;
 
   const html = `
 <div class="wrap">
@@ -59,8 +46,6 @@ export function renderParticleTitle(id: string, raw: unknown, ctx: RenderCtx): R
 #${id} .sub{font-size:${subSize}px;font-weight:600;color:${inkOn(p, true)};${shadow}}
 </style>`;
 
-  // The draw routine: sample the title's pixels once (after fonts load), then every seek places
-  // each particle by time alone — start → target with a per-particle delay, plus a faint shimmer.
   const program = `(function(){
 var root=document.querySelector('#${id} .stage');var cv=document.querySelector('#${id} .gl');var solid=document.querySelector('#${id} .solid');
 if(!cv)return;

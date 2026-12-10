@@ -1,10 +1,3 @@
-/**
- * location — where we are.
- *
- * Variants:
- *  - pin    a map pin drops and bounces beside the place name, detail under a rule. The default.
- *  - label  a compact tag: small pin + place · detail on one line (corner placement).
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';

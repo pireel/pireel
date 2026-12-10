@@ -15,7 +15,6 @@ function assetError(asset: EditorMediaAsset): string | null {
   return null;
 }
 
-/** Add durable media and ripple one equal-standing clip into the semantic narrative lane. */
 export function insertNarrativeClip(
   document: EditorDocumentV2,
   atFrame: number,

@@ -6,20 +6,19 @@
 @import 'tw-animate-css';
 
 @theme {
-  /* meigen.ai 风格：bg / canvas 与 panel 拉一点对比让卡片自然"浮"出来——
-   * 因为不再走 border-line 划分边界，得靠底色差和阴影。 */
-  --color-bg: #f3f3ef;
-  --color-canvas: #ededE8;
+  /* Neutral surface & hairline border hierarchy (unified with Docs / atelier spec):
+   * bg → canvas → panel → panel-2, paired with crisp hairline borders. */
+  --color-bg: #f4f4f5;
+  --color-canvas: #fbfbfc;
   --color-panel: #ffffff;
-  --color-panel-2: #fafaf8;
+  --color-panel-2: #ececef;
   --color-ink: #17181b;
   --color-ink-2: #3a3c42;
   --color-ink-3: #6a6d76;
   --color-ink-4: #9a9da6;
-  /* 边框基本不可见——保留 token 是为了 separator / focus ring 这种少量场景。
-   * 卡片背景靠 bg-panel + bg 对比 + shadow 拉层级,不再依赖 border-line 划格。 */
-  --color-line: rgba(20, 22, 30, 0.06);
-  --color-line-2: rgba(20, 22, 30, 0.1);
+  --color-line: rgba(0, 0, 0, 0.06);
+  --color-line-2: rgba(0, 0, 0, 0.1);
+  --color-popup-line: rgba(0, 0, 0, 0.1);
   /* Color hierarchy (hosted app and OSS):
    * 1. Primary: yellow + dark label, reserved for the next principal action per panel.
    * 2. Selection: thin accent border or 8–15% tint; never turn tabs into primary actions.
@@ -35,12 +34,13 @@
   --color-accent: var(--color-brand);
   --color-accent-ink: var(--color-brand-text);
   --color-accent-2: #e85a2a;
+  --color-selection: #b5d5fc;
   /* Dedicated switch pairs keep checked and unchecked states legible in both themes. */
   --color-switch-on: var(--color-ink-2);
-  --color-switch-off: #e2e2dd;
+  --color-switch-off: #e4e4e7;
   --color-switch-thumb-on: var(--color-panel);
   --color-switch-thumb-off: #ffffff;
-  --color-switch-border: #d2d2cd;
+  --color-switch-border: rgba(0, 0, 0, 0.1);
   --color-switch-focus: var(--color-brand-text);
   --color-lime: #c4f24c;
   --color-lime-soft: #f0fbc7;
@@ -60,9 +60,9 @@
   --animate-pi-orbit: pi-orbit 1.4s linear infinite;
   --animate-pi-breathe: pi-breathe 2.2s ease-in-out infinite;
 
-  --shadow-sm: 0 1px 0 rgba(20, 22, 30, 0.04), 0 1px 2px rgba(20, 22, 30, 0.04);
-  --shadow-md: 0 4px 14px rgba(20, 22, 30, 0.06), 0 1px 3px rgba(20, 22, 30, 0.04);
-  --shadow-lg: 0 20px 60px -20px rgba(20, 22, 30, 0.25);
+  --shadow-sm: 0 1px 0 rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 10px 30px -6px rgba(0, 0, 0, 0.1), 0 2px 6px rgba(0, 0, 0, 0.04);
 
   /* 圆角规范 —— 全站四档 4/8/12/16,默认 8(详见 docs/design-radius.md):
    *   sm 4   微元素:徽标/tag/kbd/滑轨/拖拽柄等 ≤24px 小件
@@ -84,22 +84,22 @@
    * --color-accent 不在这里：品牌已占用同名 token（产品黄）。shadcn 默认 --accent 是
    * 中性灰 hover，含义不同；项目里的弹出列表 hover 走 bg-panel-2，不用 accent。 */
   --color-foreground: #17181b;
-  --color-background: #f3f3ef;
+  --color-background: #f4f4f5;
   --color-card: #ffffff;
   --color-card-foreground: #17181b;
   --color-popover: #ffffff;
   --color-popover-foreground: #17181b;
   --color-primary: var(--color-brand);
   --color-primary-foreground: var(--color-brand-foreground);
-  --color-secondary: #fafaf8;
+  --color-secondary: #ececef;
   --color-secondary-foreground: #17181b;
-  --color-muted: #fafaf8;
+  --color-muted: #ececef;
   --color-muted-foreground: #6a6d76;
   --color-accent-foreground: var(--color-brand-foreground);
   --color-destructive: #ff4f7b;
   --color-destructive-foreground: #ffffff;
-  --color-border: #ececE8;
-  --color-input: #ececE8;
+  --color-border: rgba(0, 0, 0, 0.06);
+  --color-input: rgba(0, 0, 0, 0.1);
   --color-ring: var(--color-brand-text);
   --radius: 0.5rem;
 }
@@ -113,42 +113,44 @@
 .dark {
   color-scheme: dark;
   --color-accent-ink: var(--color-brand);
-  --color-bg: #141414;
-  --color-canvas: #262626;
-  --color-panel: #303030;
-  --color-panel-2: #3b3b3b;
+  --color-selection: #264f78;
+  --color-bg: #0c0c0e;
+  --color-canvas: #161619;
+  --color-panel: #1f1f23;
+  --color-panel-2: #2e2e35;
   --color-ink: #f0f1f4;
   --color-ink-2: #c8cbd2;
   --color-ink-3: #8f939d;
   --color-ink-4: #888c96;
-  --color-line: rgba(235, 238, 245, 0.08);
-  --color-line-2: rgba(235, 238, 245, 0.14);
+  --color-line: rgba(255, 255, 255, 0.08);
+  --color-line-2: rgba(255, 255, 255, 0.14);
+  --color-popup-line: rgba(255, 255, 255, 0.14);
   --color-switch-on: var(--color-ink-2);
-  --color-switch-off: #2b2e35;
+  --color-switch-off: #2e2e35;
   --color-switch-thumb-on: var(--color-panel);
   --color-switch-thumb-off: #8f939d;
-  --color-switch-border: #3b3e45;
+  --color-switch-border: rgba(255, 255, 255, 0.14);
   --color-switch-focus: var(--color-brand);
   --color-lime-soft: #2b3610;
   --color-lime-ink: #c4f24c;
   --shadow-sm: 0 1px 0 rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4);
-  --shadow-lg: 0 20px 60px -20px rgba(0, 0, 0, 0.75);
+  --shadow-lg: 0 16px 40px -8px rgba(0, 0, 0, 0.65);
   /* shadcn / ai-elements 兼容 token */
   --color-foreground: #f0f1f4;
-  --color-background: #141414;
-  --color-card: #303030;
+  --color-background: #0c0c0e;
+  --color-card: #1f1f23;
   --color-card-foreground: #f0f1f4;
-  --color-popover: #303030;
+  --color-popover: #1f1f23;
   --color-popover-foreground: #f0f1f4;
   --color-primary: var(--color-brand);
   --color-primary-foreground: var(--color-brand-foreground);
-  --color-secondary: #3b3b3b;
+  --color-secondary: #2e2e35;
   --color-secondary-foreground: #f0f1f4;
-  --color-muted: #3b3b3b;
+  --color-muted: #2e2e35;
   --color-muted-foreground: #8f939d;
-  --color-border: #2b2e35;
-  --color-input: #2b2e35;
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-input: rgba(255, 255, 255, 0.14);
   --color-ring: var(--color-brand);
 }
 
@@ -179,7 +181,7 @@
   button:disabled { cursor: not-allowed; }
   ::selection {
     color: var(--color-ink);
-    background: color-mix(in srgb, var(--color-accent) 22%, transparent);
+    background: var(--color-selection);
   }
 
 }
@@ -208,7 +210,7 @@
   padding: 10px 32px 10px 14px;
   border-radius: 12px;
   background: var(--color-panel);
-  border: 1px solid var(--color-line-2);
+  border: 1px solid var(--color-popup-line);
   box-shadow: var(--shadow-lg);
   font-size: 13px;
   color: var(--color-ink);

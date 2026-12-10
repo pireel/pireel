@@ -3,7 +3,6 @@ import type { GenElementResult } from '@pireel/studio-ui/element-history';
 export type ArtDirectedElementSpec = Omit<GenElementResult, 'label' | 'presetId'> & { presetId: string };
 export const ART_DIRECTED_PRESET_VERSION = 5;
 
-/** Art-directed template components are real insertable elements, not decorative card mockups. */
 export const artElement = (
   seedId: string,
   presetId: string,

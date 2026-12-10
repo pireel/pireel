@@ -53,7 +53,6 @@ export function timelineDirectorScenesFromDocument(document: EditorDocumentV2): 
   }));
 }
 
-/** Pure geometry shared by the strip and its regression tests. */
 export function directorSceneGeometry(
   scenes: readonly TimelineDirectorScene[],
   pps: number,

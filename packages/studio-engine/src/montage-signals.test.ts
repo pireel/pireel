@@ -19,8 +19,8 @@ describe('montageFrameSignals', () => {
     const signals = montageFrameSignals({ times, quality, faces, presence: [{ timeSec: 0.3, value: 1 }] });
     expect(signals.map((signal) => signal.front)).toEqual([true, false, false, false, true]);
     expect(signals[2]!.shake).toBeCloseTo(0.035, 6);
-    expect(signals[2]!.mouth).toBeNull(); // too small a face to read a mouth
-    expect(signals[3]).toMatchObject({ face: false, people: 1 }); // a back view: a person, no face
+    expect(signals[2]!.mouth).toBeNull();
+    expect(signals[3]).toMatchObject({ face: false, people: 1 });
     expect(signals.map((signal) => signal.cut)).toEqual([false, false, false, false, true]);
   });
 });

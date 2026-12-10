@@ -1,12 +1,3 @@
-/**
- * comparison — A vs B, with a stance.
- *
- * Variants:
- *  - columns  two panels split by a center rule and a VS chip; the winner carries
- *             the accent. The default.
- *  - versus   typographic showdown: the two values huge, a slash between, labels
- *             small underneath. For punchy single-number matchups.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -33,7 +24,7 @@ export function renderComparison(id: string, raw: unknown, ctx: RenderCtx): Rend
   const cjk = isCjk(ctx.lang);
   const onCard = p.surface === 'card';
   const shadow = onCard ? '' : 'text-shadow:var(--sk-ink-shadow, 0 2px 16px rgb(0 0 0 / 0.35));';
-  const panel = surfaceCss(p, s); // background / outline / corners are the component's own props
+  const panel = surfaceCss(p, s);
   const halfW = (ctx.box.w - s.pad * 2) / 2;
   const maxValLen = Math.max(p.aValue.length, p.bValue.length, 1);
   const vpx = fitDown(Math.round(s.hero * 0.5), maxValLen, cjk, halfW * 0.85, s.label);
@@ -98,8 +89,6 @@ export function renderComparison(id: string, raw: unknown, ctx: RenderCtx): Rend
     tl.push(fadeUp(`#${id} .side.a`, 0.05, { y: 14, dur: 0.35 }));
     tl.push(fadeUp(`#${id} .mid`, 0.2, { y: 0, dur: 0.3 }));
     tl.push(fadeUp(`#${id} .side.b`, 0.28, { y: 14, dur: 0.35 }));
-    // Winner emphasis: scale pulse only — a second from() on the same element would re-capture
-    // its mid-entrance hidden state as the end value and freeze it invisible (classic double-from)
     if (p.winner !== 'none') tl.push(`tl.to('#${id} .side.win',{scale:1.04,duration:0.18,yoyo:true,repeat:1,ease:'power2.inOut'},0.62);`);
     if (p.note) tl.push(fadeUp(`#${id} .note`, 0.72, { y: 10, dur: 0.3 }));
   }

@@ -8,8 +8,7 @@ import { EditingTaskCard } from '@pireel/studio-ui/editing-task-card';
 import type { ChatTask } from '@pireel/studio-ui/chat-task';
 import type { FirstPassReport } from '@pireel/studio-ui/first-pass';
 import { setStudioLocale } from '@pireel/studio-ui/i18n';
-import { sanitizeRestored } from '@pireel/studio-ui/chat-thread-store';
-import { taskOf, resumeEditingTask } from '@pireel/studio-ui/chat-task';
+import { resumeEditingTask } from '@pireel/studio-ui/chat-task';
 
 const config = resolveEditingRunConfig({ skills: ['rough-cut', 'captions', 'graphics', 'b-roll'] });
 const task: ChatTask = { id: 'edit', goal: 'Edit the video', skills: config.skills, config, mode: 'one-click', state: 'running', source: { name: 'demo.mp4', durationSec: 122 } };
@@ -28,34 +27,15 @@ describe('editing progress presentation', () => {
     expect(hasCurrentDirectorPreview([receipt('apply_component', 'output-available'), preview, receipt('save_edit_plan', 'output-available')])).toBe(true);
     expect(hasCurrentDirectorPreview([receipt('inspect_timeline', 'output-error')])).toBe(false);
   });
-  it('preserves completed phases after reload even when another phase leaves the task incomplete', () => {
-    const saved: ChatTask = { ...task, state: 'partial', reviewRequired: true,
-      config: { ...config, visual: { ...config.visual, zoom: true, transitions: true } },
-      roughCut: { callId: 'rough', report },
-      fineCut: { state: 'done', items: [
-        { id: 'graphics', status: 'done', count: 3 },
-        { id: 'b-roll', status: 'stopped', count: 0 },
-      ] },
-    };
-    const stored: UIMessage[] = [{ id: 'user', role: 'user', parts: [], metadata: { task: saved } },
-      receipt('apply_component', 'output-available'), receipt('set_clip_framing', 'output-error'),
-      receipt('add_transition', 'output-available'), receipt('inspect_timeline', 'output-available')];
-    for (const state of ['partial', 'paused', 'done'] as const) {
-      const before = { ...saved, state };
-      const messages = sanitizeRestored(JSON.parse(JSON.stringify([{ ...stored[0], metadata: { task: before } }, ...stored.slice(1)])));
-      const restored = displayEditingTask(taskOf(messages[0])!, messages);
-      const rows = editingTaskRows(restored, restored.roughCut?.report, messages, false).finishing;
-      expect(rows.find(row => row.id === 'visuals')).toMatchObject({ status: 'done', count: 3 });
-      // Graphics and B-roll are one line when both are on: what was added counts for both.
-      expect(rows.some(row => row.id === 'graphics' || row.id === 'b-roll')).toBe(false);
-      expect(rows.find(row => row.id === 'zoom')?.status).toBe('failed');
-      expect(rows.find(row => row.id === 'transitions')?.status).toBe('done');
-      expect(rows.find(row => row.id === 'review')?.status).toBe('done');
-      expect(restored.state).not.toBe('done');
-    }
-    // Continuing the same task must not reuse a terminal icon while adding more components.
-    expect(editingTaskRows({ ...saved, state: 'running' }, report, stored, false).finishing.find(row => row.id === 'visuals')?.status).toBe('running');
+  it('shows a first edit the agent cut without rough_cut from what the video holds', () => {
+    const own: ChatTask = { ...task, observed: [{ id: 'transcribe', status: 'done' }, { id: 'pauses', status: 'done' }, { id: 'cleanup', status: 'done' }, { id: 'captions', status: 'pending' }, { id: 'denoise', status: 'skipped' }, { id: 'logo', status: 'skipped' }, { id: 'loudness', status: 'skipped' }] };
+    const running = editingTaskRows(own, undefined, [], true);
+    expect(running.rough).toEqual([{ id: 'transcribe', status: 'done' }, { id: 'cleanup', status: 'done', detail: undefined }]);
+    expect(running.finishing.find(row => row.id === 'captions')?.status).toBe('pending');
+    const ended = editingTaskRows({ ...own, state: 'done' }, undefined, [], false);
+    expect(ended.finishing.find(row => row.id === 'captions')?.status).toBe('skipped');
   });
+
   it('does not mistake observed additions for a saved phase completion or override a failed phase', () => {
     const fine = { items: [{ id: 'graphics' as const, status: 'done' as const, count: 1 }] };
     expect(editingTaskRows({ ...task, state: 'paused' }, report, [], false, fine).finishing.find(row => row.id === 'visuals')?.status).toBe('pending');
@@ -102,7 +82,6 @@ describe('editing progress presentation', () => {
     expect(rows.rough).toEqual([{ id: 'transcribe', status: 'done' }, { id: 'cleanup', status: 'done', detail: undefined }]);
     expect(rows.finishing.find(row => row.id === 'visuals')?.status).toBe('running');
     expect(rows.finishing.some(row => ['logo', 'denoise', 'sound'].includes(row.id))).toBe(false);
-    // With only one of the two switched on (a B-roll tool page), its own line stays.
     const only = resolveEditingRunConfig({ skills: ['rough-cut', 'b-roll'] });
     const single = editingTaskRows({ ...task, skills: only.skills, config: only }, report, [], true).finishing;
     expect(single.find(row => row.id === 'b-roll')?.status).toBe('pending');
@@ -132,7 +111,7 @@ describe('editing progress presentation', () => {
   });
   it('keeps decisions interactive and hides routine execution receipts', () => {
     for (const id of ['get_state', 'read_brand', 'read_skill', 'compose_component', 'apply_component', 'set_captions']) expect(isInteractiveEditingTool(id, true)).toBe(false);
-    for (const id of ['ask_user', 'request_approval', 'export', 'generate_image']) expect(isInteractiveEditingTool(id, true)).toBe(true);
+    for (const id of ['ask_user', 'request_approval', 'generate_image']) expect(isInteractiveEditingTool(id, true)).toBe(true);
     expect(isInteractiveEditingTool('search_assets', true)).toBe(false);
     expect(isInteractiveEditingTool('search_assets', false)).toBe(true);
   });

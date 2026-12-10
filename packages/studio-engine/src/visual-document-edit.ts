@@ -1,4 +1,3 @@
-/** NLE-style visual clip moves: rigid preview in the UI, one atomic overwrite transaction here. */
 
 import {
   applyEditorCommand,
@@ -16,6 +15,7 @@ import {
 import { clearRangeFromClip } from './editor-document/commands/clip-geometry';
 import { detachDanglingClipAnchors, updateScenesForClipChanges } from './editor-document/commands/clip-references';
 import { validateEditorDocumentV2 } from './editor-document/validation';
+import type { ClipPlacement } from './placement';
 
 export type VisualDocumentMoveTarget =
   | { kind: 'primary' }
@@ -27,10 +27,7 @@ export interface MoveVisualDocumentClipInput {
   clipId: string;
   atSec: number;
   target: VisualDocumentMoveTarget;
-  /** When present, preserve every primary clip and compact them from frame zero in this exact order.
-   * This also packs the remaining primary clips when the moved clip leaves that lane. */
   primaryOrder?: readonly string[];
-  /** Professional NLEs remove an emptied non-primary lane after a move. */
   pruneEmptySourceTrack?: boolean;
 }
 
@@ -58,13 +55,13 @@ function visualClip(document: EditorDocumentV2, clipId: string) {
   return null;
 }
 
+function placementOf(clip: NarrativeTimelineClip | MediaTimelineClip): ClipPlacement {
+  return { ...(clip.box ? { box: clip.box } : {}), ...(clip.crop ? { crop: clip.crop } : {}), ...(clip.radius ? { radius: clip.radius } : {}) };
+}
+
 function asMediaClip(clip: NarrativeTimelineClip | MediaTimelineClip): MediaTimelineClip {
   if (clip.kind === 'media') return clip;
   const video: MediaVideoProperties = {
-    treatment: clip.properties.treatment ?? 'full',
-    ...(clip.properties.treatSize != null ? { treatSize: clip.properties.treatSize } : {}),
-    ...(clip.properties.treatCrop != null ? { treatCrop: clip.properties.treatCrop } : {}),
-    ...(clip.properties.preciseFraming ? { preciseFraming: clip.properties.preciseFraming } : {}),
     ...(clip.properties.filter ? { filter: clip.properties.filter } : {}),
     ...(clip.properties.volumeDb != null ? { volumeDb: clip.properties.volumeDb } : {}),
     ...(clip.properties.audioMuted ? { audioMuted: true } : {}),
@@ -82,10 +79,9 @@ function asMediaClip(clip: NarrativeTimelineClip | MediaTimelineClip): MediaTime
     ...(clip.linkGroupId ? { linkGroupId: clip.linkGroupId } : {}),
     sourceInSec: clip.sourceInSec,
     sourceOutSec: clip.sourceOutSec,
-    fit: 'cover',
-    ...(clip.box ? { box: clip.box } : {}),
-    ...(clip.mediaFraming ? { mediaFraming: clip.mediaFraming } : {}),
+    ...placementOf(clip),
     video,
+    ...(clip.keyframes?.placement?.length ? { keyframes: { placement: clip.keyframes.placement } } : {}),
   };
 }
 
@@ -102,9 +98,9 @@ function asNarrativeClip(clip: NarrativeTimelineClip | MediaTimelineClip): Narra
     ...(clip.linkGroupId ? { linkGroupId: clip.linkGroupId } : {}),
     sourceInSec: clip.sourceInSec,
     sourceOutSec: clip.sourceOutSec,
-    ...(clip.box ? { box: clip.box } : {}),
-    ...(clip.mediaFraming ? { mediaFraming: clip.mediaFraming } : {}),
-    properties: { treatment: 'full', ...(clip.video ?? {}) },
+    ...placementOf(clip),
+    ...(clip.keyframes?.placement?.length ? { keyframes: { placement: clip.keyframes.placement } } : {}),
+    properties: { ...(clip.video ?? {}) },
   };
 }
 
@@ -117,14 +113,6 @@ function sceneIdFor(document: EditorDocumentV2, clipId: string): string {
   return id;
 }
 
-/**
- * Move one visual clip exactly like a professional NLE's timeline transaction:
- *
- * 1. move the clip and linked companions by one time delta;
- * 2. clear only the occupied range on the destination visual lane (trim/split/remove);
- * 3. re-home the lead clip, converting between semantic-primary and ordinary media when needed;
- * 4. prune an emptied non-primary source lane and relay managed captions.
- */
 export function moveVisualDocumentClip(input: MoveVisualDocumentClipInput): MoveVisualDocumentClipResult {
   if (!input.clipId.trim()) return failure(input.document, 'invalid-command', 'Visual clip id is required.', 'clipId');
   if (!Number.isFinite(input.atSec) || input.atSec < 0) {

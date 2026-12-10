@@ -3,10 +3,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const backup = vi.fn();
-vi.mock('@pireel/studio-ui/cloud-media', () => ({ cloudBackupMedia: (...args: unknown[]) => backup(...args) }));
+vi.mock('@pireel/studio-ui/cloud-media', () => ({ sendToAccount: (...args: unknown[]) => backup(...args) }));
 vi.mock('@pireel/studio-ui/media-ai', () => ({ durableFileSig: async () => 'pireel2:abc:3' }));
 
-import { cloudToolFrame } from '@pireel/studio-ui/agent-frame-upload';
+import { cloudToolFrame, withInlineToolFrames } from '@pireel/studio-ui/agent-frame-upload';
 
 const DATA_URL = 'data:image/jpeg;base64,QUJD';
 
@@ -28,5 +28,12 @@ describe('cloudToolFrame', () => {
     expect(await cloudToolFrame(DATA_URL)).toEqual({ mimeType: 'image/jpeg', data: 'QUJD' });
     backup.mockRejectedValue(new Error('offline'));
     expect(await cloudToolFrame(DATA_URL)).toEqual({ mimeType: 'image/jpeg', data: 'QUJD' });
+  });
+
+  it('keeps the picture inline, without storing it, for a call answered on this computer', async () => {
+    backup.mockResolvedValue({ key: 'studio-src/u/deadbeef' });
+    expect(await withInlineToolFrames(() => cloudToolFrame(DATA_URL))).toEqual({ mimeType: 'image/jpeg', data: 'QUJD' });
+    expect(backup).not.toHaveBeenCalled();
+    expect(await cloudToolFrame(DATA_URL)).toMatchObject({ key: 'studio-src/u/deadbeef' });
   });
 });

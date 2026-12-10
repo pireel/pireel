@@ -20,7 +20,6 @@ export const CAPTION_ANIMATION_IDS = CAPTION_ANIMATIONS.map(effect => effect.id)
 export function isCaptionAnimation(value: unknown): value is CaptionAnimationId {
   return typeof value === 'string' && CAPTION_ANIMATION_IDS.includes(value as CaptionAnimationId);
 }
-/** Read old bundled presets without rewriting historical documents. */
 export function captionAnimationId(style: { preset?: string; animation?: string }): CaptionAnimationId {
   if (isCaptionAnimation(style.animation)) return style.animation;
   const preset = getCaptionPreset(style.preset);
@@ -30,15 +29,10 @@ export function animatedCaptionPreset(preset: CaptionPreset, animation?: string)
   if (!isCaptionAnimation(animation)) return preset;
   const effect: Partial<CaptionPreset> = CAPTION_ANIMATIONS.find(item => item.id === animation)!;
   const mode = effect.wordMotion || effect.emphasis || effect.deco ? 'emphasis' : 'line';
-  // A motion with no word effect of its own keeps the look's accent: key words stay that color
-  // (em-green under "none" highlights green, not the default yellow). A line caption never
-  // recolors the spoken word, so the accent only reaches highlighted words.
   return { ...preset, mode,
     motion: effect.motion, wordMotion: effect.wordMotion, emphasis: effect.emphasis ?? (mode === 'line' ? preset.emphasis : undefined), deco: effect.deco, decoColor: effect.decoColor };
 }
 
-/** Color for emphasized words: the user's highlight override, else the animation's own color.
- *  Manual word highlights without a chosen color use this too, so key words follow the style. */
 export function captionHighlightColor(style: { preset?: string; animation?: string; emphasis?: string }): string {
   if (style.emphasis) return style.emphasis;
   const effective = animatedCaptionPreset(getCaptionPreset(style.preset), captionAnimationId(style));

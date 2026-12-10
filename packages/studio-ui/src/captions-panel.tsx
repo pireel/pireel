@@ -1,18 +1,5 @@
 'use client';
 
-/**
- * Captions panel (a tool panel docked in the material bar, entered via the "Captions" button).
- * The panel is a subtitle transcript: a compact on/off and translation header above editable cues.
- * Selecting text opens the same contextual edit/highlight/animation/MG bar as the speech transcript.
- * Line editing: click a line = seek the video to its spot + edit IN PLACE on the same node
- * (contentEditable; background-only editing state — no border, no size change, zero jitter). Edits
- * write back to the TRANSCRIPT (single source of truth: captions re-lay, agents' get_transcript and the
- * script panel all see the fix; timing untouched). The editable DOM stays local for the entire input
- * session and publishes once on blur/Enter, so IME/native undo never triggers transcript re-tokenizing
- * while the user is still typing. With
- * bilingual on, each row shows the translation line + a per-line retranslate button; translations
- * only change when the user asks (the retranslate button / a full re-translate) — never automatically.
- */
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, ChevronDown, Languages, Loader2, RefreshCw } from 'lucide-react';
@@ -31,46 +18,31 @@ import {
   isCaptionsOn,
 } from '@pireel/studio-engine/composition';
 
-/** One editable caption line = one DISPLAY CUE (derived by displayCues in edited-timeline order across
- *  all sources — exactly what renders on the video, one row per on-screen line). */
 export interface CaptionLineRow {
-  /** `main:<seg>:<w0>` or `<src>:<seg>:<w0>` — stable identity for editing/busy state. */
   key: string;
-  /** null = main narration; otherwise the inserted clip's src. */
   src: string | null;
-  /** Transcript owner for document-derived rows (audio-lane narration): edit write-back target
-   *  when the runtime asr refs do not hold this row's segments. */
   assetId?: string;
-  /** Sentence index within its source's transcript. */
   index: number;
-  /** Word range within the source sentence this cue covers (edit/translation write-back key). */
   w0: number;
   w1: number;
   text: string;
   words?: import('@pireel/studio-engine/caption-fx').FxWord[];
   emphasisWords?: { text: string; selected: boolean }[];
-  /** Bilingual second line (this cue's translation), when present. */
   sub?: string;
-  /** Edited-timeline seconds (for the timecode + seek). */
   editedStart: number;
-  /** Cue duration (seek nudges inside by min(0.3, dur/2)). */
   dur?: number;
 }
 
-/** Injection surface for the bilingual translation area (only the hosted shell has translation; the OSS shell passes nothing = whole area hidden, BYO agent translates itself). */
 export interface CaptionTranslationControl {
-  /** Sentences already translated / total transcribed sentences (across all sources). */
   done: number;
   total: number;
   busy: boolean;
-  /** Currently selected target language (chip active state; also used to auto-translate newly inserted segments). */
   lang?: string;
   onTranslate: (targetLanguage: string) => void;
   onClear: () => void;
 }
 
 const TRANSLATION_LANGS = ['中文', 'English', '日本語', '한국어'];
-/** Compact button label for the translate dropdown (full names stay in the menu + the translate prompt). */
 const LANG_ABBR: Record<string, string> = { 中文: 'zh', English: 'en', 日本語: 'ja', 한국어: 'ko' };
 
 function fmtTime(sec: number): string {
@@ -78,15 +50,13 @@ function fmtTime(sec: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** Per-line style controls (main / translation line): resolved current style + patch callbacks.
- *  Patches with an explicit `undefined` clear that override (backward compatible — overrides are additive optional fields). */
 export interface CaptionStyleCtl {
   main: CaptionStyle;
   sub: CaptionStyle;
-  /** A translation target language is active — only then does the translation-line row show (per user). */
   bilingualOn: boolean;
   onMainPatch: (patch: { animation?: CaptionStyle['animation']; scale?: number; emphasis?: string | undefined; color?: string | undefined; bg?: string | null | undefined; bold?: boolean | undefined; font?: string | undefined }) => void;
   onSubPatch: (patch: { animation?: CaptionStyle['animation']; preset?: string | undefined; scale?: number; color?: string | undefined; bg?: string | null | undefined; bold?: boolean | undefined; font?: string | undefined; lang?: string | undefined }) => void;
+  onTemplateProps?: (props: NonNullable<CaptionStyle['templateProps']>) => void;
 }
 
 export function CaptionsPanel({
@@ -109,47 +79,29 @@ export function CaptionsPanel({
   children,
 }: {
   comp: Composition;
-  /** Transcribe the speech again and rebuild every caption: a fresh set, edits and removals cleared. */
   onReextract?: () => void;
-  /** Per-line (main / translation) style state + patch callbacks. */
   styleCtl: CaptionStyleCtl;
-  /** Bilingual translation control (hidden when omitted). */
   translation?: CaptionTranslationControl;
-  /** Captions generating (ASR/re-lay): mask the whole panel to prevent double-clicking style cards. */
   generating?: boolean;
-  /** Editable caption lines in edited-timeline order (empty = no transcript yet). */
   rows?: CaptionLineRow[];
-  /** Row under the playhead (highlight + auto-scroll target). */
   activeKey?: string | null;
-  /** Write an edited line back to the transcript (timing untouched). The panel publishes only
-   *  `commit`; `revert` is retained for callers that want to observe Esc. */
   onToggleEmphasis?: (row: CaptionLineRow, offset: number) => void;
   onEditLine?: (row: CaptionLineRow, text: string, phase?: 'live' | 'commit' | 'revert') => void;
-  /** Manually edit a cue's translation (bilingual second row); null clears it. Same phases as onEditLine. */
   onEditSubLine?: (row: CaptionLineRow, text: string | null, phase?: 'live' | 'commit' | 'revert') => void;
-  /** Click a line: move the playhead to it. */
   onSeekTo?: (sec: number) => void;
-  /** Retranslate ONE line (bilingual on). */
   onRetranslateLine?: (row: CaptionLineRow) => void;
-  /** Row key currently retranslating (spinner on that row's button). */
   lineBusyKey?: string | null;
-  /** No transcript yet: the empty state offers a direct "extract captions" button (runs ASR in place). */
   onExtract?: () => void;
-  /** A selected source-word range in the subtitle transcript. */
   onDecorateWords?: (row: CaptionLineRow, wordIndexes: number[], patch: WordDecorationPatch) => void;
   onEditWords?: (row: CaptionLineRow, wordIndexes: number[], text: string) => void;
   children?: ReactNode;
 }) {
   const hasCaptions = isCaptionsOn(comp);
   const lines = rows ?? [];
-  // No tabs (per user): styles sit on top as a collapsible section (~1/2 when lines exist, full height
-  // when there is no transcript yet); the line list below is the main body. Collapse is manual only.
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingPart, setEditingPart] = useState<'text' | 'sub'>('text');
   const editCancelRef = useRef(false);
   const caretPointRef = useRef<{ x: number; y: number } | null>(null);
-  /** Text at edit start: rendered as the React children while editing (constant vdom = React never
-   *  rewrites the contentEditable DOM mid-typing, caret survives live re-renders), and the Esc target. */
   const frozenTextRef = useRef('');
   const listRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -196,13 +148,10 @@ export function CaptionsPanel({
       endSec: row.editedStart + duration * (uniqueIndexes[uniqueIndexes.length - 1]! - row.w0 + 1) / Math.max(1, row.w1 - row.w0 + 1),
       y: event.clientY - (panel?.top ?? 0) + 12 });
   };
-  // Follow the playhead: keep the active row in view (unless the user is editing)
   useEffect(() => {
     if (!activeKey || editingKey) return;
     listRef.current?.querySelector(`[data-line="${CSS.escape(activeKey)}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [activeKey, editingKey]);
-  // Entering edit: focus the (now contentEditable) same node and put the caret where the user clicked —
-  // the node doesn't swap and the box doesn't change, so there is zero jitter.
   useEffect(() => {
     if (!editingKey) return;
     const el = listRef.current?.querySelector<HTMLElement>(
@@ -238,11 +187,11 @@ export function CaptionsPanel({
     }
     const next = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
     if (part === 'sub') {
-      onEditSubLine?.(row, next || null, 'commit'); // cleared = remove this cue's translation
+      onEditSubLine?.(row, next || null, 'commit');
       return;
     }
     if (!next) {
-      el.textContent = frozen; // empty source: restore
+      el.textContent = frozen;
       onEditLine?.(row, frozen, 'revert');
       return;
     }
@@ -270,7 +219,6 @@ export function CaptionsPanel({
         {toolbarTools}
         <div className="ml-auto flex items-center gap-1">{toolbarEnd}</div>
       </div>}
-      {/* Caption transcript: click a line to edit the whole cue, or select text for contextual edits. */}
       {children ? <CaptionsToolbarContext.Provider value={{ tools: toolbarTools, end: toolbarEnd }}>{children}</CaptionsToolbarContext.Provider> : <div ref={listRef} className="min-h-0 flex-1 overflow-auto">
         {lines.length === 0 && (
           <div className="flex flex-col items-center gap-2.5 px-3 py-8 text-center">
@@ -315,8 +263,6 @@ export function CaptionsPanel({
                   }}
                   onClick={() => {
                     if (editing || !onEditLine || window.getSelection()?.toString().trim()) return;
-                    // Seek INTO the sentence (not its exact boundary): at startSec the enter animation is at
-                    // frame 0 (opacity 0), so a paused preview looked caption-less after editing (user hit this)
                     onSeekTo?.(row.editedStart + Math.min(0.3, (row.dur ?? 0.6) / 2));
                     frozenTextRef.current = row.text;
                     setEditingPart('text');
@@ -361,7 +307,6 @@ export function CaptionsPanel({
                     }}
                     onClick={() => {
                       if (editingSub || !onEditSubLine) return;
-                      // Same seek-into-the-cue as the main line: clicking the translation locates the video too
                       onSeekTo?.(row.editedStart + Math.min(0.3, (row.dur ?? 0.6) / 2));
                       frozenTextRef.current = row.sub ?? '';
                       setEditingPart('sub');
@@ -409,7 +354,7 @@ export function CaptionsPanel({
           );
         })}
       </div>}
-      {!children && selectionBar && <div data-caption-selection-bar className="border-line bg-panel absolute z-50 rounded-lg border p-1 shadow-xl" style={{ left: 8, width: 'calc(100% - 16px)', top: Math.max(8, Math.min(selectionBar.y, (panelRef.current?.clientHeight ?? 500) - 165)) }}>
+      {!children && selectionBar && <div data-caption-selection-bar className="border-popup-line bg-panel absolute z-50 rounded-lg border p-1 shadow-xl" style={{ left: 8, width: 'calc(100% - 16px)', top: Math.max(8, Math.min(selectionBar.y, (panelRef.current?.clientHeight ?? 500) - 165)) }}>
         <TranscriptSelectionBar
           text={selectionBar.text}
           canEdit={!!onEditWords}
@@ -421,8 +366,6 @@ export function CaptionsPanel({
   );
 }
 
-/** Language dropdown for the translation row: pick a target language to translate the transcript
- *  (same executor as before), or "off" to clear translations and hide the second line. */
 function LangPick({ translation, onOff }: { translation: CaptionTranslationControl; onOff: () => void }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement | null>(null);
@@ -434,8 +377,6 @@ function LangPick({ translation, onOff }: { translation: CaptionTranslationContr
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, [open]);
-  // State-first: captionStyle.sub.lang is the single authority — off = the translation line is hidden
-  // (transcript translations stay dormant), on = shown in that language. No content sniffing.
   const active = translation.lang ?? null;
   return (
     <span ref={rootRef} className="relative inline-flex shrink-0">
@@ -453,7 +394,7 @@ function LangPick({ translation, onOff }: { translation: CaptionTranslationContr
         <ChevronDown size={11} className="text-ink-4" />
       </button>
       {open && (
-        <div className="border-line bg-panel absolute left-0 top-full z-30 mt-1 w-44 rounded-lg border p-1 shadow-xl">
+        <div className="border-popup-line bg-panel absolute left-0 top-full z-30 mt-1 w-44 rounded-lg border p-1 shadow-xl">
           {active && <>
             <button
               type="button"
@@ -517,9 +458,7 @@ export function CaptionPresetCard({ preset, active, tall, onPick }: { preset: Ca
   );
 }
 
-/** Lay out the sample text in the preset's frozen form (pure CSS): emphasis presets highlight the middle word (recolor/underline/highlight box), line presets lay it flat. */
 export function CaptionPresetSample({ p, segments }: { p: CaptionPreset; segments?: [string, string, string] }) {
-  // Demo sample: three segments (the middle one gets the emphasis treatment); localized via the catalogs like everything else
   const sample = segments ?? [t('captions.samplePre'), t('captions.sampleWord'), t('captions.samplePost')];
   const fontFamily = p.font === 'serif' ? "'Noto Serif SC','Songti SC',serif" : p.font === 'mono' ? "'IBM Plex Mono',ui-monospace,monospace" : undefined;
   const base: CSSProperties = {
@@ -537,7 +476,6 @@ export function CaptionPresetSample({ p, segments }: { p: CaptionPreset; segment
   const pill: CSSProperties | undefined = p.bg
     ? { background: p.bg, fontSize: Math.round(BASE_CAPTION_FONT_PX * 0.24), padding: '4px 10px', borderRadius: p.plateRadiusEm == null ? 8 : `${p.plateRadiusEm}em`, border: p.plateBorder, display: 'inline-flex', alignItems: 'baseline' }
     : { display: 'inline-flex', alignItems: 'baseline' };
-  // Frozen form of the emphasized word (the middle caption)
   const emph: CSSProperties = { position: 'relative', margin: '0 0.18em' };
   if (p.emphasis) emph.color = p.emphasis;
   if (p.deco === 'underline') emph.boxShadow = `inset 0 -3px 0 ${p.decoColor}`;
@@ -547,7 +485,6 @@ export function CaptionPresetSample({ p, segments }: { p: CaptionPreset; segment
   if (p.trackingEm) base.letterSpacing = `${p.trackingEm}em`;
   const stack = p.stack;
   if (stack) {
-    // Stacked art preset: same row plan shape as the renderer (per-row size / color / plate / stagger, whole tilt).
     const rows = stack.maxRows === 1 ? [sample.join('')] : [sample[0], `${sample[1]}${sample[2]}`];
     const fontSize = Math.round(BASE_CAPTION_FONT_PX * 0.22);
     return (

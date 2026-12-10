@@ -1,6 +1,5 @@
 import type { GenTemplate } from '@pireel/studio-ui/gen-templates/types';
 
-/** "UI & Graphic" image templates (curated from the open-source leaderboard, preview images re-hosted on R2). */
 export const UI_GRAPHIC_TEMPLATES: GenTemplate[] = [
   {
     id: '2017928823497453789',

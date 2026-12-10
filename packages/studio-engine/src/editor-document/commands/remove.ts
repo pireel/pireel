@@ -10,7 +10,6 @@ export interface RemoveEditorClipsOptions {
   includeLinked?: boolean;
 }
 
-/** Remove exact clip identities without shifting any surviving timeline placement. */
 export function removeEditorClips(
   document: EditorDocumentV2,
   options: RemoveEditorClipsOptions,
@@ -20,9 +19,6 @@ export function removeEditorClips(
   const track = document.timeline.tracks.find((candidate) => candidate.id === options.trackId);
   if (!track) return commandFailure(document, 'track-not-found', `Track does not exist: ${options.trackId}`, { trackIds: [options.trackId] });
   const requestedIds = [...new Set(options.clipIds)];
-  // Batch removal is intentionally idempotent. Asset deletion can legitimately reach this command
-  // after its last timeline reference has already gone; an empty batch means there is nothing left
-  // to detach, not that the delete operation failed.
   if (!requestedIds.length) return { ok: true, document, receipt: emptyCommandReceipt('clips.remove') };
   const missingIds = requestedIds.filter((id) => !track.clips.some((clip) => clip.id === id));
   if (missingIds.length) {

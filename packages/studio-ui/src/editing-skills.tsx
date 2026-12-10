@@ -1,14 +1,11 @@
 'use client';
 
-/**
- * Editing skills: their tiles and the switches a not-yet-edited project picks them with. The choice
- * lives in the project document, so every agent that edits this project applies the same switches.
- */
 
 import type { ComponentType } from 'react';
 import { AudioLines, Captions, Film, ImageIcon, Scissors, Shapes, Volume2 } from 'lucide-react';
 import { EDITING_SKILLS, OPT_IN_EDITING_SKILL_IDS, visualsOn, withVisuals, type EditingSkillId } from '@pireel/studio-engine/editing-skills';
 import { Switch } from '@pireel/ui/switch';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@pireel/ui/tooltip';
 import { t } from '@pireel/studio-ui/i18n';
 
 const LOOK: Record<EditingSkillId, { icon: ComponentType<{ size?: number; className?: string }>; tile: string }> = {
@@ -33,15 +30,11 @@ export function EditingSkillTile({ id, size = 28, ring, z }: { id: EditingSkillI
   );
 }
 
-/** Message keys are slugs: ids like `rough-cut` read as `rough_cut`. */
 export const editingSkillName = (id: EditingSkillId) => t(`editingSkills.${id.replace(/-/g, '_')}.name`);
 const name = editingSkillName;
 
-/** Graphics and B-roll as the creator names them together: one switch, one line of a checklist. */
 export const visualsName = () => t('editingSkills.visuals.name');
 
-/** The editing skills as switches, for a project whose footage is not yet edited. Graphics and
- *  B-roll are one switch here (the first of the two holds its place): it sets both. */
 export function EditingSkillSwitches({ value, onChange, disabled }: { value: readonly string[]; onChange: (ids: string[]) => void; disabled?: boolean }) {
   const [visuals, ...otherVisuals] = OPT_IN_EDITING_SKILL_IDS;
   const rows = EDITING_SKILLS.map((skill) => skill.id).filter((id) => !otherVisuals.includes(id)).map((id) => (id === visuals
@@ -63,4 +56,31 @@ export function EditingSkillSwitches({ value, onChange, disabled }: { value: rea
       </ul>
     </section>
   );
+}
+
+export function EditingStart({ value, onChange, busy, blocked, onStart }: {
+  value: readonly string[];
+  onChange: (ids: string[]) => void;
+  busy: boolean;
+  blocked: string;
+  onStart?: () => void;
+}) {
+  return <>
+    <EditingSkillSwitches value={value} onChange={onChange} disabled={busy} />
+    {onStart && (
+      <TooltipProvider delayDuration={200}>
+        <Tooltip open={blocked ? undefined : false}>
+          <TooltipTrigger asChild>
+            <span tabIndex={blocked ? 0 : -1} className="block w-full max-w-[344px]">
+              <button type="button" disabled={busy || !!blocked} onClick={onStart}
+                className="bg-ink text-canvas w-full rounded-lg px-4 py-2 text-[12.5px] font-medium disabled:pointer-events-none disabled:opacity-40">
+                {t('chatGen.startEdit')}
+              </button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>{blocked}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    )}
+  </>;
 }

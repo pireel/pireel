@@ -6,11 +6,6 @@ import { Dialog as DialogPrimitive } from 'radix-ui';
 import { cn } from './cn';
 import { useUiI18n } from './i18n';
 
-/**
- * Full-screen preview of one image, video or other piece of media. The caller renders the media and
- * any actions; this owns the dark backdrop, the close button, previous/next, Escape and focus.
- * A click on the backdrop closes it.
- */
 export function MediaViewer({
   label,
   onClose,
@@ -18,17 +13,16 @@ export function MediaViewer({
   onNext,
   footer,
   className,
+  onCloseAutoFocus,
   children,
 }: {
-  /** Accessible name of the viewer, e.g. "Image preview". */
   label: string;
   onClose: () => void;
-  /** Shown as the left arrow (and bound to ←) when there is an earlier item. */
   onPrevious?: () => void;
   onNext?: () => void;
-  /** Caption and actions under the media. */
   footer?: ReactNode;
   className?: string;
+  onCloseAutoFocus?: (event: Event) => void;
   children: ReactNode;
 }) {
   const ui = useUiI18n();
@@ -39,6 +33,7 @@ export function MediaViewer({
         <DialogPrimitive.Overlay className="fixed inset-0 z-[100] bg-black/85" />
         <DialogPrimitive.Content
           aria-describedby={undefined}
+          onCloseAutoFocus={onCloseAutoFocus}
           onKeyDown={(event) => {
             if (event.key === 'ArrowLeft' && onPrevious) { event.preventDefault(); onPrevious(); }
             else if (event.key === 'ArrowRight' && onNext) { event.preventDefault(); onNext(); }
@@ -74,5 +69,4 @@ export function MediaViewer({
   );
 }
 
-/** A quiet button for the viewer's footer. */
 export const mediaViewerAction = 'inline-flex shrink-0 items-center gap-1.5 rounded-md bg-white/10 px-3 py-1.5 text-xs text-white hover:bg-white/20';

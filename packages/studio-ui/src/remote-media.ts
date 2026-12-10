@@ -15,6 +15,8 @@ interface MaterializeRemoteMediaOptions {
   sig?: string | null;
   pinned?: boolean;
   signal?: AbortSignal;
+  onSig?: (sig: string) => void;
+  origin?: 'library' | 'generated';
 }
 
 const safeName = (value: string, fallback: string): string => {
@@ -44,23 +46,22 @@ async function fetchRemote(raw: string, signal?: AbortSignal): Promise<Response>
     const response = await fetch(raw, { signal });
     if (response.ok && response.body) return response;
   } catch {
-    // CORS/network: use the guarded same-origin proxy below.
   }
   return fetch(studioProviders().mediaProxyUrl?.(raw) ?? raw, { signal });
 }
 
-/** Materialize a remote media object directly into OPFS. Large videos never pass through
- * Response.blob()/ArrayBuffer; the returned File is backed by the browser's local storage. */
 export async function materializeRemoteMedia(
   url: string,
   options: MaterializeRemoteMediaOptions = {},
 ): Promise<MaterializedRemoteMedia> {
+  const askedSig = options.sig?.trim();
+  if (askedSig && typeof window !== 'undefined') {
+    const local = await loadLocalVideo(askedSig).catch(() => null);
+    if (local) return { file: alignFileToSig(local, askedSig), sig: askedSig };
+  }
   const response = await fetchRemote(url, options.signal);
   if (!response.ok || !response.body) throw new Error(`media fetch failed: HTTP ${response.status}`);
 
-  // Number(null) === 0: an ABSENT content-length (chunked/proxied responses stream without one)
-  // must read as "size unknown", never as "expect zero bytes" — that killed every export whose
-  // audio materialized through the same-origin proxy.
   const headerRaw = response.headers.get('content-length');
   const headerSize = headerRaw == null || headerRaw.trim() === '' ? Number.NaN : Number(headerRaw);
   const responseSize = Number.isSafeInteger(headerSize) && headerSize >= 0 ? headerSize : null;
@@ -70,8 +71,6 @@ export async function materializeRemoteMedia(
   const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() || options.type || 'application/octet-stream';
   const baseName = safeName(options.name || urlName(url), contentType.startsWith('audio/') ? 'audio' : contentType.startsWith('image/') ? 'image' : 'video');
 
-  // Server-side/unit callers have no OPFS. Browser production always takes the streaming path below;
-  // this fallback keeps shared tool logic executable in non-DOM runtimes without touching location.
   if (typeof window === 'undefined') {
     const file = new File([await response.arrayBuffer()], baseName, { type: contentType, lastModified: 0 });
     return { file, sig: options.sig?.trim() || `${baseName}:${file.size}:0` };
@@ -81,32 +80,34 @@ export async function materializeRemoteMedia(
 
   if (requestedSig || expectedSize != null) {
     const sig = requestedSig ?? `${durableName}:${expectedSize}:0`;
+    options.onSig?.(sig);
     const file = await saveLocalStream(response.body, sig, {
       name: requestedSig ? fileNameFromSig(requestedSig) || durableName : durableName,
       type: contentType,
       expectedSize,
       pinned: options.pinned,
+      origin: options.origin,
+      source: url,
     });
     return { file: alignFileToSig(file, sig), sig };
   }
 
-  // Some third-party origins omit Content-Length. Stream once to a temporary OPFS entry, then
-  // install the disk-backed File under its final size-bearing identity without buffering in JS.
   const temporarySig = `.remote-${crypto.randomUUID()}:0:0`;
+  options.onSig?.(temporarySig);
   const temporary = await saveLocalStream(response.body, temporarySig, {
     name: durableName,
     type: contentType,
     expectedSize: null,
+    origin: options.origin,
+    source: url,
   });
   const sig = `${durableName}:${temporary.size}:0`;
-  const stored = await saveLocalVideo(alignFileToSig(temporary, sig), sig);
+  options.onSig?.(sig);
+  const stored = await saveLocalVideo(alignFileToSig(temporary, sig), sig, { origin: options.origin, source: url });
   if (!stored) {
     await deleteLocalVideo(temporarySig);
     throw new Error('remote media could not be persisted on this device');
   }
-  // Return a File backed by the DURABLE entry. The temporary-backed File must never escape:
-  // OPFS Files read lazily, so handing it out and then deleting its backing entry made the
-  // export mixer hit NotFoundError at mux time (after the whole video had already rendered).
   const durable = await loadLocalVideo(sig);
   await deleteLocalVideo(temporarySig);
   if (!durable) throw new Error('remote media could not be persisted on this device');

@@ -65,19 +65,18 @@ describe('renderer-owned component styles', () => {
     const result = compileComponentStyles(input, 'cap');
     expect(result.warnings).toEqual([]);
     expect(result.html).toBe('<style>[id="cap"] .cap-root{position:absolute}[id="cap"] .w>.t::after,[id="cap"] .w.sp:hover{color:red}[id="cap"]{--ink:red}.theme [id="cap"] b{color:blue}</style>');
-    // Reopened source, and source compiled when every sheet was wrapped, land on the same text.
     expect(compileComponentStyles(result.html, 'cap')).toEqual(result);
     expect(compileComponentStyles('<style>@scope ([id="cap"]){:scope .cap-root{position:absolute}:scope .w>.t::after,:scope .w.sp:hover{color:red}:scope{--ink:red}.theme :scope b{color:blue}}</style>', 'cap').html).toBe(result.html);
   });
   it('keeps @scope for anything that could reach outside the component or needs the scope to stay inside', () => {
     for (const css of [
-      '#cap .w{color:red}.label{color:blue}', // a selector without the root
-      '#cap~.next{color:red}', // a sibling of the root
+      '#cap .w{color:red}.label{color:blue}',
+      '#cap~.next{color:red}',
       '#cap+.next .w{color:red}',
-      '#cap :is(.a,.b){color:red}', // a functional pseudo-class
+      '#cap :is(.a,.b){color:red}',
       '#cap .w:not(.sp){color:red}',
-      '@media (min-width:1px){#cap .w{color:red}}', // a grouping rule
-      '#cap .w{color:red;.t{color:blue}}', // a nested rule
+      '@media (min-width:1px){#cap .w{color:red}}',
+      '#cap .w{color:red;.t{color:blue}}',
       '#cap .w{color:red}@keyframes spin{to{rotate:1turn}}',
     ]) {
       const result = compileComponentStyles(`<style>${css}</style>`, 'cap');
@@ -93,7 +92,6 @@ describe('renderer-owned component styles', () => {
     const html = assembleHtml({ width: 1920, height: 1080, theme: 'general', video: null, shots: [], blocks });
     expect(blocks.length).toBe(3);
     expect(html).not.toContain('@scope');
-    // One sheet in the head, anchored on its key; every caption carries the key and no sheet of its own.
     const key = /data-hf-sheet="([\w-]+)"/.exec(html)![1]!;
     expect(html.split(`[data-hf-sheet~="${key}"] .cap-line{`).length - 1).toBe(1);
     expect(html.indexOf('data-hf-shared-sheets')).toBeLessThan(html.indexOf('</head>'));
@@ -102,7 +100,7 @@ describe('renderer-owned component styles', () => {
       expect(html).not.toContain(`[id="${block.id}"]`);
     }
     expect(html.split(`data-hf-sheet="${key}"`).length - 1).toBe(3);
-    expect(html.split('<style').length - 1).toBe(2); // the document's own and the shared one
+    expect(html.split('<style').length - 1).toBe(2);
   });
   it('leaves a sheet with its block when no other block has the same, or when it loads something by address', () => {
     ensureTemplatesRegistered();
@@ -127,7 +125,6 @@ describe('renderer-owned component styles', () => {
     expect(first.sheets![0]!.css).toBe(`[data-hf-sheet~="${first.sheets![0]!.key}"] .x{color:red}`);
     expect(first.html).not.toContain('<style');
     expect(other.sheets![0]!.key).not.toBe(first.sheets![0]!.key);
-    // Without the option nothing changes: the sheet stays in the markup, anchored on the id.
     expect(compileComponentStyles('<i class="x">a</i><style>#one .x{color:red}</style>', 'one').html).toContain('<style>[id="one"] .x{color:red}</style>');
   });
   it('applies the same isolation to the actual assembled preview/export document', () => {

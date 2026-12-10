@@ -1,12 +1,5 @@
 'use client';
 
-/**
- * Palette derivation — sample thumbnail frames to derive a "lightly blended" palette: one accent taken
- * from the footage + a subtle tint of the footage's color temperature on panels/hairlines/grid. Structural
- * and body colors stay untouched (neutral and highly readable). Output = overrides for #root color vars
- * (keys without --). Pure client-side canvas sampling, deterministic (same frame → same result);
- * washed-out/gray footage falls back to taking the accent from the average color temperature.
- */
 
 import type { Thumbnail } from '@pireel/studio-engine/video-edit/types';
 
@@ -31,7 +24,6 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   return [h, s, l];
 }
 
-/** Sample thumbnail frames → derive palette (overrides accent/panel/panel-2/line/grid). Returns null on failure/no frames (use theme defaults). */
 export async function extractPalette(thumbs: Thumbnail[]): Promise<DerivedPalette | null> {
   if (!thumbs.length || typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return null;
   try {
@@ -45,7 +37,7 @@ export async function extractPalette(thumbs: Thumbnail[]): Promise<DerivedPalett
     let gs = 0;
     let bs = 0;
     let n = 0;
-    const hueWeight = new Array(12).fill(0); // Saturation-weighted hue histogram (only vivid pixels count)
+    const hueWeight = new Array(12).fill(0);
 
     for (const th of thumbs) {
       let bm: ImageBitmap;
@@ -71,10 +63,9 @@ export async function extractPalette(thumbs: Thumbnail[]): Promise<DerivedPalett
     }
     if (!n) return null;
 
-    const [tintH] = rgbToHsl(rs / n, gs / n, bs / n); // average color → color temperature
+    const [tintH] = rgbToHsl(rs / n, gs / n, bs / n);
     const th = Math.round(tintH);
 
-    // accent: center of the strongest vivid hue bin; if the footage is too gray (nothing vivid) → fall back to the color temperature
     let best = -1;
     let bestV = 0;
     for (let i = 0; i < 12; i++) {

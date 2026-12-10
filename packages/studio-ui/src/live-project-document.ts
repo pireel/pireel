@@ -1,10 +1,3 @@
-/**
- * Canonical V2 live editor state with a read-only Composition render projection.
- *
- * EditorDocumentV2 owns persistence/history. Composition is a runtime projection retained for
- * existing panels, preview and export. Runtime media URLs live in a side map so undoing a V2
- * snapshot does not discard already-resolved local bytes and those URLs never enter persistence.
- */
 
 import {
   applyEditorCommand,
@@ -24,18 +17,8 @@ import {
 } from '@pireel/studio-engine/composition';
 import type { LocalAssetIndexEntry } from '@pireel/studio-engine/project-types';
 
-/**
- * Session facts folded into V2 at persistence time. Transcripts are deliberately absent: the
- * document owns them, and the browser's runtime copies (`asrSentences` / `clipAsr`) are caches that
- * follow the document. Carrying a render-time snapshot of those caches here re-imposed a stale
- * transcript over one the document had just changed on its own (an agent's caption translation),
- * and the "caches follow the document" effect then flipped it back — a publish on every pass until
- * React gave up. Runtime transcripts reach the document only through `captions.edit`, which reads
- * the refs at effect time after they have followed the document.
- */
 export interface LiveProjectPersistenceMetadata {
   plan?: unknown;
-  cloudMedia?: { video?: { sig: string; key: string }; clips?: Record<string, { key: string }> };
   localAssets?: readonly LocalAssetIndexEntry[];
   videoSig?: string | null;
   videoDurationSec?: number | null;
@@ -55,18 +38,17 @@ export interface LiveProjectDocumentSession {
 const isCompatibilityPlaceholder = (url: string) => url.startsWith('blob:pireel-offline/');
 
 export function resolveLiveAssetUrl(session: LiveProjectDocumentSession, asset: EditorMediaAsset): string | undefined {
-  return session.runtimeAssetUrls.get(asset.id)
+  return resolveAssetUrlFrom(session.runtimeAssetUrls, asset);
+}
+
+export function resolveAssetUrlFrom(runtimeAssetUrls: ReadonlyMap<string, string>, asset: EditorMediaAsset): string | undefined {
+  return runtimeAssetUrls.get(asset.id)
     ?? (asset.locator.remoteUrl && !isCompatibilityPlaceholder(asset.locator.remoteUrl)
       ? asset.locator.remoteUrl
       : undefined)
-    // Device-local images deliberately persist only their stable signature. The preview runtime
-    // recognizes this locator and receives the matching File over postMessage after an explicit
-    // prepare/restore step. Treating localSig as unresolved dropped the clip before an <img> node
-    // could be assembled, so the timeline showed the image while the canvas stayed empty.
     ?? (asset.kind === 'image' && asset.locator.localSig ? localImageLocator(asset.locator.localSig) : undefined);
 }
 
-/** Attach session-only bytes to a durable asset identity without mutating the document. */
 export function rememberLiveAssetUrl(session: LiveProjectDocumentSession, assetId: string, url: string): void {
   if (!assetId) throw new Error('Asset id is required.');
   if (!url || isCompatibilityPlaceholder(url)) return;
@@ -83,7 +65,6 @@ function assetClipIdMap(document: EditorDocumentV2): Map<string, string> {
   return result;
 }
 
-/** Capture only runtime resolution, keyed by durable asset identity. */
 export function rememberCompositionRuntimeUrls(
   document: EditorDocumentV2,
   composition: Composition,
@@ -92,8 +73,6 @@ export function rememberCompositionRuntimeUrls(
   const remember = (assetId: string | undefined, url: string | undefined) => {
     if (assetId && url && !isCompatibilityPlaceholder(url)) into.set(assetId, url);
   };
-  // Legacy Composition imports may still carry their first source in `video`. Convert that
-  // runtime URL to the first clip's asset once; canonical projections never write `video` again.
   remember(firstNarrativeAssetId(document), composition.video?.url);
   const clipAssets = assetClipIdMap(document);
   for (const shot of composition.shots ?? []) remember(clipAssets.get(shot.id), shot.src);
@@ -131,7 +110,6 @@ export function createLiveProjectDocumentSession(
   return session;
 }
 
-/** Build a persistence-safe V2 snapshot from canonical authority and project metadata. */
 export function persistableLiveProjectDocument(
   session: LiveProjectDocumentSession,
   metadata: LiveProjectPersistenceMetadata = {},
@@ -154,7 +132,6 @@ export function persistableLiveProjectDocument(
   };
 }
 
-/** Restore/replace the V2 authority (undo, redo, cloud restore or a native V2 command). */
 export function applyDocumentToLiveProject(
   session: LiveProjectDocumentSession,
   document: EditorDocumentV2,
@@ -168,7 +145,6 @@ export function applyDocumentToLiveProject(
   return session.state;
 }
 
-/** Native V2 mutation gateway. Failed commands leave both authority and runtime projection intact. */
 export function applyCommandToLiveProject(
   session: LiveProjectDocumentSession,
   command: EditorCommand,

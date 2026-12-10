@@ -1,24 +1,13 @@
 'use client';
 
-/**
- * Pro multi-track timeline (Google Vids style).
- *
- * Track 0 = primary and inserted video: filmstrip base with shot slices on top (each with its own
- *   camera treatment; a plain boundary is a hard cut and transitions are explicit elements).
- *   Track >=1 = overlay elements (captions/title/stat/list/transition...): each block has a
- *   type icon + label (shows time range when selected), is draggable whole, trimmable at both
- *   ends, and clickable to open in the right-side chat.
- *   Left gutter shows a type icon per track; top zoom bar (in/out/fit); ruler major/minor ticks;
- *   draggable playhead.
- *
- * All x are measured relative to the content layer (contentRef); snaps to whole seconds /
- * shot cut points / block, caption and audio edges / playhead.
- */
 
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Clapperboard, Film, GalleryHorizontal, Loader2, Music, Plus, VideoOff, Volume2 } from 'lucide-react';
+import { ArrowLeftRight, Clapperboard, Film, GalleryHorizontal, Loader2, Music, Plus, VideoOff, Volume2, WandSparkles } from 'lucide-react';
 import { MuteToggle, VisibilityToggle } from './timeline-track-toggles';
 import { StudioTimelineCanvas } from './studio-timeline-canvas';
+import type { TimelineClipContextTarget } from './timeline-clip-menu';
+export type { TimelineClipContextTarget } from './timeline-clip-menu';
+import { laneDropIndex, stackBetween } from './timeline-canvas/targets';
 import { useClipStrips, type ClipStripsStore } from '@pireel/studio-ui/clip-strips-store';
 import { transitionIcon } from './transition-icons';
 import {
@@ -58,7 +47,7 @@ import {
   TIMELINE_ITEM_RADIUS,
   TIMELINE_METRICS,
   type TimelineDensity,
-  TREATMENT_NAME,
+  placementName,
   fmtTick,
   packedPrimaryPlacement,
   quantizeTimelineFrameSecond,
@@ -85,11 +74,8 @@ import type { TimelineInsertMode, TimelineMediaDropTarget, TimelineVisualDropTar
 
 export { DEFAULT_PPS, MAX_PPS, MIN_PPS, fitPps } from './timeline-utils';
 
-/** Professional NLEs keep a permanent bottom drop zone instead of inserting a temporary dashed row. */
 const VISUAL_TRACK_DROP_ZONE_H = 38;
 
-/** A transition on the lane. `cut` is the spine cut it hands over at: resizing keeps it centred
- *  there, within the two shots (`min`–`max`). */
 export interface TimelineTransitionItem {
   id: string;
   startSec: number;
@@ -123,6 +109,7 @@ export interface TimelineVisualClipState {
   sourceDurationSec?: number;
   usePrimaryFilmstrip?: boolean;
   enabled: boolean;
+  effects?: boolean;
 }
 
 type TimelineLaneKey = number | `visual:${string}` | `audio:${string}`;
@@ -141,108 +128,58 @@ export interface TimelineBlockTrackTarget {
 
 export interface StudioTimelineProps {
   comp: Composition;
-  /** Row density (see TIMELINE_METRICS); the workbench starts compact. */
   density?: TimelineDensity;
-  /** Admin/debug-only Director Plan intervals. Omit for the ordinary editing timeline. */
   directorScenes?: readonly TimelineDirectorScene[];
-  /** Canonical V2 placements. Omit only for legacy contiguous compositions. */
   videoPlacements?: readonly NarrativeTimelinePlacement[];
-  /** Canonical document duration, including empty-primary graphics/audio regions. */
   timelineDurationSec?: number;
-  /** During playback: auto-scroll to follow the playhead when it leaves the viewport (stops if the user scrolls manually, until next play). */
   playing: boolean;
-  /** Locate signal: each increment = scroll the timeline to the current playhead (transport readout, or a
-   *  jump made from another panel). */
   locateSignal: number;
-  /** With the current signal, only scroll if the playhead is off-screen (a jump from elsewhere, e.g. clicking
-   *  a word in the script) instead of re-centring a view that already shows it. */
   locateNear?: boolean;
-  /** Shot multi-select set (Cmd-click / marquee): highlight + batch delete + playhead ring yields. Single select = a one-element set. */
   selectedShotIds: Set<string>;
-  /** Selected native media clip on a non-primary visual lane. */
   selectedVisualClipId?: string | null;
-  /** Block multi-select set (Cmd-click / marquee, can span multiple element tracks): highlight + batch delete. Single select = a one-element set. */
   selectedBlockIds: Set<string>;
   filmstrip?: FilmstripFrame[];
-  /** Zoom (px/sec) is controlled: value and setter both come from the transport slider. */
   pps: number;
   onPps: React.Dispatch<React.SetStateAction<number>>;
-  /** How far out the wheel may zoom: MIN_PPS, or less when the whole timeline only fits below it. */
   minPps?: number;
-  /** Each increment = show the timeline from its start (the zoom was just set to fit the width). */
   fitSignal?: number;
-  /** Global direct-manipulation magnet. Off means exact free placement with no edge/second snapping. */
   snapEnabled?: boolean;
-  /** Inspector-style Chat frame picking: hover previews the real timeline, click returns one exact frame. */
   framePickActive?: boolean;
   framePickFps?: number;
   onPickFrame?: (atSec: number) => void;
   onSeek: (t: number) => void;
-  /** Hover preview: seek the center player to this time (without moving the playhead); null = restore to the playhead. */
   onScrub: (t: number | null) => void;
   onSelect: (id: string | null) => void;
-  /** Select a shot. additive = Cmd/Ctrl multi-select (toggle in/out of the set). */
   onSelectShot: (id: string, additive?: boolean) => void;
-  /** Marquee: drag a rectangle from the scene track's top/bottom gap; dragging a card moves that clip in time. */
   onBoxSelectShots: (ids: string[]) => void;
-  /** Move a primary clip in time or onto another visual lane. The destination uses overwrite semantics. */
   onMoveShot?: (id: string, startSec: number, target: TimelineMediaDropTarget) => void;
-  /** Trim/extend a primary clip from either edge; packed-edge extensions ripple the magnetic main track. */
   onResizeShot?: (id: string, edge: 'left' | 'right', atSec: number) => void;
-  /** Slip a shot's source window by SOURCE seconds (position/duration fixed). Alt-drag on the body. */
   onSlipShot?: (id: string, sourceDeltaSec: number) => void;
-  /** Source total duration per shot id — enables the slip panel and live tail clamping. */
   shotSourceDurations?: ReadonlyMap<string, number>;
-  /** Live slip window (source clock) while a slip gesture is active; null on release. The host
-   *  renders the two-up (new first/last frame) over the preview stage. */
   onSlipPreview?: (state: { shotId: string; startSec: number; endSec: number } | null) => void;
-  /** Move a block across physical tracks. trackId is canonical; stackOrder is retained only for legacy hosts. */
   onMoveBlockTrack?: (id: string, target: TimelineBlockTrackTarget, startSec: number) => void;
-  /** Drag a block into any native row boundary and create a graphics track at that document index. */
   onMoveBlockNewTrack?: (id: string, newTrackIndex: number, startSec: number) => void;
-  /** Select a block. additive = Cmd/Ctrl multi-select (toggle in/out of the set, without moving the playhead). */
   onSelectBlock: (id: string, additive?: boolean) => void;
-  /** Marquee blocks: drag a rectangle over empty element-track space (can span tracks); matched block ids all become the multi-select set. */
   onBoxSelectBlocks: (ids: string[]) => void;
-  /** Click empty space: clear all selection (blocks + shots). */
   onDeselectAll: () => void;
   onMoveBlock: (id: string, newStartSec: number) => void;
-  /** Block trim, reported once per gesture on release. */
   onResizeBlock: (id: string, newStartSec: number, newDurationSec: number) => void;
-  /** Managed caption edge trim. The caption remains source-anchored; only its display window changes. */
   onResizeCaption?: (id: string, edge: 'left' | 'right', atSec: number) => void;
-  /** Visual track reorder (gutter drag): preserve physical ids; stackOrder alone is not identity. */
   onReorderTracks: (topToBottom: TimelineBlockTrackTarget[]) => void;
-  /** A panel asset is being dragged: the timeline exposes primary, existing visual and new visual-lane targets. */
   assetDragging?: boolean;
-  /** Image on a graphics row stays a PiP component; image/video on visual targets become native V2 media clips. */
   assetDragKind?: 'image' | 'video' | 'audio' | 'element' | null;
-  /** Asset (image) dropped on a non-main-track area: report the drop time (sec); workbench inserts an asset block there. */
   onDropAsset?: (t: number) => void;
-  /** Native media drop. Normal drop is an exact overwrite on the selected lane; Cmd/Ctrl-drop is Ripple. */
   onDropAssetClip?: (t: number, target: TimelineMediaDropTarget, mode: TimelineInsertMode) => void;
-  /** Move an existing visual clip horizontally, back to primary, or to another/new visual lane. */
   onMoveVisualClip?: (clipId: string, startSec: number, target: TimelineMediaDropTarget) => void;
-  /** Trim/extend an ordinary visual-lane clip from one timeline edge. */
   onResizeVisualClip?: (clipId: string, edge: 'left' | 'right', atSec: number) => void;
-  /** Select one native visual clip. Selection is mutually exclusive with shots, blocks and audio. */
   onSelectVisualClip?: (clipId: string) => void;
-  /** Audio asset dropped anywhere on the timeline: add a clip starting at the drop time (music lane). */
   onDropAssetAudio?: (t: number) => void;
-  /** Audio chip dragged in time or between native audio lanes. */
   onMoveAudio?: (id: string, startSec: number, target?: AudioLaneMoveTarget) => void;
-  /** Music-lane edge handle released: commit the trim patch (in/out points, computed by audioTrimPatch). */
   onTrimAudio?: (id: string, patch: { startSec?: number; inSec?: number; outSec?: number }) => void;
-  /** Music-lane fade knee released: commit that clip's fade length (seconds). */
   onFadeAudio?: (id: string, edge: 'in' | 'out', sec: number) => void;
-  /** Per-clip mute, independent from the audio track mute toggle. */
   onToggleAudioClipMute?: (id: string, muted: boolean) => void;
-  /** Peak envelopes per clip sig (lane waveform); absent = bytes not mounted, chip draws label-only. */
   audioPeaks?: Map<string, Float32Array>;
-  /** Peak envelopes per VIDEO source ('main' / insert-clip url): the scene cards draw their own audio. */
   sourcePeaks?: Map<string, { peaks: Float32Array; durationSec: number }>;
-  /** Track-level mute (the speaker icon in front of each track): silences that whole track — every shot's
-   *  own sound, or every clip on the music lane. A composition decision, so the export honours it. */
   videoMuted?: boolean;
   onToggleVideoMute?: () => void;
   videoHidden?: boolean;
@@ -250,67 +187,44 @@ export interface StudioTimelineProps {
   audioMuted?: boolean;
   onToggleAudioMute?: () => void;
   trackStates?: readonly TimelineTrackState[];
-  /** Track-level mute for ordinary media lanes. Images remain visible; video source audio is silenced. */
   onToggleTrackMute?: (trackId: string) => void;
   onToggleTrackHidden?: (trackId: string) => void;
   disabledClipIds?: ReadonlySet<string>;
-  /** Music-lane selection (shared with the audio panel; Del deletes the selected clip in workbench). */
+  motionClipIds?: ReadonlySet<string>;
+  onOpenClipMotion?: (clipId: string) => void;
   selectedAudioId?: string | null;
   onSelectAudio?: (id: string | null) => void;
-  /** Click a chip (no drag): select + open the audio panel. */
   onOpenMusicPanel?: () => void;
-  /** Filmstrips for externally inserted clips (shotId -> frames, t = the clip's own source time). */
   clipStrips?: Record<string, FilmstripFrame[]>;
-  /** The same thumbnails as a store the timeline subscribes to: they then arrive without the
-   *  editor around it rendering. Wins over `clipStrips`. */
   clipStripsStore?: ClipStripsStore;
-  /** Visible timeline window translated into source-clock thumbnail demand. */
   onFilmstripDemandChange?: (demand: Record<string, FilmstripSourceRange[]>) => void;
-  /** Per-asset missing-source UI: is the main source's File loaded this session? Default true (hosts without the signal). */
   mainLive?: boolean;
-  /** Per-asset missing-source UI: are this clip source's bytes reachable? Default live. */
   srcLive?: (src: string) => boolean;
   loadingSourceClipIds?: ReadonlySet<string>;
-  /** Transition lane (under the story spine): items placed by time; one on a cut resizes around it. */
   transitions?: ReadonlyArray<TimelineTransitionItem>;
   selectedTransitionId?: string | null;
   onSelectTransition?: (id: string | null) => void;
-  /** Drag end on a transition: its new start and length (seconds). */
   onChangeTransition?: (id: string, next: { startSec: number; durationSec: number }) => void;
-  /** External clip insert in progress (download/upload/reading duration): draw an "inserting" badge at that edited-time so the user doesn't think it failed. */
   clipPendingAt?: number | null;
-  /** Generations started from a transcript selection: striped bars on the lane they will land on
-   *  (a lane that does not exist yet shows as a temporary row under the last track). */
   pendingRanges?: ReadonlyArray<TimelinePendingRange>;
+  onClipContextMenu?: (target: TimelineClipContextTarget) => void;
 }
 
-/** memo: callback props have stable identity via the workbench's useStableCallbacks; timeline-irrelevant
- *  state changes in the workbench (export progress / panel switch / generating state) no longer re-render this big tree. comp changes still render as usual. */
 const StudioTimelineDom = memo(StudioTimelineImpl);
 const StudioTimelineOnCanvas = memo(StudioTimelineCanvas);
 
 export const TIMELINE_RENDERER_STORAGE_KEY = 'pireel.studio.timelineRenderer';
-/**
- * Which timeline draws: the canvas one (studio-timeline-canvas.tsx). This file's DOM timeline, whose
- * every click re-renders and lays out each clip of the project, is kept to compare against until it
- * is removed: `?timeline=dom` on the address brings it back and is remembered, `?timeline=canvas`
- * returns to the default.
- */
 export function timelineRenderer(): 'dom' | 'canvas' {
   if (typeof window === 'undefined') return 'canvas';
-  // The address decides on its own: a browser that refuses to store the choice (full or blocked
-  // storage) still gets the timeline it was asked for.
   const asked = new URLSearchParams(window.location.search).get('timeline');
   try {
     if (asked === 'canvas' || asked === 'dom') window.localStorage.setItem(TIMELINE_RENDERER_STORAGE_KEY, asked);
     else return window.localStorage.getItem(TIMELINE_RENDERER_STORAGE_KEY) === 'dom' ? 'dom' : 'canvas';
   } catch {
-    // Not stored; the address still answers below.
   }
   return asked === 'dom' ? 'dom' : 'canvas';
 }
 
-/** The DOM timeline draws thumbnails as elements, so it renders when they arrive. */
 function StudioTimelineDomWithStrips(props: StudioTimelineProps) {
   const strips = useClipStrips(props.clipStripsStore);
   return <StudioTimelineDom {...props} clipStrips={props.clipStripsStore ? strips as Record<string, FilmstripFrame[]> : props.clipStrips} />;
@@ -321,8 +235,6 @@ export function StudioTimeline(props: StudioTimelineProps) {
   return renderer === 'canvas' ? <StudioTimelineOnCanvas {...props} /> : <StudioTimelineDomWithStrips {...props} />;
 }
 
-/** Missing-source strip: the shot stays editable (cut/trim/delete all cloud-backed), only its frames
- *  can't render on this device — hatched fill + label instead of a blank/misleading filmstrip. */
 function MissingStrip({ loading = false }: { loading?: boolean }) {
   return (
     <div className="bg-panel-2 absolute inset-0 flex items-center justify-center gap-1 bg-[repeating-linear-gradient(45deg,rgba(148,163,184,0.14)_0_5px,transparent_5px_10px)]">
@@ -411,8 +323,6 @@ function StudioTimelineImpl({
   srcLive,
   loadingSourceClipIds,
 }: StudioTimelineProps) {
-  // Lane geometry for the chosen density. Named like the module constants they replaced so every
-  // measurement below reads the same; the values change together when the user toggles density.
   const M = TIMELINE_METRICS[density];
   const ROW_H = M.rowH;
   const AUDIO_ROW_H = M.audioRowH;
@@ -438,17 +348,11 @@ function StudioTimelineImpl({
     () => videoPlacements?.filter((placement) => placement.enabled),
     [videoPlacements],
   );
-  // V2 placements are native timeline geometry: visible blank regions stay blank instead of being compacted.
   const sceneSpans = useMemo(
     () => videoShotTimelineSpans(shots, videoPlacements).map((sp) => ({ shot: sp.clip, start: sp.editedStart, end: sp.editedEnd })),
     [shots, videoPlacements],
   );
   const hasVideoLane = sceneSpans.length > 0;
-  /** Scene-card audio bands, precomputed per shot. These are the timeline's heaviest drawing by far — one
-   *  path with up to WAVE_MAX_BARS sub-paths per card — and they depend only on the cut, the zoom and that
-   *  shot's own audio. Building them inside the render meant every unrelated gesture that re-renders the
-   *  timeline (trimming a lane clip, 60 times a second) rebuilt every card's waveform, which is what makes
-   *  the drag stutter. Nothing here reads the drag state, so this memo survives the whole gesture. */
   const sceneWaves = useMemo(() => {
     const out = new Map<string, { body: string; wave: string }>();
     if (!sourcePeaks?.size) return out;
@@ -469,24 +373,19 @@ function StudioTimelineImpl({
           w,
           SCENE_WAVE_H,
           shot.audioMuted ? WAVE_FLOOR_DB : (shot.volumeDb ?? 0),
-          // shot fades shape the band exactly as they shape a lane clip's wave
           faded ? (f) => shotFadeAt(shot, f * len, len) : undefined,
         ),
       });
     }
     return out;
   }, [sceneSpans, sourcePeaks, pps]);
-  // Filmstrip tiles (like a mainstream editor): square tiles (width=height, object-cover crop), grid anchored on **source time** —
-  // each card just "windows" (stripTiles) the continuous strip; after split/trim each segment continues the original strip, never re-laying-out trailing segments
-  // Card = thumbnails on top, the footage's own audio strip beneath them (never overlaid — a wave drawn on
-  // the picture is unreadable). Tiles stay square against the film area, so its height drives their width.
   const filmH = SCENE_H - SCENE_PAD_T - SCENE_PAD_B - SCENE_WAVE_H;
   const thumbW = filmH;
-  const tileDur = thumbW / pps; // source duration one tile covers
+  const tileDur = thumbW / pps;
   const visualFilmH = VISUAL_VIDEO_CLIP_H - SCENE_WAVE_H;
   const visualThumbW = visualFilmH;
   const visualTileDur = visualThumbW / pps;
-  const [guide, setGuide] = useState<number | null>(null); // snap alignment guide while dragging (sec)
+  const [guide, setGuide] = useState<number | null>(null);
   const [dropHint, setDropHint] = useState<{
     t: number;
     target: 'audio' | 'block' | TimelineMediaDropTarget;
@@ -498,16 +397,9 @@ function StudioTimelineImpl({
     edge: 'left' | 'right';
     atSec: number;
   } | null>(null);
-  /** Slip ghost (alt-drag on a shot body): shifts WHICH source range plays, position/duration
-   *  fixed. deltaSec is in SOURCE seconds; the filmstrip re-windows live, commit on release. */
   const [shotSlip, setShotSlip] = useState<{ shotId: string; deltaSec: number } | null>(null);
-  /** Slip panel (取窗浮窗): the whole source as one strip with the current window as a draggable
-   *  selection box — the discoverable way to relocate a shot inside its source. */
   const [slipPanel, setSlipPanel] = useState<string | null>(null);
   const slipPanelRef = useRef<HTMLDivElement | null>(null);
-  /** Panel zoom view: null = the DEFAULT view (timeline-scale, window aligned under the card);
-   *  otherwise an explicit zoomed sub-range. The geometry mirror below carries the RESOLVED
-   *  current view each render so in-flight gestures and native listeners share one truth. */
   const [slipView, setSlipView] = useState<{ zoom: number; startSec: number } | null>(null);
   const slipStripRef = useRef<HTMLDivElement | null>(null);
   const slipPanelGeomRef = useRef<{
@@ -517,10 +409,6 @@ function StudioTimelineImpl({
     viewStart: number;
     viewLen: number;
   } | null>(null);
-  // Same zoom language as the timeline itself: ctrl/meta + wheel (trackpad pinch arrives as
-  // ctrl+wheel) zooms anchored on the cursor; a plain wheel pans the zoomed view; a real
-  // two-finger touch pinch zooms around the touch midpoint. Native non-passive listener —
-  // React's wheel handler cannot preventDefault the page scroll.
   useEffect(() => {
     const el = slipPanelRef.current;
     if (!slipPanel || !el) return;
@@ -539,8 +427,6 @@ function StudioTimelineImpl({
       });
     };
     const onWheel = (ev: WheelEvent) => {
-      // The panel swallows every wheel event: the timeline's scroll surface sits underneath
-      // and would otherwise zoom/scroll the TRACK together with the panel.
       ev.preventDefault();
       ev.stopPropagation();
       if (ev.ctrlKey || ev.metaKey) {
@@ -548,7 +434,7 @@ function StudioTimelineImpl({
         return;
       }
       const geom = slipPanelGeomRef.current;
-      if (!geom || geom.zoom <= 1 + 1e-4) return; // whole source visible: nothing to pan
+      if (!geom || geom.zoom <= 1 + 1e-4) return;
       const dominant = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
       const startSec = Math.min(
         Math.max(geom.viewStart + (dominant / geom.W) * geom.viewLen, 0),
@@ -595,8 +481,6 @@ function StudioTimelineImpl({
       window.removeEventListener('pointercancel', onPointerEnd);
     };
   }, [slipPanel]);
-  // Click-outside / Esc closes the panel. Presses on a slip trigger button are exempt — the
-  // button's own toggle owns that interaction (close-then-toggle would reopen it).
   useEffect(() => {
     if (!slipPanel) return;
     const onDown = (event: PointerEvent) => {
@@ -615,8 +499,6 @@ function StudioTimelineImpl({
       document.removeEventListener('keydown', onKey);
     };
   }, [slipPanel]);
-  // Every source-window ghost feeds the host's two-up: slip (alt-drag + panel body) shifts the
-  // whole window, and a trim ghost (panel handles + card edges alike) moves one end of it.
   const onSlipPreviewRef = useRef(onSlipPreview);
   onSlipPreviewRef.current = onSlipPreview;
   useEffect(() => {
@@ -650,7 +532,6 @@ function StudioTimelineImpl({
     startSec: number;
     durationSec: number;
   } | null>(null);
-  /** Live block trim; the document changes once, on release. */
   const [blockResize, setBlockResize] = useState<{ id: string; startSec: number; durationSec: number } | null>(null);
   const [visualClipResize, setVisualClipResize] = useState<{
     clipId: string;
@@ -658,27 +539,24 @@ function StudioTimelineImpl({
     atSec: number;
   } | null>(null);
   const [endResizeSec, setEndResizeSec] = useState<number | null>(null);
-  const [marquee, setMarquee] = useState<{ l: number; r: number } | null>(null); // scene-track marquee rectangle (content px)
-  const laneRef = useRef<HTMLDivElement | null>(null); // scene-track DOM (content-coordinate base, moves with scroll)
-  const marqueeDraggedRef = useRef(false); // whether this pointer-down became a marquee drag (used to suppress the subsequent shot click)
-  const shotResizeMovedRef = useRef(false); // suppress the click synthesized after a main-clip edge trim
-  const [blockMarquee, setBlockMarquee] = useState<{ l: number; r: number; t: number; b: number } | null>(null); // element-track marquee rectangle (tracksRef px, includes y for cross-track)
-  const tracksRef = useRef<HTMLDivElement | null>(null); // track background area DOM (coordinate base for block marquee)
-  const blockMarqueeDraggedRef = useRef(false); // whether the block marquee became a drag (suppress the subsequent block click)
-  const marqueeRafRef = useRef(0); // rAF during marquee (edge auto-scroll + recompute rectangle each frame)
-  const [hover] = useState(createTimelineHover); // hover time (center preview jumps to this frame + draw hover vertical line)
+  const [marquee, setMarquee] = useState<{ l: number; r: number } | null>(null);
+  const laneRef = useRef<HTMLDivElement | null>(null);
+  const marqueeDraggedRef = useRef(false);
+  const shotResizeMovedRef = useRef(false);
+  const [blockMarquee, setBlockMarquee] = useState<{ l: number; r: number; t: number; b: number } | null>(null);
+  const tracksRef = useRef<HTMLDivElement | null>(null);
+  const blockMarqueeDraggedRef = useRef(false);
+  const marqueeRafRef = useRef(0);
+  const [hover] = useState(createTimelineHover);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [visibleRange, setVisibleRange] = useState({ startSec: 0, endSec: 30 });
   const filmstripDemandKeyRef = useRef('');
-  const draggingRef = useRef(false); // while dragging: let hover-seek yield (avoid double seek)
-  const framePickConsumedRef = useRef(false); // suppress the click synthesized after a capture-phase frame pick
-  const hoverRaf = useRef(0); // hover rAF coalescing
-  const hoverXRef = useRef(0); // latest hover screen x
-  /** Detach the document-level hover escape guards (installed when hover-scrub arms). */
+  const draggingRef = useRef(false);
+  const framePickConsumedRef = useRef(false);
+  const hoverRaf = useRef(0);
+  const hoverXRef = useRef(0);
   const scrubGuardCleanupRef = useRef<(() => void) | null>(null);
-  /** Idempotent end-of-hover restore: mouseleave AND the escape guards all route here — whoever fires
-   *  first restores the preview to the playhead and disarms; later calls are no-ops. */
   const endScrubRef = useRef<() => void>(() => {});
   endScrubRef.current = () => {
     scrubGuardCleanupRef.current?.();
@@ -691,15 +569,12 @@ function StudioTimelineImpl({
     scrubEnterRef.current = null;
     scrubArmedRef.current = false;
     hover.set(null);
-    if (armed) onScrub(null); // restore to the playhead (if never armed, the preview never moved, so no restore needed)
+    if (armed) onScrub(null);
   };
   useEffect(() => () => scrubGuardCleanupRef.current?.(), []);
-  // hover-scrub arming: only start following-seek of the center preview after >=160ms in the timeline and >=6px of real movement.
-  // A cursor "passing through" the timeline on its way from an element track to the stage, or a layout shift from the selection control bar appearing, shouldn't make the picture jump.
   const scrubEnterRef = useRef<{ x: number; y: number; ts: number } | null>(null);
   const scrubArmedRef = useRef(false);
   useEffect(() => {
-    // Switching inspector mode in either direction must restore any transient preview and clear its guide.
     endScrubRef.current();
   }, [framePickActive]);
 
@@ -708,7 +583,6 @@ function StudioTimelineImpl({
     pps,
     endResizeSec ?? undefined,
   );
-  // An empty timeline spans the panel, so its drop target reads as the whole track rather than a stub.
   const [viewportPx, setViewportPx] = useState(0);
   const W = Math.max(320, surfaceDur * pps, dur > 0 ? 0 : viewportPx - GUTTER - EDGE_PAD * 2);
   const x = useCallback((s: number) => s * pps, [pps]);
@@ -720,8 +594,6 @@ function StudioTimelineImpl({
     const viewportSec = Math.max(1, (el.clientWidth - GUTTER) / pps);
     const rawStart = Math.max(0, (el.scrollLeft - contentLeft) / pps);
     const rawEnd = Math.min(dur, (el.scrollLeft + el.clientWidth - contentLeft) / pps);
-    // Quantize to half-view buckets and keep a full viewport of overscan. This avoids re-rendering
-    // on every scroll pixel while still preparing thumbnails before they enter the viewport.
     const bucket = Math.max(1, viewportSec / 2);
     const startSec = Math.max(0, Math.floor(rawStart / bucket) * bucket - viewportSec);
     const endSec = Math.min(dur, Math.ceil(rawEnd / bucket) * bucket + viewportSec);
@@ -758,9 +630,6 @@ function StudioTimelineImpl({
     };
     for (const span of sceneSpans) {
       addVisibleSourceRange(span.shot.src, span.start, span.end, span.shot.srcStart, span.shot.srcEnd);
-      // A live slip re-windows the filmstrip outside the committed source range; demand a padded
-      // window around the slid position so the tiles exist while the pointer is still moving
-      // (the consumer dedupes by bucket, so this only fetches genuinely new frames).
       if (shotSlip?.shotId === span.shot.id && span.shot.src) {
         const pad = 8;
         (demand[span.shot.src] ??= []).push({
@@ -768,14 +637,10 @@ function StudioTimelineImpl({
           endSec: span.shot.srcEnd + shotSlip.deltaSec + pad,
         });
       }
-      // The slip panel shows the WHOLE source; demand it once (bucket grid caps tile count).
-      // A zoomed view also demands its sub-range — the shorter range yields a finer bucket step.
       if (slipPanel === span.shot.id && span.shot.src) {
         const dur = shotSourceDurations?.get(span.shot.id);
         if (dur) {
           (demand[span.shot.src] ??= []).push({ startSec: 0, endSec: dur });
-          // Zoomed views (including the timeline-scale default) demand their sub-range —
-          // the shorter range yields a finer bucket step. Geometry is render-synced.
           const geom = slipPanelGeomRef.current;
           if (geom && geom.zoom > 1) {
             (demand[span.shot.src] ??= []).push({
@@ -797,8 +662,6 @@ function StudioTimelineImpl({
     filmstripDemandKeyRef.current = key;
     onFilmstripDemandChange(demand);
   }, [onFilmstripDemandChange, sceneSpans, shotSlip, slipPanel, slipView, shotSourceDurations, trackStates, visibleRange]);
-  // Static snap points include every visible clip edge. The playhead changes every frame, so it is
-  // appended dynamically at snap time rather than invalidating this memo during playback.
   const snapPoints = useMemo(() => {
     const nativeVisualSpans = (trackStates ?? []).flatMap((track) =>
       (track.clips ?? []).map((clip) => ({ start: clip.startSec, end: clip.endSec })));
@@ -811,7 +674,7 @@ function StudioTimelineImpl({
         return Math.round(sec * 100) / 100;
       }
       const result = snapTimelineSecond(sec, snapPoints, { pps, dynamicPoints: [playhead.get()], exclude });
-      setGuide(result.hit); // hit a snap point -> light up the alignment guide
+      setGuide(result.hit);
       return result.second;
     },
     [snapEnabled, snapPoints, pps],
@@ -859,15 +722,11 @@ function StudioTimelineImpl({
     };
   }, [pps, snapEnabled, snapPoints]);
 
-  // stable identities: the music lane is memoized, and a fresh closure per render would defeat that
   const rawSecAt = useCallback((clientX: number) => (clientX - (contentRef.current?.getBoundingClientRect().left ?? 0)) / pps, [pps]);
   const secAt = useCallback((clientX: number) => timelinePointerSecond(rawSecAt(clientX), dur), [dur, rawSecAt]);
   const frameSecAt = useCallback((clientX: number) => {
     return quantizeTimelineFrameSecond(secAt(clientX), dur, framePickFps);
   }, [dur, framePickFps, secAt]);
-  /** Shared marquee engine (scene track / element track): anchor in content coordinates (base moves with scroll, x0/y0 stay fixed in content coords),
-   *  end point recomputed each frame from base's **live** rect -> supports edge auto-scroll throughout; keeps scrolling via rAF even when the pointer sits still at the edge.
-   *  baseRef = coordinate-base DOM; draggedRef = whether it became a drag; onDrag = draw rectangle; onCommit = hit test; onClick = pure click (no drag). */
   const startMarquee = (
     e: React.PointerEvent,
     baseRef: React.MutableRefObject<HTMLDivElement | null>,
@@ -881,14 +740,14 @@ function StudioTimelineImpl({
     const base = baseRef.current;
     if (!base) return;
     const rect0 = base.getBoundingClientRect();
-    const x0 = e.clientX - rect0.left; // content coords: scroll doesn't change it (base moves but the content point stays fixed)
+    const x0 = e.clientX - rect0.left;
     const y0 = e.clientY - rect0.top;
     draggedRef.current = false;
     let lastX = e.clientX;
     let lastY = e.clientY;
     let px1 = NaN;
     let py1 = NaN;
-    const EDGE = 44; // viewport-edge band width that triggers auto-scroll (px)
+    const EDGE = 44;
     const frame = () => {
       const sc = scrollRef.current;
       if (sc) {
@@ -896,22 +755,22 @@ function StudioTimelineImpl({
         let dx = 0;
         if (lastX < sr.left + EDGE) dx = -Math.ceil(((sr.left + EDGE - lastX) / EDGE) * 20);
         else if (lastX > sr.right - EDGE) dx = Math.ceil(((lastX - (sr.right - EDGE)) / EDGE) * 20);
-        if (dx) sc.scrollLeft += dx; // at the edge: keep horizontal-scrolling (base moves with it, and recomputing the end point extends into the new area)
+        if (dx) sc.scrollLeft += dx;
       }
-      const r = base.getBoundingClientRect(); // live rect (includes scroll offset)
+      const r = base.getBoundingClientRect();
       const x1 = lastX - r.left;
       const y1 = lastY - r.top;
       if (!draggedRef.current && (Math.abs(x1 - x0) > 4 || Math.abs(y1 - y0) > 4)) draggedRef.current = true;
       if (draggedRef.current && (x1 !== px1 || y1 !== py1)) {
         px1 = x1;
         py1 = y1;
-        onDrag(x0, y0, x1, y1); // only setState when the rectangle actually changed (changes each frame during edge scroll, unchanged when still)
+        onDrag(x0, y0, x1, y1);
       }
       marqueeRafRef.current = requestAnimationFrame(frame);
     };
     marqueeRafRef.current = requestAnimationFrame(frame);
     const move = (ev: PointerEvent) => {
-      if (ev.buttons === 0) { up(); return; } // missed pointerup: finish immediately, don't track bare movement (same as drag)
+      if (ev.buttons === 0) { up(); return; }
       lastX = ev.clientX;
       lastY = ev.clientY;
     };
@@ -931,8 +790,6 @@ function StudioTimelineImpl({
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
   };
-  /** Scene-track marquee: drag from the track's top/bottom gap (or blank space right of the last card).
-   *  Pressing a card is intercepted by the exact-time clip movement channel. */
   const onLanePointerDown = (e: React.PointerEvent) => {
     startMarquee(
       e,
@@ -947,9 +804,7 @@ function StudioTimelineImpl({
       () => setMarquee(null),
     );
   };
-  // Image/video/element drags all make the timeline a drop zone; drop routing splits by type (see assetDragKind comment)
   const dropActive = !!assetDragging && !!assetDragKind;
-  // On drag end (released outside the timeline / cancelled) clear the marker
   useEffect(() => {
     if (!assetDragging) {
       setDropHint(null);
@@ -957,43 +812,35 @@ function StudioTimelineImpl({
     }
   }, [assetDragging]);
 
-  // Generic pointer drag (returns whether it actually dragged -> distinguishes click vs drag). Runs a continuous rAF loop:
-  // onMove fires at most once per frame (seeking the video on every pointermove is expensive decoding-wise and causes jank),
-  // and at the viewport's left/right edge it keeps auto horizontal-scrolling (same rAF pattern as shot reorder / marquee) —
-  // the scroll shifts the content coordinate base, so scrolled frames replay onMove even with the pointer sitting still,
-  // which is what lets a playhead/trim drag keep advancing past the visible window. draggingRef makes hover-seek yield.
   const drag = useCallback((e: React.PointerEvent, onMove: (clientX: number, clientY: number) => void, onUp?: (moved: boolean) => void) => {
     e.preventDefault();
-    // A drag owns the timeline preview/guide until release. Clear any resting hover cursor immediately
-    // instead of leaving its yellow line frozen behind the moving playhead or clip handle.
     endScrubRef.current();
     try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); // keep receiving move/up even outside the window
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
-      /* fall back to buttons */
     }
     const sx = e.clientX;
     const sy = e.clientY;
     let moved = false;
     let lastX = e.clientX;
     let lastY = e.clientY;
-    let dirty = false; // pointer moved since last flushed frame
+    let dirty = false;
     let raf = 0;
     draggingRef.current = true;
-    const EDGE = 44; // viewport-edge band width that triggers auto-scroll (same as marquee/shot reorder)
+    const EDGE = 44;
     const frame = () => {
       const sc = scrollRef.current;
       let scrolled = false;
       if (sc && moved) {
         const sr = sc.getBoundingClientRect();
-        const leftEdge = sr.left + GUTTER + EDGE; // left is covered by the sticky gutter; visible content starts at +GUTTER
+        const leftEdge = sr.left + GUTTER + EDGE;
         let d = 0;
         if (lastX < leftEdge) d = -Math.ceil(((leftEdge - lastX) / EDGE) * 44);
         else if (lastX > sr.right - EDGE) d = Math.ceil(((lastX - (sr.right - EDGE)) / EDGE) * 44);
         if (d) {
           const before = sc.scrollLeft;
           sc.scrollLeft += d;
-          scrolled = sc.scrollLeft !== before; // at scroll bounds nothing changed -> don't replay onMove every frame
+          scrolled = sc.scrollLeft !== before;
         }
       }
       if (moved && (dirty || scrolled)) {
@@ -1004,8 +851,8 @@ function StudioTimelineImpl({
     };
     raf = requestAnimationFrame(frame);
     const mv = (ev: PointerEvent) => {
-      if (ev.buttons === 0) { up(); return; } // missed pointerup: finish immediately, don't track bare movement
-      if (Math.abs(ev.clientX - sx) > 3 || Math.abs(ev.clientY - sy) > 3) moved = true; // pure vertical (cross-track) also counts as a drag
+      if (ev.buttons === 0) { up(); return; }
+      if (Math.abs(ev.clientX - sx) > 3 || Math.abs(ev.clientY - sy) > 3) moved = true;
       lastX = ev.clientX;
       lastY = ev.clientY;
       dirty = true;
@@ -1015,8 +862,8 @@ function StudioTimelineImpl({
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
       if (raf) cancelAnimationFrame(raf);
-      if (moved && dirty) onMove(lastX, lastY); // release between animation frames: commit the pointer's true final position
-      setGuide(null); // drag ended, hide the guide
+      if (moved && dirty) onMove(lastX, lastY);
+      setGuide(null);
       draggingRef.current = false;
       onUp?.(moved);
     };
@@ -1025,7 +872,6 @@ function StudioTimelineImpl({
     window.addEventListener('pointercancel', up);
   }, []);
 
-  /** Ruler seeking and full-height cursor dragging share a per-gesture magnetic lock. */
   const onRulerPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     let snapLock: number | null = null;
@@ -1040,8 +886,6 @@ function StudioTimelineImpl({
   const onPlayheadPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.stopPropagation();
-    // Keep the exact side-of-line grab offset, but clamp only AFTER subtracting it. Clamping the
-    // pointer first made one endpoint unreachable whenever the user grabbed off the line's centre.
     const grabOffset = rawSecAt(e.clientX) - playhead.get();
     let snapLock: number | null = null;
     drag(e, (clientX) => {
@@ -1053,13 +897,11 @@ function StudioTimelineImpl({
 
   const minPpsRef = useRef(minPps);
   minPpsRef.current = minPps;
-  // Fit to width: the zoom is already set, the view goes back to the start.
   const firstFitRef = useRef(true);
   useLayoutEffect(() => {
     if (firstFitRef.current) { firstFitRef.current = false; return; }
     if (scrollRef.current) scrollRef.current.scrollLeft = 0;
   }, [fitSignal]);
-  // Cmd + wheel zoom (zoom value is controlled by the transport slider)
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -1072,17 +914,13 @@ function StudioTimelineImpl({
     return () => el.removeEventListener('wheel', onWheel);
   }, [onPps]);
 
-  // Auto-scroll to follow the playhead during playback: page-scroll when it leaves the viewport (land the playhead at ~10% from the visible content's left, leaving lead-in).
-  // User manual scroll during playback -> stop following, until next play re-enables it (followRef resets on the playing rising edge).
   const followRef = useRef(true);
-  const progScrollUntilRef = useRef(0); // time window for programmatic scrolls: scroll events within it don't count as user action
-  /** Scroll so the playhead lands at leadFrac of the visible content width (0.1 = left lead-in for follow; 0.5 = center it). */
+  const progScrollUntilRef = useRef(0);
   const scrollToPlayhead = useCallback(
     (leadFrac: number) => {
       const el = scrollRef.current;
       const content = contentRef.current;
       if (!el || !content) return;
-      // Content layer's left edge in scroll coordinates (computed via rect, no offsetParent dependency)
       const contentX = content.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft;
       const px = contentX + playhead.get() * pps;
       const target = px - GUTTER - (el.clientWidth - GUTTER) * leadFrac;
@@ -1092,10 +930,8 @@ function StudioTimelineImpl({
     [pps],
   );
   useEffect(() => {
-    if (playing) followRef.current = true; // playback started: restart following
+    if (playing) followRef.current = true;
   }, [playing]);
-  /** Is the playhead inside the visible content area right now? (the sticky gutter covers the left edge,
-   *  so "visible" starts at +GUTTER). Unknown layout counts as visible — never yank the view on a guess. */
   const playheadOnScreen = useCallback(() => {
     const el = scrollRef.current;
     const content = contentRef.current;
@@ -1109,20 +945,15 @@ function StudioTimelineImpl({
     let lastCheck = 0;
     const follow = () => {
       if (!followRef.current) return;
-      // 4Hz is enough for the out-of-viewport check: the playhead fires every frame, and calling getBoundingClientRect every frame here would force a synchronous layout each frame, fighting the engine's rAF for the main thread (one contributor to transition stutter)
       const now = performance.now();
       if (now - lastCheck < 250) return;
       lastCheck = now;
       if (!playheadOnScreen()) scrollToPlayhead(0.1);
     };
     const unsub = playhead.subscribe(follow);
-    follow(); // correct once at play start
+    follow();
     return unsub;
   }, [playing, scrollToPlayhead, playheadOnScreen]);
-  // Locate the playhead (triggered by incrementing locateSignal; skip first mount). Two flavours: the
-  // transport readout always centres — it's an explicit "where am I" — while a jump made somewhere else
-  // (clicking a word in the script) only scrolls when the playhead would otherwise be off-screen, so the
-  // timeline doesn't lurch under a user who can already see where they landed.
   const scrollToPlayheadRef = useRef(scrollToPlayhead);
   scrollToPlayheadRef.current = scrollToPlayhead;
   const locateNearRef = useRef(locateNear);
@@ -1143,13 +974,12 @@ function StudioTimelineImpl({
     const el = scrollRef.current;
     if (!el) return;
     updateVisibleRange();
-    const moved = el.scrollLeft !== lastScrollLeftRef.current; // only count horizontal scroll (vertical track-switch doesn't count)
+    const moved = el.scrollLeft !== lastScrollLeftRef.current;
     lastScrollLeftRef.current = el.scrollLeft;
-    if (performance.now() < progScrollUntilRef.current) return; // programmatic scroll, ignore
-    if (playing && moved) followRef.current = false; // user horizontal manual scroll during playback -> stop following
+    if (performance.now() < progScrollUntilRef.current) return;
+    if (playing && moved) followRef.current = false;
   };
 
-  // Representative kind per track (take that track's first block); track 0 = video
   const trackKind = (track: TimelineLaneKey): BlockKind | 'video' => {
     if (track === 0) return 'video';
     const nativeId = visualTrackId(track);
@@ -1165,14 +995,9 @@ function StudioTimelineImpl({
   };
 
   const step = rulerStep(pps);
-  // Only the ticks inside the (overscanned) visible window: an hour-long recording zoomed in has
-  // thousands, and the timeline re-renders on every gesture.
   const firstTick = Math.max(0, Math.floor(visibleRange.startSec / step));
   const lastTick = Math.min(Math.floor(dur / step), Math.ceil(visibleRange.endSec / step));
 
-  // The primary narrative uses the taller scene-rail presentation when it has video. Its row is not
-  // anchored: all native track types share the document's presentation order below. Visual stack
-  // order remains separate and only determines compositing among visual-output tracks.
   const visualTracks = useMemo(
     () => (trackStates ?? []).filter((track) =>
       track.type !== 'audio'
@@ -1185,8 +1010,6 @@ function StudioTimelineImpl({
   );
   const sceneRail = hasVideoLane || visualTracks.some((track) => (track.clips?.length ?? 0) > 0);
   const H0 = sceneRail ? SCENE_H : ROW_H;
-  // V2 graphics lanes are native identities and published empty lanes are pruned automatically.
-  // Legacy hosts without trackStates retain the blocks-derived fallback.
   const overlayTracks = useMemo(() => {
     const set = new Set<number>();
     for (const track of trackStates ?? []) {
@@ -1223,8 +1046,6 @@ function StudioTimelineImpl({
     }
     return out;
   }, [pps, sourcePeaks, visualTracks]);
-  // Sentence captions get their own lane. Their copy follows the transcript; either display edge can
-  // be trimmed directly while the engine keeps the result anchored to the same source words.
   const captionBlocks = useMemo(
     () => comp.blocks.filter(isSentenceCaption).sort((a, b) => a.startSec - b.startSec),
     [comp.blocks],
@@ -1304,14 +1125,8 @@ function StudioTimelineImpl({
       ? VISUAL_SCENE_H
       : ROW_H;
   };
-  // Mixed-height layout: detached video lanes are a compact version of the primary rail, while
-  // graphics/caption lanes stay smaller still.
-  // Deriving every top from the preceding lane avoids the old fixed-ROW_H assumption that made a
-  // taller visual lane overlap the rows below it.
   const rowTops = new Map<TimelineLaneKey, number>();
   let rowCursor = 0;
-  // The transition lane sits right under the story spine and shifts every lane below it.
-  // Only once there is a transition: an empty lane is just a placeholder row (they are added from the panel).
   const showTransitionLane = !!onChangeTransition && !!transitions?.length && displayTracks.includes(0) && dur > 0;
   const TRANSITION_ROW_H = Math.max(18, Math.round(ROW_H * 0.62));
   let transitionLaneTop = 0;
@@ -1389,20 +1204,15 @@ function StudioTimelineImpl({
   };
   const newVisualTargetForDocumentIndex = (indexWish: number): Extract<TimelineVisualDropTarget, { kind: 'visual-new' }> => {
     const slot = Math.max(0, Math.min(nativeDropRows.length, indexWish));
-    const visualRows = nativeDropRows.filter((row) => layerTracks.some((lane) => nativeTrackIdForLane(lane) === row.trackId));
+    const stacked = [...layerTracks, 0 as TimelineLaneKey];
+    const visualRows = nativeDropRows.filter((row) => stacked.some((lane) => nativeTrackIdForLane(lane) === row.trackId));
     const visualSlot = visualRows.filter((row) => row.trackIndex < slot).length;
     const aboveId = visualRows[visualSlot - 1]?.trackId;
     const belowId = visualRows[visualSlot]?.trackId;
-    const above = layerTracks.find((lane) => nativeTrackIdForLane(lane) === aboveId);
-    const below = layerTracks.find((lane) => nativeTrackIdForLane(lane) === belowId);
-    const aboveStack = above == null ? undefined : layerStackOrder(above);
-    const belowStack = below == null ? undefined : layerStackOrder(below);
-    const stackOrder = aboveStack == null
-      ? (belowStack ?? 1) + 1
-      : belowStack == null
-        ? (aboveStack > 1 ? (aboveStack + 1) / 2 : aboveStack - 1)
-        : (aboveStack + belowStack) / 2;
-    return { kind: 'visual-new', stackOrder, slot };
+    const above = stacked.find((lane) => nativeTrackIdForLane(lane) === aboveId);
+    const below = stacked.find((lane) => nativeTrackIdForLane(lane) === belowId);
+    const stackOf = (lane: TimelineLaneKey) => (lane === 0 ? primaryTrack?.stackOrder ?? 0 : layerStackOrder(lane));
+    return { kind: 'visual-new', stackOrder: stackBetween(above == null ? undefined : stackOf(above), below == null ? undefined : stackOf(below)), slot };
   };
   const visualInsertionLineTop = (indexWish: number) => {
     const index = Math.max(0, Math.min(nativeDropRows.length, indexWish));
@@ -1413,8 +1223,6 @@ function StudioTimelineImpl({
     return above ? above.top + above.height : 0;
   };
   const primarySpans = sceneSpans.map((span) => ({ id: span.shot.id, startSec: span.start, endSec: span.end }));
-  /** NLE-style hit testing: dropping on a row means that exact physical row and uses overwrite
-   * semantics. Only dropping in the gap creates a new row. */
   const visualMoveTargetAt = (
     clientY: number,
     allowPrimary: boolean,
@@ -1430,7 +1238,6 @@ function StudioTimelineImpl({
       y,
       VISUAL_SCENE_H,
       compatibleIds,
-      protectedTrackIds,
     );
     if (target?.kind === 'new-track') return newVisualTargetForDocumentIndex(target.newTrackIndex);
     if (target?.kind === 'existing-track') {
@@ -1440,8 +1247,6 @@ function StudioTimelineImpl({
       }
     }
 
-    // An external asset has no source lane to clamp back to. Give it a typed lane at the physical
-    // row position; internal clip drags never take this fallback.
     const physical = timelineTrackDropTarget(nativeDropRows, y, VISUAL_SCENE_H);
     return newVisualTargetForDocumentIndex(
       physical?.kind === 'new-track' ? physical.newTrackIndex : physical?.trackIndex ?? nativeDropRows.length,
@@ -1457,8 +1262,6 @@ function StudioTimelineImpl({
     return visualMoveTargetAt(event.clientY, assetDragKind === 'video');
   };
 
-  /** Element-track marquee: drag a rectangle over empty element-track space (can span tracks); matched blocks all enter the multi-select set.
-   *  Coordinate base tracksRef; x shares the domain of x(start), y that of rowTop. Pure click = clear selection + move playhead to the click point. */
   const onOverlayPointerDown = (e: React.PointerEvent) => {
     startMarquee(
       e,
@@ -1477,7 +1280,7 @@ function StudioTimelineImpl({
             const br = x(b.startSec + b.durationSec);
             const bt = rowTop(laneForBlock(b)) + 4;
             const bb = bt + (ROW_H - 8);
-            return bl < hi && br > lo && bt < bot && bb > top; // intersect on both timeline x and track y
+            return bl < hi && br > lo && bt < bot && bb > top;
           })
           .map((b) => b.id);
         onBoxSelectBlocks(hit);
@@ -1490,7 +1293,6 @@ function StudioTimelineImpl({
     );
   };
 
-  // Gutter drag-reorder: the dragged row follows via translateY, the target slot draws an insert line, release commits the new display order
   const [trackDrag, setTrackDrag] = useState<{
     track: TimelineLaneKey;
     fromSlot: number;
@@ -1520,10 +1322,8 @@ function StudioTimelineImpl({
       const dy = ev.clientY - sy;
       const center = rowTop(track) + rowH(track) / 2 + dy;
       const others = reorderableTracks.filter((candidate) => candidate !== track);
-      let toIndex = others.filter((candidate) => center > rowTop(candidate) + rowH(candidate) / 2).length;
-      // Nothing lands above the pinned caption lane
-      const captionIdx = others.indexOf(CAP_LANE);
-      if (captionIdx >= 0 && toIndex <= captionIdx) toIndex = captionIdx + 1;
+      const laneOf = (candidate: TimelineLaneKey) => ({ key: candidate, track: trackStates?.find((state) => state.trackId === nativeTrackIdForLane(candidate)), audio: audioTrackId(candidate) != null });
+      const toIndex = laneDropIndex(others.map(laneOf), others.filter((candidate) => center > rowTop(candidate) + rowH(candidate) / 2).length, laneOf(track).audio);
       const before = others[toIndex];
       const after = others[toIndex - 1];
       const toSlot = before != null ? dispIdx.get(before)! : after != null ? dispIdx.get(after)! + 1 : fromSlot;
@@ -1554,8 +1354,6 @@ function StudioTimelineImpl({
     window.addEventListener('pointercancel', up);
   };
 
-  // With primary auto-snap on, horizontal dragging chooses an insertion point and the whole semantic
-  // rail remains packed from zero. Turning it off restores exact free placement (including gaps).
   const [shotDrag, setShotDrag] = useState<{
     from: number;
     startSec: number;
@@ -1564,7 +1362,7 @@ function StudioTimelineImpl({
   } | null>(null);
   const shotDragRef = useRef(shotDrag);
   shotDragRef.current = shotDrag;
-  const shotDragMovedRef = useRef(false); // whether this press became a drag (suppress the subsequent click)
+  const shotDragMovedRef = useRef(false);
   const startShotDrag = (e: React.PointerEvent, from: number) => {
     if (e.button !== 0 || !onMoveShot) return;
     const span = sceneSpans[from];
@@ -1607,10 +1405,6 @@ function StudioTimelineImpl({
   const shotSlipRef = useRef(shotSlip);
   shotSlipRef.current = shotSlip;
   const shotSlipMovedRef = useRef(false);
-  /** Alt-drag on a shot body: slip the source window (which range plays), position/duration
-   *  fixed. Content follows the pointer — dragging RIGHT reveals EARLIER material. Head clamps
-   *  at source zero live; tail clamps live only when the source duration is known from mounted
-   *  peaks (the engine performs the authoritative tail clamp again on commit). */
   const startShotSlip = (e: React.PointerEvent, from: number) => {
     if (e.button !== 0 || !onSlipShot) return;
     const span = sceneSpans[from];
@@ -1644,8 +1438,6 @@ function StudioTimelineImpl({
     );
   };
 
-  // Block cross-track drag uses the same document-row hit target as audio and visual media. Row
-  // bodies stay typed; every boundary can create a graphics track at that exact document index.
   const [blockTrackDrag, setBlockTrackDrag] = useState<{
     id: string;
     startSec: number;
@@ -1655,8 +1447,6 @@ function StudioTimelineImpl({
   const blockTrackDragRef = useRef(blockTrackDrag);
   blockTrackDragRef.current = blockTrackDrag;
   const previewBlockTrackDrag = (next: NonNullable<typeof blockTrackDrag>) => {
-    // Pointer-up can arrive before React paints the last pointer-move. Keep the transaction ref
-    // synchronous so release always commits the exact row/time shown by the final ghost.
     blockTrackDragRef.current = next;
     setBlockTrackDrag(next);
   };
@@ -1671,14 +1461,9 @@ function StudioTimelineImpl({
   const visualTargetTop = (target: TimelineMediaDropTarget) => {
     if (target.kind === 'primary') return rowTop(0) + SCENE_PAD_T;
     if (target.kind === 'visual') return rowTop(visualLaneKey(target.trackId)) + VISUAL_SCENE_PAD_T;
-    // A new-lane ghost always sits below its insertion line. Centering it on the boundary made it
-    // jump upward into the previous row for a few pixels before snapping down again.
     return visualInsertionLineTop(target.slot) + VISUAL_SCENE_PAD_T;
   };
-  // The empty "new lane" strip under the last row only exists while something is being dragged
-  // (an asset in, or a clip/lane moved); at rest the timeline ends at its last track.
   const laneDropActive = dropActive || !!trackDrag || !!shotDrag || !!blockTrackDrag || !!visualClipDrag;
-  // Transition lane drag: live geometry while a block moves or resizes; committed on release.
   const [transitionDrag, setTransitionDrag] = useState<{ id: string; startSec: number; durationSec: number } | null>(null);
   const beginTransitionDrag = (event: React.PointerEvent, item: TimelineTransitionItem, mode: 'move' | 'l' | 'r') => {
     if (event.button !== 0) return;
@@ -1699,7 +1484,6 @@ function StudioTimelineImpl({
       if (Math.abs(move.clientX - x0) > 2) moved = true;
       if (mode === 'move') next = { startSec: clamp(s0 + dt, floor, ceiling - d0), durationSec: d0 };
       else if (item.cut) {
-        // On a cut either edge resizes both sides alike: the handover stays in the middle.
         const at = item.cut.atSec;
         const edge = mode === 'l' ? s0 + dt : s0 + d0 + dt;
         const room = Math.min(MAX_TRANSITION_SEC / 2, at - Math.max(floor, item.cut.minSec), Math.min(ceiling, item.cut.maxSec) - at);
@@ -1721,7 +1505,6 @@ function StudioTimelineImpl({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
-  // Pending generations sit on their target lane; one that needs a new lane gets a temporary row below.
   const pendingPlacements = (pendingRanges ?? []).map((range) => {
     const lane = range.lane.kind === 'block' ? laneForStackOrder(range.lane.trackIndex) : range.lane.kind === 'visual' ? visualLaneKey(range.lane.trackId) : null;
     return lane != null && dispIdx.has(lane)
@@ -1774,8 +1557,6 @@ function StudioTimelineImpl({
 
   return (
     <div className="bg-panel flex max-h-96 min-h-0 flex-col">
-      {/* Scroll area (zoom controls moved to the transport toolbar above). When a panel asset is dragged in, the whole area becomes a drop zone:
-          the drop x is converted to time via secAt (includes scroll/zoom), and workbench inserts an asset block at that time */}
       <div
         ref={scrollRef}
         className={`min-h-0 flex-1 overflow-auto ${dropActive ? 'ring-accent/60 ring-2 ring-inset' : framePickActive ? 'ring-accent/45 ring-1 ring-inset' : ''}`}
@@ -1807,7 +1588,6 @@ function StudioTimelineImpl({
         onDragLeave={
           dropActive
             ? (e) => {
-                // dragleave bubbles from children (fires when dragging over a scene card): only clear the marker when truly leaving the container
                 if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) {
                   setDropHint(null);
                   setGuide(null);
@@ -1839,10 +1619,7 @@ function StudioTimelineImpl({
         }
       >
         <div className="flex" style={{ minWidth: GUTTER + EDGE_PAD * 2 + W }}>
-          {/* Left: track labels (icon + name). Sticky fixed column; z must beat all scrolling content (treatment badge z-30 /
-              playhead z-30 / marquee & "+" z-40), otherwise on horizontal scroll content slides under it but covers the icons */}
           <div className="bg-panel sticky left-0 z-50 shrink-0" style={{ width: GUTTER }}>
-            {/* Corner: sticks with the ruler, and opaque so the track icons scroll UNDER it, not into it */}
             <div className="border-line bg-panel sticky top-0 z-10 border-b" style={{ height: RULER_H }} />
             {hasDirectorScenes && (
               <div className="border-line text-ink-4 flex items-center gap-1 border-b px-2 text-[9px]" style={{ height: DIRECTOR_SCENE_STRIP_H }} title={t('panels.directorPlan')}>
@@ -1882,7 +1659,6 @@ function StudioTimelineImpl({
                       : KIND_META[k];
                 const Icon = meta.icon;
                 const dragging = trackDrag?.track === track;
-                // The caption lane is pinned on top (engine caption-stack): no drag handle for it.
                 const draggable = nativeTrack != null && track !== CAP_LANE;
                 return (
                   <Fragment key={track}>
@@ -1932,7 +1708,6 @@ function StudioTimelineImpl({
 
           <div className="shrink-0" style={{ width: EDGE_PAD }} />
 
-          {/* Right: ruler + tracks + playhead */}
           <div
             ref={contentRef}
             data-timeline-content
@@ -1958,8 +1733,6 @@ function StudioTimelineImpl({
             }}
             onClick={() => {
               if (framePickActive) return;
-              // Click empty space = clear all selection. Interactive parts (shots/chips/ticks/buttons) each stopPropagation,
-              // so what bubbles here is the background. A marquee drag's tail isn't a click (browsers usually don't fire click, but add a safeguard).
               if (marqueeDraggedRef.current || blockMarqueeDraggedRef.current) {
                 marqueeDraggedRef.current = false;
                 blockMarqueeDraggedRef.current = false;
@@ -1968,9 +1741,7 @@ function StudioTimelineImpl({
               onDeselectAll();
             }}
             onMouseMove={(e) => {
-              if (draggingRef.current) return; // during drag onSeek handles it, don't also hover-seek
-              // The slip panel is its own surface: hovering it must not scrub the main preview
-              // (and an already-armed scrub ends so the preview returns to the playhead).
+              if (draggingRef.current) return;
               if (slipPanelRef.current?.contains(e.target as Node)) {
                 endScrubRef.current();
                 return;
@@ -1992,10 +1763,6 @@ function StudioTimelineImpl({
                 if (!a) scrubEnterRef.current = { x: e.clientX, y: e.clientY, ts: performance.now() };
                 else if (performance.now() - a.ts >= 160 && Math.hypot(e.clientX - a.x, e.clientY - a.y) >= 6) {
                   scrubArmedRef.current = true;
-                  // Armed → arm the escape guards too. A single mouseleave is NOT a reliable end-of-hover signal
-                  // (fast flick out of the window / drag hand-offs can skip it — verified on prod: a missed leave
-                  // leaves the preview frozen at the hover moment, captions from the hovered time lingering over
-                  // the resting playhead). Guards are idempotent with onMouseLeave: whoever fires first restores.
                   const host = e.currentTarget as HTMLElement;
                   const guard = (ev: MouseEvent) => {
                     const r = host.getBoundingClientRect();
@@ -2017,19 +1784,17 @@ function StudioTimelineImpl({
                 hoverRaf.current = requestAnimationFrame(() => {
                   hoverRaf.current = 0;
                   const tt = secAt(hoverXRef.current);
-                  hover.set(tt); // hover line, instant feedback
-                  if (scrubArmedRef.current) onScrub(tt); // only follow after armed: at most once per frame, center preview jumps frames
+                  hover.set(tt);
+                  if (scrubArmedRef.current) onScrub(tt);
                 });
             }}
             onMouseLeave={() => endScrubRef.current()}
           >
-            {/* Ruler (click/drag to seek) + major/minor ticks */}
-            {/* Sticky: with enough tracks the area scrolls vertically, and a ruler that scrolls away takes
-                the one thing every other row is read against with it. */}
+            {}
             <div
               className="border-line bg-panel text-ink-4 sticky top-0 z-[45] cursor-ew-resize select-none border-b text-[9px]"
               style={{ height: RULER_H }}
-              onClick={(e) => e.stopPropagation()} // dragging the ruler to seek doesn't clear selection
+              onClick={(e) => e.stopPropagation()}
               onPointerDown={onRulerPointerDown}
             >
               {framePickActive && (
@@ -2048,7 +1813,6 @@ function StudioTimelineImpl({
                   <div key={i} className="absolute bottom-0 top-0" style={{ left: x(s) }}>
                     <div className="bg-line absolute bottom-0 left-0 w-px" style={{ height: 6 }} />
                     <span className="text-ink-4 absolute left-1 top-0.5 tabular-nums">{fmtTick(s)}</span>
-                    {/* Minor tick (half cell) */}
                     {x(step) >= 40 && <div className="bg-line/60 absolute bottom-0 w-px" style={{ left: x(step) / 2, height: 3 }} />}
                   </div>
                 );
@@ -2057,9 +1821,7 @@ function StudioTimelineImpl({
 
             {hasDirectorScenes && <DirectorSceneStrip scenes={directorScenes} pps={pps} onSeek={onSeek} />}
 
-            {/* Track background area (hosts all rows) */}
             <div ref={tracksRef} className="relative" style={{ height: tracksHeight }}>
-              {/* Row background */}
               {displayTracks.map((track) => (
                 <div
                   key={`bg${track}`}
@@ -2070,8 +1832,6 @@ function StudioTimelineImpl({
                   style={{ top: rowTop(track), height: rowH(track) }}
                   onPointerDown={(e) => {
                     if (e.target !== e.currentTarget) return;
-                    // Audio blank space seeks without starting a visual marquee. Visual rows keep the
-                    // existing marquee gesture; the primary rail owns its own scene gesture below.
                     if (audioTrackId(track)) {
                       onSelectAudio?.(null);
                       onSeek(secAt(e.clientX));
@@ -2083,14 +1843,12 @@ function StudioTimelineImpl({
                   }}
                 />
               ))}
-              {/* Element-track marquee rectangle (can span tracks, includes y bounds) */}
               {blockMarquee && (
                 <div
                   className="pointer-events-none absolute z-40 rounded-sm border border-sky-400 bg-sky-400/15"
                   style={{ left: blockMarquee.l, top: blockMarquee.t, width: Math.max(1, blockMarquee.r - blockMarquee.l), height: Math.max(1, blockMarquee.b - blockMarquee.t) }}
                 />
               )}
-              {/* Track reorder insert line (during gutter drag) */}
               {trackDrag && trackDrag.toSlot !== trackDrag.fromSlot && (
                 <div
                   className="bg-accent/90 pointer-events-none absolute left-0 right-0 z-40 h-0.5 rounded"
@@ -2098,19 +1856,14 @@ function StudioTimelineImpl({
                 />
               )}
 
-              {/* Track 0 is persistent document structure: it remains a drop target when empty, like a
-                  conventional NLE. With clips it expands into the scene rail. */}
               <div ref={laneRef} data-main-track onPointerDown={onLanePointerDown} className="absolute left-0 right-0" style={{ top: rowTop(0), height: H0 }}>
-                  {/* An empty primary track is intentional document state, not a missing render. Give it
-                      its own persistent drop affordance instead of deriving a zero-width filmstrip from
-                      a zero-duration filmstrip. It remains presentation-only; dropping still routes through the timeline. */}
                   {sceneSpans.length === 0 && (
                     <div
                       data-empty-main-track-placeholder
                       className={`pointer-events-none absolute ${sceneRail ? 'top-3 bottom-2' : 'inset-y-1'} left-2 flex items-center justify-center overflow-hidden border border-dashed px-3 transition-colors ${TIMELINE_ITEM_RADIUS} ${assetDragging && assetDragKind === 'video' ? 'border-accent/70 bg-accent/10 text-accent-ink' : 'border-line/80 bg-panel/45 text-ink-4'}`}
                       style={{ width: Math.max(220, W - 16) }}
                     >
-                      {/* Sized to the row: the empty story lane is a short row until a video gives it the tall rail. */}
+                      {}
                       <span className="relative mr-2 flex aspect-square h-full max-h-7 shrink-0 items-center justify-center rounded-sm bg-ink/6">
                         <Film size={sceneRail ? 14 : 12} />
                         <Plus size={8} strokeWidth={2.5} className="bg-panel absolute -right-0.5 -bottom-0.5 rounded-full" />
@@ -2120,8 +1873,6 @@ function StudioTimelineImpl({
                       </span>
                     </div>
                   )}
-                  {/* Scene cards (shot clips, semi-transparent so the filmstrip shows through): index + current-scene highlight.
-                      Framing controls belong to the selected video border on the canvas, not the thumbnail. */}
                   {marquee && (
                     <div
                       className="pointer-events-none absolute top-3 bottom-2 z-40 rounded-sm border border-sky-400 bg-sky-400/15"
@@ -2159,14 +1910,13 @@ function StudioTimelineImpl({
                         ? shot.srcEnd + (displayEnd - end) * sourceRate
                         : shot.srcEnd;
                     const shotLen = displayEnd - displayStart;
-                    const gapR = i < sceneSpans.length - 1 ? SHOT_GAP : 0; // hairline gap off the right edge, left edge stays time-accurate
+                    const gapR = i < sceneSpans.length - 1 ? SHOT_GAP : 0;
                     const w = Math.max(8, x(shotLen) - gapR);
                     const dragged = shotDrag?.from === i;
                     return (
                       <div key={shot.id}>
                         <button
                           type="button"
-                          // Card press enters exact-time movement; stopPropagation keeps marquee selection separate.
                           onPointerDown={(e) => {
                             e.stopPropagation();
                             if (e.altKey && onSlipShot) {
@@ -2182,23 +1932,23 @@ function StudioTimelineImpl({
                               return;
                             }
                             if (shotSlipMovedRef.current) {
-                              shotSlipMovedRef.current = false; // tail of a slip drag, not a click
+                              shotSlipMovedRef.current = false;
                               return;
                             }
                             if (shotDragMovedRef.current) {
-                              shotDragMovedRef.current = false; // this is the tail of a clip drag, not a click
+                              shotDragMovedRef.current = false;
                               return;
                             }
                             if (marqueeDraggedRef.current) {
-                              marqueeDraggedRef.current = false; // this is the tail of a marquee drag, not a click
+                              marqueeDraggedRef.current = false;
                               return;
                             }
                             const additive = e.metaKey || e.ctrlKey;
-                            if (!additive) onSeek(secAt(e.clientX)); // single select = select + playhead to click position; multi-select doesn't move the playhead
+                            if (!additive) onSeek(secAt(e.clientX));
                             onSelectShot(shot.id, additive);
                           }}
                           onDoubleClick={(e) => e.stopPropagation()}
-                          aria-label={t('panels.sceneNShotName', { n: i + 1, name: t(TREATMENT_NAME[shot.treatment] ?? shot.treatment) })}
+                          aria-label={t('panels.sceneNShotName', { n: i + 1, name: t(placementName(shot)) })}
                           aria-disabled={!enabled}
                           className={`group/shot bg-ink/10 absolute overflow-hidden text-left ${TIMELINE_ITEM_RADIUS} ${TIMELINE_ITEM_FRAME} ${!enabled ? 'opacity-45 grayscale ' : ''}${
                             dragged ? 'opacity-30 after:outline-1 after:-outline-offset-1 after:outline-white/10' : sel ? 'transition after:outline-1 after:-outline-offset-1 after:outline-accent-ink' : 'transition after:outline-1 after:-outline-offset-1 after:outline-white/10 hover:after:outline-accent/40'
@@ -2229,9 +1979,6 @@ function StudioTimelineImpl({
                               <GalleryHorizontal size={10} />
                             </span>
                           ) : null}
-                          {/* Filmstrip (clipped inside the card: rounded corners / hairline gaps from the card's overflow-hidden).
-                              Externally inserted clip: the main filmstrip is the main video's frames, so pasting it would be wrong — lay down its own extracted frames
-                              (clipStrips, t = clip source time; before frames are extracted, show a dedicated placeholder background) */}
                           {shot.src ? (
                             <div className="pointer-events-none absolute inset-0">
                               {(() => {
@@ -2256,8 +2003,6 @@ function StudioTimelineImpl({
                               {(filmstrip ?? []).length === 0 && <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-accent/20 to-accent/8" />}
                             </>
                           )}
-                          {/* The video's OWN audio, along the card's bottom edge: same dB scale as the music
-                              lane, shifted by this shot's level so muting or ducking a shot shows here too. */}
                           {(() => {
                             const band = sceneWaves.get(shot.id);
                             if (!band) return null;
@@ -2269,8 +2014,7 @@ function StudioTimelineImpl({
                                 preserveAspectRatio="none"
                                 aria-hidden
                               >
-                                {/* same blue as the music lane, and the backing tapers with the fades exactly
-                                    like a lane clip's body — the band IS the shot's audio, shape included */}
+                                {}
                                 <path d={band.body} className="fill-accent/8" />
                                 <path
                                   d={band.wave}
@@ -2279,8 +2023,10 @@ function StudioTimelineImpl({
                               </svg>
                             );
                           })()}
-                          {/* Index number */}
-                          <span className="absolute left-1 top-1 rounded bg-black/55 px-1 text-[9px] font-semibold leading-[14px] text-white">{i + 1}</span>
+                          <span className="absolute left-1 top-1 flex items-center gap-0.5">
+                            <span className="rounded bg-black/55 px-1 text-[9px] font-semibold leading-[14px] text-white">{i + 1}</span>
+                            {shot.filter?.effects?.length ? <span data-clip-effects className="flex size-3.5 items-center justify-center rounded-sm bg-black/55 text-white"><WandSparkles size={9} /></span> : null}
+                          </span>
                           {(['left', 'right'] as const).map((edge) => (
                             <span
                               key={edge}
@@ -2330,12 +2076,6 @@ function StudioTimelineImpl({
                       </div>
                     );
                   })}
-                  {/* Slip panel: the source as one strip, current window = draggable selection box.
-                      Body drag = slip (same shotSlip ghost as alt-drag; card filmstrip re-windows
-                      live; commit once on release). Edge handles = TRIM (drives the same shotResize
-                      ghost as the card edges, commits through onResizeShot with its ripple rules).
-                      −/+/1x zooms the strip around the window; the view follows the window while
-                      dragging at zoom. Click anywhere = center the window there. */}
                   {slipPanel ? (() => {
                     const span = sceneSpans.find((candidate) => candidate.shot.id === slipPanel);
                     const dur = span ? shotSourceDurations?.get(span.shot.id) : undefined;
@@ -2356,8 +2096,6 @@ function StudioTimelineImpl({
                     winStart = Math.max(0, winStart);
                     winEnd = Math.min(dur, Math.max(winEnd, winStart + minSpanSrc));
                     const W = Math.max(240, Math.min(960, x(visibleRange.endSec - visibleRange.startSec) - 24));
-                    // DEFAULT view (slipView null): timeline scale — panel pps equals the track's
-                    // pps — centred on the current window.
                     let zoom: number;
                     let viewStart: number;
                     if (slipView) {
@@ -2374,9 +2112,6 @@ function StudioTimelineImpl({
                     const viewLen = dur / zoom;
                     const viewEnd = viewStart + viewLen;
                     slipPanelGeomRef.current = { dur, W, zoom, viewStart, viewLen };
-                    // Fixed positioning floats the panel ABOVE the timeline, horizontally centred
-                    // in the visible timeline area and clamped to the viewport — card-anchored
-                    // placement kept computing off-screen once the card sat near an edge.
                     const hostRect = scrollRef.current?.getBoundingClientRect();
                     if (!hostRect) return null;
                     const SLIP_PANEL_H = 100;
@@ -2388,8 +2123,6 @@ function StudioTimelineImpl({
                     const panelPps = W / viewLen;
                     const tileW = 40;
                     const tiles = stripTiles(strip, viewStart, viewEnd, Math.max(0.05, tileW / panelPps), panelPps);
-                    // In-flight drags must read the LATEST view (followView/zoom shift it
-                    // mid-gesture), so pointer→seconds mapping goes through the geometry mirror.
                     const viewNow = () => {
                       const geom = slipPanelGeomRef.current;
                       return geom
@@ -2500,8 +2233,6 @@ function StudioTimelineImpl({
                           style={{ width: W, touchAction: 'none' }}
                           onPointerDown={(e) => {
                             const box = e.currentTarget.getBoundingClientRect();
-                            // Pressing INSIDE the window drags it relatively (no recentering
-                            // jump); pressing outside jumps the window centre to the press.
                             const pressSec = secAtPanel(e.clientX, box);
                             const winStartNow = span.shot.srcStart
                               + (shotSlipRef.current?.shotId === span.shot.id ? shotSlipRef.current.deltaSec : 0);
@@ -2533,9 +2264,6 @@ function StudioTimelineImpl({
                           <div className="pointer-events-none absolute inset-y-0 right-0 bg-black/50" style={{ width: Math.min(W, Math.max(0, W - pxOf(winEnd))) }} />
                           <div className="ring-accent absolute inset-y-0 cursor-grab rounded ring-2 active:cursor-grabbing" style={{ left: pxOf(winStart), width: Math.max(6, pxOf(winEnd) - pxOf(winStart)) }} />
                         </div>
-                        {/* Trim handles live OUTSIDE the strip's overflow-hidden so a window at the
-                            view edge keeps them grabbable (they may overhang the strip by 3px);
-                            an endpoint scrolled out of the zoomed view hides its handle. */}
                         {onResizeShot ? (
                           <>
                             {pxOf(winStart) >= -4 && pxOf(winStart) <= W + 4 ? (
@@ -2562,9 +2290,6 @@ function StudioTimelineImpl({
                   })() : null}
               </div>
 
-              {/* Native visual media lanes. They are separate from the semantic primary rail and from
-                  HTML graphics tracks, so visual clips can overlap the talking head/components without
-                  forcing either lane to ripple. */}
               {visualTracks.flatMap((track) => (track.clips ?? []).map((clip) => {
                 const live = visualClipDrag?.clipId === clip.clipId ? visualClipDrag : null;
                 const liveResize = visualClipResize?.clipId === clip.clipId ? visualClipResize : null;
@@ -2674,6 +2399,9 @@ function StudioTimelineImpl({
                         <path d={waveBand.wave} fill="currentColor" />
                       </svg>
                     )}
+                    {clip.effects && width > 22 && (
+                      <span data-clip-effects className="pointer-events-none absolute left-1 top-1 flex size-3.5 items-center justify-center rounded-sm bg-black/55 text-white"><WandSparkles size={9} /></span>
+                    )}
                     {clip.kind === 'image' && width > 46 && (
                       <span className="pointer-events-none absolute bottom-1 left-1 max-w-[calc(100%-8px)] truncate rounded bg-black/55 px-1 text-[9px] text-white">
                         {clip.label || t('panels.image')}
@@ -2723,9 +2451,6 @@ function StudioTimelineImpl({
                 );
               }))}
 
-              {/* NLE-style internal drag: the source stays faint in place and a separate ghost
-                  follows the pointer. A new lane is represented by one insertion line, never a
-                  temporary row that shifts every track underneath the gesture. */}
               {activeVisualGhost?.target.kind === 'visual-new' && (
                 <div
                   className="bg-amber-400 pointer-events-none absolute left-0 right-0 z-50 h-0.5 -translate-y-1/2 rounded-full shadow-[0_0_6px_rgba(251,191,36,0.65)]"
@@ -2733,8 +2458,6 @@ function StudioTimelineImpl({
                 />
               )}
               {activeVisualGhost && (() => {
-                // The preview belongs to the pointer, not the destination. It keeps its source size
-                // and free y throughout the gesture; only the committed document snaps into a lane.
                 const ghostHeight = activeVisualGhost.ghostHeight;
                 const ghostFilmHeight = activeVisualGhost.kind === 'video' ? ghostHeight - SCENE_WAVE_H : ghostHeight;
                 const ghostWidth = Math.max(20, x(activeVisualGhost.durationSec));
@@ -2802,7 +2525,6 @@ function StudioTimelineImpl({
                 );
               })()}
 
-              {/* Overlay element chip: type icon + label + time when selected; whole-block drag + trim at both ends */}
               {comp.blocks.map((b) => {
                 const track = laneForBlock(b);
                 const btd = blockTrackDrag?.id === b.id ? blockTrackDrag : null;
@@ -2815,12 +2537,8 @@ function StudioTimelineImpl({
                 const displayDurationSec = Math.max(0, Math.min(trim?.durationSec ?? b.durationSec, surfaceDur - displayStartSec));
                 const left = x(displayStartSec);
                 const width = Math.max(16, x(displayDurationSec));
-                // Sentence captions don't enter the timeline: captions are a pure computed output of the script (edited from the script panel / caption panel);
-                // a row of chips that follow the transcript and can't be dragged or trimmed is just noise
                 if (isSentenceCaption(b)) return null;
                 if (displayDurationSec <= 0) return null;
-                // During cross-track drag the chip follows an exact physical lane identity. stackOrder
-                // is render z only and cannot identify a lane when two imported tracks share a value.
                 const crossing = !!btd && (btd.gap != null || btd.to !== track);
                 const top = btd?.gap != null
                   ? btd.gap.top + 4
@@ -2832,22 +2550,21 @@ function StudioTimelineImpl({
                     data-block-selection-keep={sel ? '' : undefined}
                     className={`group absolute overflow-hidden ${TIMELINE_ITEM_RADIUS} ${TIMELINE_ITEM_FRAME} ${disabledClipIds?.has(b.id) ? 'opacity-45 grayscale ' : ''}${crossing ? 'z-40 shadow-lg brightness-110' : 'transition'} after:outline-1 after:-outline-offset-1 ${sel ? meta.chipSel : meta.chip}`}
                     style={{ left, width, top, height: ROW_H - 8 }}
-                    onClick={(e) => e.stopPropagation()} // chip is selected via pointer; block bubbling so the background doesn't clear it
+                    onClick={(e) => e.stopPropagation()}
                     onDoubleClick={(e) => {
                       e.stopPropagation();
-                      onSelect(b.id); // positioning was already done by the single click (stop where you clicked); double-click no longer jumps to the block start
+                      onSelect(b.id);
                     }}
                     onPointerDown={(e) => {
                       e.stopPropagation();
-                      const additive = e.metaKey || e.ctrlKey; // Cmd/Ctrl multi-select
-                      const at = secAt(e.clientX); // time at press point: on click the playhead stops here
+                      const additive = e.metaKey || e.ctrlKey;
+                      const at = secAt(e.clientX);
                       const grab = at - b.startSec;
                       drag(
                         e,
                         (cx, cy) => {
                           if (additive) return;
                           const startSec = snap(Math.max(0, secAt(cx) - grab), [b.startSec, b.startSec + b.durationSec]);
-                          // Vertical: a row's core band = snap to row; a row gap (including the scene track's lower edge / caption lane's sides) = new-track insert position
                           if (!onMoveBlockTrack) {
                             previewBlockTrackDrag({ id: b.id, startSec, to: track, gap: null });
                             return;
@@ -2860,7 +2577,6 @@ function StudioTimelineImpl({
                             y,
                             ROW_H,
                             graphicsTrackIds,
-                            protectedTrackIds,
                           );
                           if (!target || (!onMoveBlockNewTrack && target.kind === 'new-track')) {
                             const prev = blockTrackDragRef.current?.id === b.id ? blockTrackDragRef.current : null;
@@ -2895,10 +2611,9 @@ function StudioTimelineImpl({
                             return;
                           }
                           if (additive) {
-                            onSelectBlock(b.id, true); // toggle in/out of the multi-select set, don't move the playhead
+                            onSelectBlock(b.id, true);
                             return;
                           }
-                          // Click = select + playhead to the exact clicked position (stage shows that moment directly)
                           onSeek(at);
                           onSelectBlock(b.id, false);
                         },
@@ -2914,7 +2629,6 @@ function StudioTimelineImpl({
                         </span>
                       )}
                     </div>
-                    {/* Left trim */}
                     <span
                       onPointerDown={(e) => {
                         e.stopPropagation();
@@ -2935,7 +2649,6 @@ function StudioTimelineImpl({
                       }}
                       className={`absolute inset-y-0 left-0 w-1.5 cursor-ew-resize ${TIMELINE_ITEM_EDGE_RADIUS.left} ${trimHandleClass(sel, meta.handle)}`}
                     />
-                    {/* Right trim */}
                     <span
                       onPointerDown={(e) => {
                         e.stopPropagation();
@@ -2965,7 +2678,6 @@ function StudioTimelineImpl({
                 );
               })}
 
-              {/* New-track horizontal insert line (when a block is dragged into a row gap): rides the center of the gap between two rows */}
               {blockTrackDrag?.gap != null && (
                 <div
                   className="bg-accent pointer-events-none absolute left-0 z-40 h-0.5 rounded-full shadow"
@@ -2973,7 +2685,6 @@ function StudioTimelineImpl({
                 />
               )}
 
-              {/* Caption lane: click selects/jumps; either edge trims the display window without changing copy. */}
               {hasCaptions &&
                 captionBlocks.map((b) => {
                   const preview = captionResize?.id === b.id ? captionResize : b;
@@ -2992,7 +2703,7 @@ function StudioTimelineImpl({
                       style={{ left: x(preview.startSec), width, top: rowTop(captionLane) + 4, height: ROW_H - 8 }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onSelectBlock(b.id, false); // picking a concrete caption on the timeline selects it (the one place that sets caption selection outside the stage)
+                        onSelectBlock(b.id, false);
                         onSeek(secAt(e.clientX));
                       }}
                     >
@@ -3060,8 +2771,6 @@ function StudioTimelineImpl({
                   );
                 })}
 
-              {/* One component per native audio track. Gesture state stays local so waveform dragging
-                  does not re-render the full timeline, while vertical release carries the real track id. */}
               {audioDropTarget?.kind === 'new-track' && (
                 <div
                   className="bg-amber-400 pointer-events-none absolute left-0 right-0 z-50 h-0.5 -translate-y-1/2 rounded-full shadow-[0_0_6px_rgba(251,191,36,0.65)]"
@@ -3097,14 +2806,12 @@ function StudioTimelineImpl({
                 />
               ))}
 
-              {/* Snap alignment guide (when a drag hits a cut point / whole second / adjacent block edge / playhead) */}
               {guide != null && (
                 <div className="pointer-events-none absolute top-0 bottom-0 z-40" style={{ left: x(guide) }}>
                   <div className="absolute top-0 bottom-0 w-px bg-accent/90" style={{ boxShadow: '0 0 6px color-mix(in srgb, var(--color-accent) 55%, transparent)' }} />
                 </div>
               )}
 
-              {/* Asset drop plan: exact x, explicit target lane, and explicit normal/Ripple mode. */}
               {dropActive && dropHint != null && (() => {
                 const mediaTarget = typeof dropHint.target === 'object' ? dropHint.target : null;
                 const newLane = mediaTarget?.kind === 'visual-new' ? mediaTarget : null;
@@ -3147,14 +2854,12 @@ function StudioTimelineImpl({
                 );
               })()}
 
-              {/* External clip insert in progress (download/upload/reading duration): show a badge at the drop point so it doesn't look like the drag did nothing */}
               {showTransitionLane && (
                 <div data-transition-lane className="absolute left-0 right-0" style={{ top: transitionLaneTop, height: TRANSITION_ROW_H }}>
                   {(transitions ?? []).map((item) => {
                     const live = transitionDrag?.id === item.id ? transitionDrag : { startSec: item.startSec, durationSec: item.endSec - item.startSec };
                     const selected = selectedTransitionId === item.id;
                     const width = x(live.startSec + live.durationSec) - x(live.startSec);
-                    // Below this the label gives way to the type's icon alone.
                     const roomy = width >= 56;
                     const TransitionGlyph = transitionIcon(item.effect);
                     return (
@@ -3205,11 +2910,8 @@ function StudioTimelineImpl({
 
             </div>
 
-            {/* Hover vertical line (spans ruler + tracks; center preview jumps to that frame in sync). */}
             <TimelineHoverLine hover={hover} pps={pps} framePick={framePickActive} />
 
-            {/* Playhead: spans ruler + tracks, bright line + top dot (subscribes to the playhead store, only this component moves each frame).
-                Not drawn on an empty project — a red line hanging on empty tracks looks broken */}
             {(hasVideoLane || comp.blocks.length > 0 || audioClips.length > 0) && <PlayheadCursor pps={pps} onPointerDown={onPlayheadPointerDown} />}
           </div>
           <div className="shrink-0" style={{ width: EDGE_PAD }} />

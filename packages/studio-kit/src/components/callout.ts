@@ -1,13 +1,3 @@
-/**
- * callout — a spoken punchline made visible.
- *
- * Variants:
- *  - poster   typographic poster: ONE keyword set huge with an accent sweep
- *             underneath, support line small and offset. The default.
- *  - quote    an editorial pull-quote: oversized quotation mark, the line, a
- *             attribution row with a hairline.
- *  - stamp    a verdict: accent-ringed stamp with a short word, reason beneath.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -32,8 +22,6 @@ export function renderCallout(id: string, raw: unknown, ctx: RenderCtx): RenderR
   const cjk = isCjk(ctx.lang);
 
   const innerW = ctx.box.w - s.pad * 2;
-  // Wrapping fit: the punchline may break into lines — size it so the WHOLE
-  // wrapped block (plus support row and variant chrome) fits the box height.
   const supportH = p.support ? s.label * 1.5 + s.gap : 0;
   const chromeH = p.variant === 'quote' ? s.hero * 0.5 + s.gap : p.variant === 'stamp' ? s.gap * 2.6 : s.gap * 0.5;
   const innerH = Math.max(s.head, ctx.box.h - s.pad * 2 - supportH - chromeH);
@@ -41,7 +29,7 @@ export function renderCallout(id: string, raw: unknown, ctx: RenderCtx): RenderR
 
   const onCard = p.surface === 'card';
   const shadow = onCard ? '' : 'text-shadow:var(--sk-ink-shadow, 0 2px 18px rgb(0 0 0 / 0.4));';
-  const panel = surfaceCss(p, s); // background / outline / corners are the component's own props
+  const panel = surfaceCss(p, s);
 
   const shared = `
 #${id} .wrap{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;padding:${s.pad}px;${panel}color:${inkOn(p)};font-family:${tk('--sk-font-head')};}

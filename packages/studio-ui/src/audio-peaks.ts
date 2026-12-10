@@ -1,11 +1,5 @@
 const binCount = (durationSec: number) => Math.min(30000, Math.max(200, Math.round(durationSec * 100)));
 
-/**
- * The same envelope built while the audio is read, for a recording too long to hold decoded:
- * `frames` is the track's whole length, known before its first sample, and each piece raises the
- * bins it covers. Only the bins are kept. Every sample is looked at, so a bin is never lower than
- * the one peaksOf finds by sampling.
- */
 export function peakReader(frames: number, sampleRate: number) {
   const n = binCount(frames / sampleRate);
   const peaks = new Float32Array(n);
@@ -15,7 +9,6 @@ export function peakReader(frames: number, sampleRate: number) {
   let binEnd = Math.floor(step);
   return {
     peaks,
-    /** The next samples of the track, one array per channel. */
     push(channels: readonly Float32Array[]) {
       const ch0 = channels[0];
       if (!ch0) return;
@@ -29,7 +22,6 @@ export function peakReader(frames: number, sampleRate: number) {
   };
 }
 
-/** Peak envelope of decoded audio at ~100 bins per second (the timeline waveform's resolution). */
 export function peaksOf(buf: AudioBuffer): Float32Array {
   const n = binCount(buf.duration);
   const ch0 = buf.getChannelData(0);
@@ -40,7 +32,6 @@ export function peaksOf(buf: AudioBuffer): Float32Array {
     const a = Math.floor(i * step);
     const b = Math.min(ch0.length, Math.floor((i + 1) * step));
     let peak = 0;
-    // stride-sample long windows: a 5-minute track has ~1M samples per bucket, full scan is wasteful
     const stride = Math.max(1, Math.floor((b - a) / 400));
     for (let j = a; j < b; j += stride) {
       const v = Math.max(Math.abs(ch0[j]!), Math.abs(ch1[j]!));

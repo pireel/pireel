@@ -1,28 +1,9 @@
 'use client';
 
-/**
- * The timeline drawn on canvas.
- *
- * The DOM timeline (studio-timeline.tsx) keeps an element per clip: a 44-minute talk is 1,574
- * clips and 9,000 elements, of which 300 are on screen, and every click re-rendered and laid out
- * all of them. Here a frame paints what the window shows and a margin either side, and the pointer
- * finds what it is over by looking it up in the layout, so the cost of a gesture follows the screen.
- *
- * Two canvases, both wider than the visible lanes and both scrolled by the browser like any content:
- * the clips, repainted only when they change or the window nears the painted edge (scrolling within
- * it runs no script, so it stays smooth while the page is busy), and over them a layer for what
- * follows the pointer or the clock (playhead, hover and snap lines, ghosts), which is a few strokes.
- *
- * Chosen by `timelineRenderer()` while it is checked against the DOM timeline. In place: the picture of every lane, scrolling,
- * zoom, seeking on the ruler, dragging the playhead, hover preview, frame picking, selecting,
- * following the playhead, moving and trimming video, media, graphics, captions and audio, audio
- * fades and mute, slipping a shot, carrying a clip to another lane, moving and resizing
- * transitions, reordering lanes, marquee selection, dropping assets from a panel, and the slip panel.
- */
 
 import { useClipStrips } from '@pireel/studio-ui/clip-strips-store';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Film, GalleryHorizontal, Music, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeftRight, Diamond, Film, GalleryHorizontal, Music, Volume2, VolumeX, WandSparkles } from 'lucide-react';
 import { AUDIO_FADE_MAX_SEC, type BlockKind, MAX_TRANSITION_SEC, audioClipDefaults, audioClipWindow, audioTrimPatch, totalDuration } from '@pireel/studio-engine/composition';
 import { type FilmstripSourceRange, filmstripSourceRangeForTimelineWindow } from '@pireel/studio-ui/media';
 import { blockDisplayTitle } from './block-display-title';
@@ -34,8 +15,8 @@ import type { StudioTimelineProps } from './studio-timeline';
 import type { TimelineInsertMode, TimelineMediaDropTarget } from './timeline-asset-drop';
 import { audioChip, audioZoneAt } from './timeline-canvas/audio-chip';
 import { type TimelineItem, type TimelineLane, audioTrackIdOf, itemBox, itemsBetween, liveKey, timelineLayout, visualTrackIdOf } from './timeline-canvas/layout';
-import { type TimelinePaintState, emptyLiveEdit, originX, paintOverlay, paintTimeline, tracksY } from './timeline-canvas/paint';
-import { type AudioMoveTarget, type BlockMoveTarget, audioMoveTarget, blockMoveTarget, dropRows, edgeAt, insertionLineTop, slipButtonBox, visualMoveTarget } from './timeline-canvas/targets';
+import { type MotionMarkBox, type TimelinePaintState, emptyLiveEdit, originX, paintOverlay, paintTimeline, tracksY } from './timeline-canvas/paint';
+import { type AudioMoveTarget, type BlockMoveTarget, audioMoveTarget, blockMoveTarget, captionLane, dropRows, edgeAt, insertionLineTop, laneDropIndex, slipButtonBox, visualMoveTarget } from './timeline-canvas/targets';
 import { type SlipPanelLive, TimelineSlipPanel } from './timeline-slip-panel';
 import { transitionIcon } from './transition-icons';
 import { type TimelineColors, readTimelineColors } from './timeline-canvas/theme';
@@ -44,28 +25,22 @@ import { MuteToggle, VisibilityToggle } from './timeline-track-toggles';
 import { CAP_LANE, EDGE_PAD, GUTTER, MAX_PPS, MIN_DUR, MIN_PPS, TIMELINE_METRICS, packedPrimaryPlacement, quantizeTimelineFrameSecond, timelinePointerSecond, timelineResizeSurfaceDuration, timelineSourceResizeEnd } from './timeline-utils';
 
 const BLOCK_KINDS = Object.keys(KIND_META) as BlockKind[];
-/** Topmost first: what a press lands on where items overlap. */
 const HIT_ORDER = ['transition', 'audio', 'caption', 'block', 'visual', 'shot'] as const;
 const PLAYHEAD_GRAB_PX = 8;
 const EDGE_SCROLL_PX = 44;
 const IMAGE_CACHE_MAX = 900;
-/** How much of the lanes is painted beyond each side of the window, as a share of its width. */
 const OVERSCAN = 0.75;
-/** The widest a canvas is made, in device px (well inside every browser's limit). */
 const MAX_CANVAS_PX = 8192;
-/** The strip under the last lane where a dragged clip makes a new one, while a project has no audio lane to end on. */
 const NEW_LANE_ZONE_H = 38;
 type ItemOf<K extends TimelineItem['kind']> = Extract<TimelineItem, { kind: K }>;
 type Edge = 'left' | 'right';
 type SnapLock = { edge: 'start' | 'end'; point: number } | null;
-/** Small glyphs the canvas draws, as the page would: the icon, and the theme colour it takes. */
 const GLYPHS = [
   ['audio', Music, 'accentInk'], ['audio-muted', VolumeX, 'ink4'], ['sound-on', Volume2, 'ink3'], ['sound-off', VolumeX, 'ink3'], ['drop-audio', Music, 'accentInk'],
-  ['spine-empty', Film, 'ink4'], ['spine-drop', Film, 'accentInk'], ['slip', GalleryHorizontal, 'white'],
+  ['spine-empty', Film, 'ink4'], ['spine-drop', Film, 'accentInk'], ['slip', GalleryHorizontal, 'white'], ['effects', WandSparkles, 'white'], ['motion', Diamond, 'white'],
 ] as const;
 
 export function StudioTimelineCanvas(props: StudioTimelineProps) {
-  // What only a frame reads (selection, thumbnails, peaks) is taken from `props` when it is painted.
   const {
     comp, density = 'comfortable', videoPlacements, timelineDurationSec, playing, locateSignal, locateNear, pps, onPps, minPps = MIN_PPS, fitSignal = 0, snapEnabled = true,
     framePickActive = false, framePickFps = 30, onPickFrame, onSeek, onScrub, onSelectShot, onSelectBlock, onDeselectAll,
@@ -74,12 +49,11 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     onSelectAudio, onOpenMusicPanel, onFilmstripDemandChange,
     transitions, onSelectTransition, onChangeTransition, pendingRanges, assetDragKind, shotSourceDurations,
     onMoveShot, onResizeShot, onSlipShot, onSlipPreview, onMoveBlock, onResizeBlock, onResizeCaption, onMoveBlockTrack, onMoveBlockNewTrack,
-    onMoveVisualClip, onResizeVisualClip, onBoxSelectShots, onBoxSelectBlocks, disabledClipIds,
+    onMoveVisualClip, onResizeVisualClip, onBoxSelectShots, onBoxSelectBlocks, disabledClipIds, onOpenClipMotion,
     onMoveAudio, onTrimAudio, onFadeAudio, onToggleAudioClipMute, onReorderTracks,
-    assetDragging, onDropAsset, onDropAssetClip, onDropAssetAudio, directorScenes,
+    assetDragging, onDropAsset, onDropAssetClip, onDropAssetAudio, directorScenes, onClipContextMenu,
   } = props;
   const dropActive = !!assetDragging && !!assetDragKind;
-  // The director strip (an admin view) lies between the ruler and the lanes, over the canvas.
   const topInset = directorScenes?.length ? DIRECTOR_SCENE_STRIP_H : 0;
   const M = TIMELINE_METRICS[density];
   const dur = timelineDurationSec ?? totalDuration(comp);
@@ -89,39 +63,30 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
   }), [comp, M, dur, videoPlacements, trackStates, transitions, onChangeTransition, pendingRanges, assetDragKind]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  /** The clips' canvas, and over it the one the pointer meets. */
   const baseRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const iconsRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState({ width: 0, height: 0 });
   const [colors, setColors] = useState<TimelineColors | null>(null);
-  // A right edge dragged past the end takes the lanes with it; a lifted clip opens room under the last lane.
   const [endResizeSec, setEndResizeSec] = useState<number | null>(null);
   const [lifting, setLifting] = useState(false);
   const surfaceWidth = Math.max(320, timelineResizeSurfaceDuration(dur, pps, endResizeSec ?? undefined) * pps, dur > 0 ? 0 : view.width - EDGE_PAD * 2);
   const tracksHeight = layout.tracksHeight + ((lifting || dropActive) && !layout.lanes.some((lane) => lane.audio) ? NEW_LANE_ZONE_H : 0);
 
-  // What a frame is painted from. Kept in a ref: the pointer, the playhead and scrolling change it
-  // many times a second, and none of that is a reason to render React again.
   const live = useRef({ hoverSec: null as number | null, hoverId: null as string | null, guideSec: null as number | null, dragging: false, edit: emptyLiveEdit() });
   const frameRef = useRef(0);
   const paintRef = useRef<() => void>(() => {});
-  /** What the clips' canvas holds: where its left edge sits in the lanes, how wide it is, and the
-   *  vertical scroll it was painted at. `stale` asks for it to be painted again. */
   const painted = useRef({ anchor: 0, width: 0, scrollTop: 0, stale: true });
-  /** A frame for the layer over the clips only (the playhead moved, the pointer moved). */
+  const motionMarks = useRef(new Map<string, MotionMarkBox>());
   const requestOverlay = useCallback(() => {
     if (!frameRef.current) frameRef.current = requestAnimationFrame(() => { frameRef.current = 0; paintRef.current(); });
   }, []);
-  /** A frame that paints the clips again as well. */
   const requestPaint = useCallback(() => {
     painted.current.stale = true;
     requestOverlay();
   }, [requestOverlay]);
-  // Cleared as well as cancelled: an effect that runs again must be able to ask for a frame.
   useEffect(() => () => { cancelAnimationFrame(frameRef.current); frameRef.current = 0; }, []);
 
-  // Pictures (filmstrip tiles, stills) by address; one arriving asks for another frame.
   const images = useRef(new Map<string, HTMLImageElement>());
   const image = useCallback((url: string): CanvasImageSource | null => {
     const cache = images.current;
@@ -133,14 +98,13 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       entry.onload = requestPaint;
       entry.src = url;
       cache.set(url, entry);
-    } else { // most recently used last
+    } else {
       cache.delete(url);
       cache.set(url, entry);
     }
     return entry.complete && entry.naturalWidth > 0 ? entry : null;
   }, [requestPaint]);
 
-  // Colours follow the theme: read once, and again when the page's theme class changes.
   useEffect(() => {
     const host = scrollRef.current;
     if (!host) return;
@@ -150,7 +114,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     return () => observer.disconnect();
   }, []);
-  // The kind icons are the same components the lane headers use, drawn once per colour into images.
   const [kindIcons, setKindIcons] = useState<Map<BlockKind, HTMLImageElement>>(new Map());
   useEffect(() => {
     const host = iconsRef.current;
@@ -211,14 +174,10 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     const viewWidth = now.view.width;
     const scrollLeft = host.scrollLeft;
     const scrollTop = host.scrollTop;
-    // The canvases cover the window and a margin either side, never more than the lanes themselves
-    // (a canvas past their end would lengthen the scrollbar).
     const lanesWidth = EDGE_PAD * 2 + now.surfaceWidth;
     const margin = Math.max(0, Math.min(Math.round(viewWidth * OVERSCAN), Math.floor((MAX_CANVAS_PX / dpr - viewWidth) / 2)));
     const wanted = Math.max(viewWidth, Math.min(viewWidth + margin * 2, lanesWidth));
     const was = painted.current;
-    // Painted again when something changed, when the window has come within a third of the margin
-    // of what is painted (or the lanes scrolled vertically, which has no margin), or it was resized.
     const reach = margin / 3;
     const covered = scrollLeft >= was.anchor + (was.anchor > 0 ? reach : 0)
       && scrollLeft + viewWidth <= was.anchor + was.width - (was.anchor + was.width < lanesWidth ? reach : 0);
@@ -247,6 +206,7 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       slip: { can: (shotId) => !!p.onSlipShot && (p.shotSourceDurations?.get(shotId) ?? 0) > 0, open: now.slipPanel },
       selectedShots: p.selectedShotIds, selectedBlocks: p.selectedBlockIds, selectedVisualId: p.selectedVisualClipId ?? null,
       selectedAudioId: p.selectedAudioId ?? null, selectedTransitionId: p.selectedTransitionId ?? null, disabledIds: p.disabledClipIds,
+      motionIds: p.motionClipIds, ...(context ? { motionMarks: new Map<string, MotionMarkBox>() } : {}),
       filmstrip: p.filmstrip ?? [], clipStrips: p.clipStripsStore?.get() ?? p.clipStrips ?? {}, sourcePeaks: p.sourcePeaks, audioPeaks: p.audioPeaks,
       mainLive: p.mainLive ?? true, sourceLive: p.srcLive, loadingIds: p.loadingSourceClipIds, image, kindIcon: (kind) => { const icon = now.kindIcons.get(kind); return icon?.complete ? icon : null; },
       icon: (name) => { const glyph = now.glyphs.get(name); return glyph?.complete ? glyph : null; }, audioMute: !!p.onToggleAudioClipMute,
@@ -254,15 +214,14 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     };
     if (context) {
       paintTimeline(context, state);
+      if (state.motionMarks) motionMarks.current = state.motionMarks;
       painted.current = { anchor, width, scrollTop, stale: false };
     }
     paintOverlay(overlayContext, state);
   };
-  // Anything React knows that changed is painted on the next frame; a playhead move only repaints the layer it is on.
   useEffect(requestPaint);
   useEffect(() => playhead.subscribe(requestOverlay), [requestOverlay]);
 
-  // ---- where the pointer is ---------------------------------------------------------------------
   const pointAt = (clientX: number, clientY: number) => {
     const box = canvasRef.current!.getBoundingClientRect();
     const host = scrollRef.current!;
@@ -285,7 +244,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
   };
   const laneAt = (y: number): TimelineLane | null => layout.lanes.find((lane) => y >= lane.top && y <= lane.top + lane.height) ?? null;
 
-  // ---- snapping ---------------------------------------------------------------------------------
   const snapPoints = useMemo(() => timelineSnapPoints(
     dur,
     [...layout.byKind.shot, ...layout.byKind.visual].map((item) => ({ start: item.startSec, end: item.endSec })),
@@ -299,14 +257,12 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     return result;
   };
 
-  /** A clip edge or start: to the nearest clip edge, second or the playhead, its own edges left out. */
   const snap = (second: number, exclude?: readonly number[]) => {
     if (!snapEnabled) { live.current.guideSec = null; return Math.round(second * 100) / 100; }
     const result = snapTimelineSecond(second, snapPoints, { pps, dynamicPoints: [playhead.get()], exclude });
     live.current.guideSec = result.hit;
     return result.second;
   };
-  /** A moved clip snaps by whichever of its two ends is nearer a point, and stays on the end it took. */
   const snapClipStart = (rawStart: number, durationSec: number, exclude: readonly number[], locked: SnapLock): { startSec: number; lock: SnapLock } => {
     if (!snapEnabled) { live.current.guideSec = null; return { startSec: Math.round(rawStart * 100) / 100, lock: null }; }
     const candidate = (edge: 'start' | 'end') => {
@@ -322,8 +278,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     return { startSec: Math.max(0, Math.round((best.result.second - best.offset) * 100) / 100), lock: { edge: best.edge, point: best.result.hit } };
   };
 
-  /** A pointer drag: `onMove` runs at most once a frame, and near either edge of the window the
-   *  timeline keeps scrolling under a still pointer, replaying the move as it goes. */
   const drag = (event: React.PointerEvent, onMove: (clientX: number, clientY: number) => void, onEnd?: (moved: boolean) => void) => {
     event.preventDefault();
     endScrub();
@@ -344,13 +298,12 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
         const push = lastX < leftEdge ? -Math.ceil(((leftEdge - lastX) / EDGE_SCROLL_PX) * 44) : lastX > box.right - EDGE_SCROLL_PX ? Math.ceil(((lastX - (box.right - EDGE_SCROLL_PX)) / EDGE_SCROLL_PX) * 44) : 0;
         if (push) { const before = host.scrollLeft; host.scrollLeft += push; scrolled = host.scrollLeft !== before; }
       }
-      // A gesture that holds clips repaints them; one that only moves the playhead or a marquee does not.
       if (moved && (dirty || scrolled)) { dirty = false; onMove(lastX, lastY); if (live.current.edit.items.size) requestPaint(); else requestOverlay(); }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     const move = (next: PointerEvent) => {
-      if (next.buttons === 0) { end(); return; } // a missed release: finish instead of tracking bare movement
+      if (next.buttons === 0) { end(); return; }
       if (Math.abs(next.clientX - startX) > 3 || Math.abs(next.clientY - startY) > 3) moved = true;
       lastX = next.clientX;
       lastY = next.clientY;
@@ -361,7 +314,7 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
       cancelAnimationFrame(frame);
-      if (moved && dirty) onMove(lastX, lastY); // released between frames: the pointer's true last position
+      if (moved && dirty) onMove(lastX, lastY);
       live.current.guideSec = null;
       live.current.dragging = false;
       requestPaint();
@@ -372,9 +325,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     window.addEventListener('pointercancel', end);
   };
 
-  // ---- hover preview ----------------------------------------------------------------------------
-  // The centre preview follows the pointer only after it has stayed 160 ms and moved 6 px: a cursor
-  // passing through on its way elsewhere must not make the picture jump.
   const scrub = useRef({ enter: null as { x: number; y: number; at: number } | null, armed: false });
   const onScrubRef = useRef(onScrub);
   onScrubRef.current = onScrub;
@@ -385,7 +335,7 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     live.current.hoverId = null;
     if (canvasRef.current) canvasRef.current.style.cursor = '';
     requestPaint();
-    if (wasArmed) onScrubRef.current(null); // back to the playhead
+    if (wasArmed) onScrubRef.current(null);
   }, [requestPaint]);
   useEffect(() => endScrub, [endScrub]);
   useEffect(() => { endScrub(); }, [framePickActive, endScrub]);
@@ -421,16 +371,13 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       live.current.hoverSec = at.sec;
       if (scrub.current.armed) onScrub(at.sec);
     }
-    // The hover line is on the layer over the clips; the clips repaint only when the pointer meets another one.
     if (hoverChanged) requestPaint(); else requestOverlay();
   };
 
-  // ---- pressing a clip --------------------------------------------------------------------------
   type Point = ReturnType<typeof pointAt>;
   const edit = live.current.edit;
   const rows = useMemo(() => dropRows(layout), [layout]);
   const shotsInOrder = useMemo(() => [...layout.byKind.shot].sort((a, b) => a.index - b.index), [layout]);
-  /** The edge a press would trim, for the kinds this host lets be trimmed. */
   const trimEdge = (item: TimelineItem, contentX: number): Edge | null => {
     const can = item.kind === 'shot' ? !!onResizeShot
       : item.kind === 'visual' ? !!onResizeVisualClip
@@ -438,17 +385,10 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       : item.kind === 'block';
     return can ? edgeAt(item, contentX, pps) : null;
   };
-  /**
-   * Whether the pointer is still over the lane a dragged clip came from. The strip that makes a new
-   * lane reaches 10 px into the lanes either side of a boundary, which on a 22 px lane leaves 2 px
-   * that mean "this lane": a clip dragged sideways would land on a new lane by accident. So a clip
-   * keeps its lane until the pointer leaves it.
-   */
   const overHome = (item: TimelineItem, y: number) => {
     const home = layout.laneByKey.get(item.lane);
     return !!home && y >= home.top && y <= home.top + home.height;
   };
-  /** A gesture is over: the picture goes back to the document's. */
   const settle = () => {
     edit.items.clear();
     edit.ghost = null;
@@ -457,7 +397,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     setEndResizeSec(null);
     setLifting(false);
   };
-  /** A press let go where it landed. */
   const click = (item: TimelineItem, at: Point, additive: boolean) => {
     switch (item.kind) {
       case 'shot':
@@ -475,7 +414,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       default: break;
     }
   };
-  /** A video or image lifted off its lane: it stays faint in place while its ghost follows the pointer. */
   const lift = (
     event: React.PointerEvent, item: ItemOf<'shot' | 'visual'>, at: Point, allowPrimary: boolean,
     onDrop: (startSec: number, target: TimelineMediaDropTarget) => void, onClick: () => void,
@@ -495,7 +433,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
         ? (item.kind === 'shot' ? { kind: 'primary' } : { kind: 'visual', trackId: item.trackId })
         : visualMoveTarget(layout, rows, point.tracksYAt, allowPrimary, M.visualSceneH);
       if (target.kind === 'primary' && snapEnabled) {
-        // The story spine stays packed: the pointer picks a place in the order, and the line shows where that starts.
         const packed = packedPrimaryPlacement(primarySpans, item.id, snapped.startSec, durationSec);
         target = { kind: 'primary', insertIndex: packed.index };
         live.current.guideSec = packed.startSec;
@@ -513,14 +450,19 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     });
   };
 
-  /** Whether a point is on a shot's slip button. */
   const onSlipButton = (item: TimelineItem, at: Pick<Point, 'contentX' | 'tracksYAt'>): boolean => {
     if (item.kind !== 'shot' || !onSlipShot || !((shotSourceDurations?.get(item.id) ?? 0) > 0)) return false;
     const box = itemBox(item, pps);
     const button = slipButtonBox({ x: box.left, y: item.top, w: box.width });
     return !!button && at.contentX >= button.x && at.contentX <= button.x + button.size && at.tracksYAt >= button.y && at.tracksYAt <= button.y + button.size;
   };
-  /** What a drag in the slip panel would do, shown on the shot's card and in the preview. */
+  const onMotionMark = (item: TimelineItem, at: Pick<Point, 'contentX' | 'tracksYAt'>): boolean => {
+    const mark = motionMarks.current.get(item.id);
+    if (!mark) return false;
+    const x = at.contentX - itemBox(item, pps).left - mark.dx;
+    const y = at.tracksYAt - item.top - mark.dy;
+    return x >= 0 && x <= mark.size && y >= 0 && y <= mark.size;
+  };
   const slipLive = (item: ItemOf<'shot'>, next: SlipPanelLive | null) => {
     const { shot } = item;
     const key = liveKey(item);
@@ -544,7 +486,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
   };
   const slipShot = slipPanel ? layout.byKind.shot.find((item) => item.id === slipPanel) : undefined;
   const slipSourceSec = slipShot ? shotSourceDurations?.get(slipShot.id) : undefined;
-  // The slip panel draws its strip as elements: while it is open it follows the thumbnails as they arrive.
   const slipStrips = useClipStrips(slipShot ? props.clipStripsStore : undefined);
 
   const pressShot = (event: React.PointerEvent, item: ItemOf<'shot'>, at: Point, edge: Edge | null, additive: boolean) => {
@@ -558,10 +499,9 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     const key = liveKey(item);
     const start = item.startSec;
     const end = item.endSec;
-    const rate = (shot.srcEnd - shot.srcStart) / Math.max(0.001, end - start); // source seconds per timeline second
+    const rate = (shot.srcEnd - shot.srcStart) / Math.max(0.001, end - start);
     if (edge && onResizeShot) {
       onSelectShot(shot.id, false);
-      // The head can open back to the source's first frame; on a packed spine that pushes what follows.
       const sourceFloor = rate > 0 ? start - shot.srcStart / rate : start;
       const previousEnd = shotsInOrder[item.index - 1]?.endSec ?? 0;
       const packedAtStart = Math.abs(previousEnd - start) < 0.001;
@@ -591,8 +531,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       return;
     }
     if (event.altKey && onSlipShot) {
-      // Slip: the card stays put and the footage slides under it, following the pointer, so
-      // dragging right shows earlier material. Kept inside the source at both ends.
       const sourceDurationSec = shotSourceDurations?.get(shot.id) ?? props.sourcePeaks?.get(shot.src ?? 'main')?.durationSec;
       let delta = 0;
       drag(event, (clientX, clientY) => {
@@ -616,7 +554,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     const { clip } = item;
     onSelectVisualClip?.(clip.clipId);
     if (edge && onResizeVisualClip) {
-      // A video cannot be opened past the end of its source; an image has no end to run out of.
       const maximumEndSec = clip.kind === 'video' ? timelineSourceResizeEnd(clip.startSec, clip.endSec, clip.sourceInSec, clip.sourceOutSec, clip.sourceDurationSec) : Number.POSITIVE_INFINITY;
       let latest = edge === 'left' ? clip.startSec : clip.endSec;
       if (edge === 'right') setEndResizeSec(latest);
@@ -663,8 +600,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       });
       return;
     }
-    // The body moves it in time and, across lanes, onto another graphics lane or into a gap, where a
-    // lane is made for it. Over a lane it cannot live on, it keeps the lane it last had.
     const grab = at.sec - block.startSec;
     let held: ({ startSec: number } & BlockMoveTarget) | null = null;
     drag(event, (clientX, clientY) => {
@@ -693,7 +628,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     });
   };
 
-  /** A caption's edges set when it shows; its words and where they come from stay as they are. */
   const pressCaption = (event: React.PointerEvent, item: ItemOf<'caption'>, at: Point, edge: Edge) => {
     if (!onResizeCaption) return;
     const block = item.block;
@@ -719,8 +653,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     });
   };
 
-  // An audio chip: its mute switch, a knee per fade, an edge to trim, and its body to move it in
-  // time or onto another audio lane (or between lanes, where one is made for it).
   const audioZone = (item: ItemOf<'audio'>, at: Point) => audioZoneAt(
     audioChip(item.clip, dur, pps, surfaceWidth / pps), item.top, at.contentX, at.tracksYAt,
     { mute: !!onToggleAudioClipMute, fade: !!onFadeAudio, trim: !!onTrimAudio },
@@ -735,7 +667,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       onToggleAudioClipMute?.(base.id, !base.muted);
       return;
     }
-    /** The chip as a patch would leave it. */
     const show = (patch: Partial<typeof base>, top?: number) => {
       const next = audioClipWindow({ ...base, ...patch }, dur);
       edit.items.set(key, { startSec: next.start, endSec: Math.max(next.start + 0.05, next.end), audio: patch, top });
@@ -758,7 +689,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       return;
     }
     if (zone === 'left' || zone === 'right') {
-      // Always measured from the clip as it was, so the edge follows the pointer without drift.
       let patch = audioTrimPatch(base, zone, zone === 'left' ? window.start : window.end);
       if (zone === 'right') setEndResizeSec(window.end);
       drag(event, (clientX, clientY) => {
@@ -779,7 +709,7 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     drag(event, (clientX, clientY) => {
       const point = pointAt(clientX, clientY);
       startSec = Math.max(0, Math.min(Math.max(0, dur - 0.2), snap(point.sec - grab, [window.start, window.end])));
-      if (startSec < 0.15) startSec = 0; // the head of the project pulls it in
+      if (startSec < 0.15) startSec = 0;
       target = overHome(item, point.tracksYAt) ? undefined : audioMoveTarget(layout, rows, point.tracksYAt, M.audioRowH) ?? undefined;
       show({ startSec }, target ? target.top + 2 : item.top);
       edit.line = target?.kind === 'new-track' ? { top: target.lineTop, tone: 'media' } : null;
@@ -791,8 +721,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     });
   };
 
-  // A transition: its body moves it between its neighbours, a grip at either end resizes it. One on
-  // a cut stays centred there, so either grip opens both sides alike.
   const transitionZone = (item: ItemOf<'transition'>, contentX: number): 'l' | 'r' | 'move' => {
     const box = itemBox(item, pps);
     const grip = Math.min(8, box.width / 2);
@@ -830,7 +758,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     });
   };
 
-  // ---- reordering lanes from their headers ------------------------------------------------------
   const [laneDrag, setLaneDrag] = useState<{ key: TimelineLane['key']; dy: number } | null>(null);
   const reorderable = useMemo(() => layout.lanes.filter((lane) => lane.trackId != null && lane.track), [layout]);
   const startLaneDrag = (event: React.PointerEvent, lane: TimelineLane) => {
@@ -844,10 +771,7 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       if (next.buttons === 0) { end(); return; }
       const dy = next.clientY - startY;
       const centre = lane.top + lane.height / 2 + dy;
-      toIndex = others.filter((candidate) => centre > candidate.top + candidate.height / 2).length;
-      // Nothing goes above the caption lane: it is pinned on top of the stack.
-      const captions = others.findIndex((candidate) => candidate.key === CAP_LANE);
-      if (captions >= 0 && toIndex <= captions) toIndex = captions + 1;
+      toIndex = laneDropIndex(others, others.filter((candidate) => centre > candidate.top + candidate.height / 2).length, lane.audio);
       const before = others[toIndex];
       const last = others.at(-1);
       edit.line = toIndex === fromIndex ? null : { top: before ? before.top - M.rowGap / 2 : last ? last.top + last.height + M.rowGap / 2 : lane.top, tone: 'graphic' };
@@ -871,11 +795,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     window.addEventListener('pointercancel', end);
   };
 
-  // ---- something dragged in from a panel ---------------------------------------------------------
-  // Audio lands on the audio lane at the pointer's second; a graphic anywhere but the story lane; a
-  // video or image on the lane under the pointer, or a new one in a gap. On the story lane a clip is
-  // slotted into the order (the lane stays packed); elsewhere it covers what is there, and with
-  // ⌘/Ctrl held it pushes later clips along instead.
   const planDrop = (event: React.DragEvent) => {
     const at = pointAt(event.clientX, event.clientY);
     const rawSec = snap(at.sec);
@@ -914,7 +833,7 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       box: media ? { top, height: media.kind === 'primary' ? (layout.sceneRail ? M.sceneH : M.rowH) - M.scenePadT - M.scenePadB : M.visualSceneH - M.visualScenePadT - M.visualScenePadB, durationSec: assetDragKind === 'image' ? 5 : 3 } : null,
     };
     edit.line = media?.kind === 'visual-new' ? { top: insertionLineTop(rows, media.slot), tone: 'media' } : null;
-    live.current.guideSec = null; // the drop line already marks the second
+    live.current.guideSec = null;
     requestPaint();
   };
   const onDrop = (event: React.DragEvent) => {
@@ -930,8 +849,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     if (!assetDragging) { live.current.edit.drop = null; live.current.edit.line = null; live.current.guideSec = null; }
   }, [assetDragging]);
 
-  /** Empty lane: a drag selects what its rectangle touches (shots from the story lane, graphics from
-   *  anywhere else); a press let go clears the selection and puts the playhead there. */
   const pressEmpty = (event: React.PointerEvent, at: Point) => {
     const lane = laneAt(at.tracksYAt);
     const spine = lane?.key === 0 ? lane : null;
@@ -971,7 +888,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
       requestPaint();
       return;
     }
-    // The playhead is grabbed anywhere along its line, over whatever lies under it.
     if (Math.abs(at.contentX - playhead.get() * pps) <= PLAYHEAD_GRAB_PX) {
       const grabOffset = at.rawSec - playhead.get();
       let lock: number | null = null;
@@ -996,6 +912,11 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     const item = itemAt(at.contentX, at.tracksYAt);
     const additive = event.metaKey || event.ctrlKey;
     if (!item) { pressEmpty(event, at); return; }
+    if (onOpenClipMotion && onMotionMark(item, at)) {
+      event.preventDefault();
+      onOpenClipMotion(item.id);
+      return;
+    }
     const edge = trimEdge(item, at.contentX);
     switch (item.kind) {
       case 'shot': pressShot(event, item, at, edge, additive); break;
@@ -1014,7 +935,39 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     }
   };
 
-  // ---- zoom: ctrl/⌘ + wheel, the second under the pointer stays under it ------------------------
+  const onContextMenu = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!onClipContextMenu || framePickActive) return;
+    const at = pointAt(event.clientX, event.clientY);
+    if (at.inRuler) return;
+    const item = itemAt(at.contentX, at.tracksYAt);
+    if (!item || item.kind === 'pending') return;
+    event.preventDefault();
+    switch (item.kind) {
+      case 'shot': onSelectShot(item.id, false); break;
+      case 'visual': onSelectVisualClip?.(item.id); break;
+      case 'block':
+      case 'caption': onSelectBlock(item.id, false); break;
+      case 'audio': onSelectAudio?.(item.id); break;
+      case 'transition': onSelectTransition?.(item.id); break;
+    }
+    const trackId =
+      item.kind === 'visual'
+        ? item.trackId
+        : item.kind === 'audio'
+          ? item.trackId
+          : layout.laneByKey.get(item.lane)?.trackId ?? undefined;
+    onClipContextMenu({
+      kind: item.kind,
+      id: item.id,
+      ...(trackId ? { trackId } : {}),
+      startSec: item.startSec,
+      endSec: item.endSec,
+      atSec: at.sec,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    });
+  };
+
   const zoomAnchor = useRef<{ second: number; x: number } | null>(null);
   const ppsRef = useRef(pps);
   ppsRef.current = pps;
@@ -1026,7 +979,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
-      // Where the pointer is across the visible lanes: the second there keeps that place.
       const x = event.clientX - host.getBoundingClientRect().left - GUTTER;
       zoomAnchor.current = { second: Math.max(0, (x - EDGE_PAD + host.scrollLeft) / ppsRef.current), x };
       onPps((current) => Math.max(minPpsRef.current, Math.min(MAX_PPS, current * (event.deltaY < 0 ? 1.1 : 0.9))));
@@ -1040,22 +992,19 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     zoomAnchor.current = null;
     if (anchor && host) host.scrollLeft = Math.max(0, EDGE_PAD + anchor.second * pps - anchor.x);
   }, [pps]);
-  // Fit to width: the zoom is already set, the view goes back to the start.
   const firstFit = useRef(true);
   useLayoutEffect(() => {
     if (firstFit.current) { firstFit.current = false; return; }
     if (scrollRef.current) scrollRef.current.scrollLeft = 0;
   }, [fitSignal]);
 
-  // ---- following the playhead -------------------------------------------------------------------
   const follow = useRef({ on: true, programmaticUntil: 0, lastLeft: 0 });
-  const playheadX = () => GUTTER + EDGE_PAD + playhead.get() * ppsRef.current; // in scroll coordinates
+  const playheadX = () => GUTTER + EDGE_PAD + playhead.get() * ppsRef.current;
   const playheadOnScreen = () => {
     const host = scrollRef.current;
     if (!host) return true;
     return playheadX() >= host.scrollLeft + GUTTER && playheadX() <= host.scrollLeft + host.clientWidth - 8;
   };
-  /** Scroll so the playhead lands at this fraction of the visible lanes (0.1 = lead-in, 0.5 = centre). */
   const scrollToPlayhead = (lead: number) => {
     const host = scrollRef.current;
     if (!host) return;
@@ -1087,7 +1036,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the two helpers read refs only
   }, [locateSignal]);
 
-  // ---- thumbnails wanted for what is on screen --------------------------------------------------
   const [visibleRange, setVisibleRange] = useState({ startSec: 0, endSec: 30 });
   const updateVisibleRange = useCallback(() => {
     const host = scrollRef.current;
@@ -1095,8 +1043,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     const windowSec = Math.max(1, (host.clientWidth - GUTTER) / pps);
     const rawStart = Math.max(0, (host.scrollLeft - EDGE_PAD) / pps);
     const rawEnd = Math.min(dur, (host.scrollLeft + host.clientWidth - GUTTER - EDGE_PAD) / pps);
-    // Half-window buckets with a window of overscan: thumbnails are asked for before they scroll in,
-    // and not again on every pixel.
     const bucket = Math.max(1, windowSec / 2);
     const startSec = Math.max(0, Math.floor(rawStart / bucket) * bucket - windowSec);
     const endSec = Math.min(dur, Math.ceil(rawEnd / bucket) * bucket + windowSec);
@@ -1120,18 +1066,15 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
     onFilmstripDemandChange(demand);
   }, [onFilmstripDemandChange, layout, visibleRange, shotSourceDurations]);
 
-  // Thumbnails that arrive are painted; nothing renders for them.
   const stripsStore = props.clipStripsStore;
   useEffect(() => stripsStore?.subscribe(() => { painted.current.stale = true; requestPaint(); }), [stripsStore, requestPaint]);
 
   const onScroll = () => {
     const host = scrollRef.current;
     if (!host) return;
-    // The canvases move with the lanes on their own; a frame only checks whether the window is
-    // still inside what is painted.
     requestOverlay();
     updateVisibleRange();
-    const moved = host.scrollLeft !== follow.current.lastLeft; // a vertical scroll is not the user leaving the playhead
+    const moved = host.scrollLeft !== follow.current.lastLeft;
     follow.current.lastLeft = host.scrollLeft;
     if (performance.now() < follow.current.programmaticUntil) return;
     if (playing && moved) follow.current.on = false;
@@ -1143,11 +1086,8 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
         className={`relative min-h-0 flex-1 overflow-auto ${dropActive ? 'ring-accent/60 ring-2 ring-inset' : framePickActive ? 'ring-accent/45 ring-1 ring-inset' : ''}`}
         onScroll={onScroll}
         onDragOver={dropActive ? onDragOver : undefined}
-        // Leaving a child is not leaving the timeline: the plan clears only when the pointer is outside it.
         onDragLeave={dropActive ? (event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) clearDrop(); } : undefined}
         onDrop={dropActive ? onDrop : undefined}>
-        {/* The canvases stay at the top of the lanes and move sideways with them; each paint places
-            them (left and width) around the window. The sized box under them gives the scrollbars their range. */}
         <div className="sticky top-0 z-0 h-0 w-0">
           <canvas ref={baseRef} className="pointer-events-none absolute top-0 block" style={{ left: GUTTER, height: view.height }} />
           <canvas
@@ -1158,6 +1098,7 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerLeave={endScrub}
+            onContextMenu={onContextMenu}
           />
         </div>
         <div className="flex" style={{ width: GUTTER + EDGE_PAD * 2 + surfaceWidth, height: M.rulerH + topInset + tracksHeight }}>
@@ -1166,7 +1107,7 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
             {topInset > 0 && <div className="border-line text-ink-4 flex items-center gap-1 border-b px-2 text-[9px]" style={{ height: topInset }} title={t('panels.directorPlan')} />}
             <div className="relative">
               {layout.lanes.map((lane) => <LaneHeader key={String(lane.key)} lane={lane} sceneRail={layout.sceneRail} empty={dur <= 0}
-                onDragStart={lane.track && lane.trackId != null && lane.key !== CAP_LANE && reorderable.length > 1 ? (event) => startLaneDrag(event, lane) : undefined}
+                onDragStart={lane.track && lane.trackId != null && !captionLane(lane) && reorderable.length > 1 ? (event) => startLaneDrag(event, lane) : undefined}
                 dragOffset={laneDrag?.key === lane.key ? laneDrag.dy : null}
                 videoMuted={videoMuted} onToggleVideoMute={onToggleVideoMute} videoHidden={videoHidden} onToggleVideoHidden={onToggleVideoHidden}
                 audioMuted={audioMuted} onToggleAudioMute={onToggleAudioMute} onToggleTrackMute={onToggleTrackMute} onToggleTrackHidden={onToggleTrackHidden} />)}
@@ -1178,7 +1119,6 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
             </div>
           </div>
         </div>
-        {/* The director strip keeps its own elements: it is an admin view, a few boxes wide. */}
         {topInset > 0 && directorScenes && (
           <div className="absolute z-[5]" style={{ left: GUTTER + EDGE_PAD, top: M.rulerH, width: surfaceWidth }}>
             <DirectorSceneStrip scenes={directorScenes} pps={pps} onSeek={onSeek} />
@@ -1191,11 +1131,9 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
             onLive={(next) => slipLive(slipShot, next)} onSlip={(deltaSec) => onSlipShot(slipShot.id, deltaSec)}
             onTrim={onResizeShot ? (edge, atSec) => onResizeShot(slipShot.id, edge, atSec) : undefined}
             onClose={() => setSlipPanel(null)}
-            // A press on the shot's own button toggles the panel itself: closing here first would open it again.
             keepOpen={(event) => { if (event.target !== canvasRef.current) return false; const at = pointAt(event.clientX, event.clientY); const item = itemAt(at.contentX, at.tracksYAt); return !!item && item.id === slipShot.id && onSlipButton(item, at); }}
           />
         )}
-        {/* The kind icons as the browser draws them, for the canvas to copy. */}
         <div ref={iconsRef} hidden>
           {BLOCK_KINDS.map((kind) => { const Icon = KIND_META[kind].icon; return <span key={kind} data-kind={kind}><Icon size={22} /></span>; })}
           {GLYPHS.map(([name, Icon, tone]) => <span key={name} data-glyph={name} data-tone={tone}><Icon size={22} /></span>)}
@@ -1206,12 +1144,9 @@ export function StudioTimelineCanvas(props: StudioTimelineProps) {
   );
 }
 
-/** A lane's header in the sticky left column: what it holds, and its mute and visibility switches. */
 function LaneHeader({ lane, sceneRail, empty, onDragStart, dragOffset, videoMuted, onToggleVideoMute, videoHidden, onToggleVideoHidden, audioMuted, onToggleAudioMute, onToggleTrackMute, onToggleTrackHidden }: {
   lane: TimelineLane; sceneRail: boolean; empty: boolean;
-  /** Present on a lane that can be moved among the others. */
   onDragStart?: (event: React.PointerEvent) => void;
-  /** How far the header has been dragged, while it is. */
   dragOffset: number | null;
 } & Pick<StudioTimelineProps, 'videoMuted' | 'onToggleVideoMute' | 'videoHidden' | 'onToggleVideoHidden' | 'audioMuted' | 'onToggleAudioMute' | 'onToggleTrackMute' | 'onToggleTrackHidden'>) {
   const main = lane.key === 0;

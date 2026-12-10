@@ -1,4 +1,3 @@
-/** Atomic managed-caption lifecycle over sparse appearance and a stable semantic lane. */
 
 import type { AsrSegment } from './build-blocks';
 import { applyCaptionTextEdits, removeCaptionCues } from './caption-text-edit';
@@ -20,10 +19,7 @@ import {
   type EditorDocumentV2,
 } from './editor-document';
 
-/** Style fields that change how much fits on a caption line. */
 const LINE_FIELDS = ['preset', 'scale', 'font', 'bold', 'wPct', 'bg'] as const;
-/** Whether a style patch changes how much fits on a line (against the stored sparse style), so cues on
- *  screen must break into lines again (`relayout`). */
 export function captionPatchBreaksLines(stored: Partial<CaptionStylePatch> | undefined, patch: Partial<CaptionStylePatch>) {
   return LINE_FIELDS.some((field) => field in patch && patch[field] !== stored?.[field]);
 }
@@ -32,8 +28,6 @@ export type ManagedCaptionResizeResult =
   | { ok: true; document: EditorDocumentV2 }
   | { ok: false; document: EditorDocumentV2; error: EditorCommandError };
 
-/** Trim one derived caption without mutating ASR word timing. The persisted offsets remain attached
- * to the source word range, so later narrative ripple edits move the customized caption with speech. */
 export function resizeManagedCaptionTiming(
   document: EditorDocumentV2,
   clipId: string,
@@ -89,18 +83,13 @@ export function resizeManagedCaptionTiming(
 export interface CaptionDocumentEditInput {
   document: EditorDocumentV2;
   patch?: CaptionStylePatch;
-  /** Explicit user/agent action: discard the current cue boundaries and regenerate them from the
-   *  current canvas/font metrics. Corrected caption copy is remapped onto the new ranges. */
   relayout?: boolean;
-  /** Select any speech-bearing clip/track; omitted preserves the current selection. */
   source?:
     | { mode: 'auto' }
     | { mode: 'track'; trackId: string }
     | { mode: 'clip'; clipId: string };
   mainTranscript: readonly AsrSegment[] | null;
   clipTranscripts: Readonly<Record<string, readonly AsrSegment[]>>;
-  /** Per-cue copy edits applied to the transcript the document holds, so an edit travels as a few
-   *  bytes instead of the whole transcript. `text: null` removes the cue (the words stay spoken). */
   cueEdits?: readonly CaptionCueEdit[];
 }
 
@@ -116,13 +105,8 @@ export type CaptionDocumentEditResult =
   | { ok: true; document: EditorDocumentV2; receipts: EditorCommandReceipt[] }
   | { ok: false; document: EditorDocumentV2; error: EditorCommandError };
 
-/** Callers use reference identity as "nothing changed" (the workbench relays captions from a reactive
- * effect and publishes whenever the returned document differs). A pipeline stage that rebuilt the
- * document without changing its content must therefore hand back the caller's own object. */
 function settleUnchanged(input: EditorDocumentV2, output: EditorDocumentV2): EditorDocumentV2 {
   if (output === input) return output;
-  // Read part by part, skipping what the two share: writing both documents out to compare them
-  // was the cost of every caption relay.
   return canonicalEqual(output, input) ? input : output;
 }
 
@@ -142,14 +126,7 @@ function captionsOn(document: EditorDocumentV2): boolean {
   return document.appearance.captionStyle?.on ?? Boolean(track?.clips.length);
 }
 
-/**
- * Sync transcript truth, ensure the semantic lane when enabling, patch sparse style and either relay
- * or clear managed clips. Callers publish only the final document, so a locked lane rolls back style,
- * transcript sync and provisional lane creation together.
- */
 export function applyCaptionDocumentEdit(input: CaptionDocumentEditInput): CaptionDocumentEditResult {
-  // Existing managed clips are already user-visible layout truth. Snapshot them before any style
-  // patch so drafts created before cueLayout was introduced do not silently reflow on first touch.
   let document = lockManagedCaptionLayout(syncCaptionTranscripts(input.document, input.mainTranscript, input.clipTranscripts));
   const receipts: EditorCommandReceipt[] = [];
   if (input.cueEdits?.length) {
@@ -211,7 +188,6 @@ export function applyCaptionDocumentEdit(input: CaptionDocumentEditInput): Capti
     return { ok: true, document: settleUnchanged(input.document, document), receipts };
   }
 
-  // Emphasis is keyed to the cues a re-layout replaces: read it off first, by transcript word.
   const emphasis = input.relayout ? managedCaptionEmphasis(document) : undefined;
   if (input.relayout) document = clearManagedCaptionLayout(document);
   const relaid = applyEditorCommand(document, { type: 'captions.relay', ...(input.source ? { source: input.source } : {}) });

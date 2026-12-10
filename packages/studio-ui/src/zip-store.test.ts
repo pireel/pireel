@@ -18,7 +18,6 @@ describe('zipStore', () => {
     expect(view.getUint16(end + 10, true)).toBe(2);
     const centralAt = view.getUint32(end + 16, true);
     expect(view.getUint32(centralAt, true)).toBe(0x02014b50);
-    // The second entry's local header, found through the central directory, holds its bytes uncompressed.
     const secondCentral = centralAt + 46 + 'Pkg/README.txt'.length;
     const local = view.getUint32(secondCentral + 42, true);
     expect(view.getUint32(local, true)).toBe(0x04034b50);

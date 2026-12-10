@@ -1,4 +1,3 @@
-/** Shared contract between the timeline drop planner and the media insertion hook. */
 export type TimelineInsertMode = 'overwrite' | 'ripple';
 
 export type TimelineVisualDropTarget =
@@ -9,17 +8,12 @@ export type TimelineMediaDropTarget =
   | { kind: 'primary'; insertIndex?: number }
   | TimelineVisualDropTarget;
 
-/** Minimal document shape the range planner reads. */
 interface RangeTargetDocument {
   canvas: { fps: number };
   semantics: { primaryNarrativeTrackId?: string | null };
   timeline: { tracks: Array<{ id: string; type: string; role?: string; stackOrder: number; clips: Array<{ startFrame: number; durationFrames: number }> }> };
 }
 
-/**
- * Where a B-roll covering [startSec, endSec) goes: the lowest B-roll lane that is free over the
- * range, else a new lane directly above the story spine (below every other layer).
- */
 export function brollTargetForRange(document: RangeTargetDocument, startSec: number, endSec: number): TimelineVisualDropTarget {
   const fps = document.canvas.fps;
   const from = Math.round(startSec * fps);

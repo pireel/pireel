@@ -1,4 +1,3 @@
-/** Keep the launch request until its first user message has been checkpointed. */
 const START_PROMPT_KEY = (projectId: string) => `studio:start-prompt:${projectId}`;
 
 export function takeAgentStartPrompt(projectId: string): string | null {
@@ -9,5 +8,5 @@ export function takeAgentStartPrompt(projectId: string): string | null {
 }
 
 export function acknowledgeAgentStartPrompt(projectId: string): void {
-  try { localStorage.removeItem(START_PROMPT_KEY(projectId)); sessionStorage.removeItem(START_PROMPT_KEY(projectId)); } catch { /* The saved task also deduplicates startup. */ }
+  try { localStorage.removeItem(START_PROMPT_KEY(projectId)); sessionStorage.removeItem(START_PROMPT_KEY(projectId)); } catch {}
 }

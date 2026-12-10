@@ -1,23 +1,3 @@
-/**
- * In-page preview stage: the assembled composition document mounted in a Shadow DOM instead of a
- * sandboxed iframe.
- *
- * The preview used to be an `<iframe srcdoc sandbox>`. That bought a trust boundary and cost the
- * editor its responsiveness: every structural change parsed a new document in a new browsing
- * context, reloaded GSAP and every font, needed a ping/pong handshake before it could be shown, and
- * could not read a parent-created blob URL or File. The stage host keeps the same document, the
- * same scripts and the same message protocol, but mounts them in the page: styles live in a shadow
- * root (isolated both ways), scripts run against a document/window facade scoped to that root, and
- * "postMessage" is a direct call. Generated block code therefore runs in the application's origin,
- * the same trust model as the desktop reference editors; the composition is the user's own project.
- *
- * The host is a drop-in for the iframe surface the workbench already drives: `srcdoc` (assign to
- * mount, empty to clear), a `load` event, `contentWindow.postMessage`, and messages back through
- * `onMessage`. Coordinates: the composition lays out at its own pixel size and the host element is
- * scaled with a CSS transform, exactly like the iframe was. Runtime code that measures elements or
- * pointer deltas converts through `window.__hfDocRect` / `window.__hfScale`, which the facade
- * provides (they are undefined in a real document, where no conversion is needed).
- */
 
 export interface PreviewMessageEvent {
   data: unknown;
@@ -38,14 +18,10 @@ export type GsapLike = {
 };
 
 let gsapLoad: Promise<GsapLike | null> | null = null;
-/** The page loads the self-hosted GSAP once; every stage and inline preview shares it. */
 export function loadGsap(): Promise<GsapLike | null> {
   const w = window as unknown as { gsap?: GsapLike };
   if (w.gsap) return Promise.resolve(w.gsap);
   gsapLoad ??= new Promise((resolve) => {
-    // Trust the global, not this tag's events: an in-app navigation can drop the tag from <head>
-    // before it loads (and another loader may define gsap first), which left the promise pending
-    // forever and the stage never mounted — a new project showed nothing until a reload.
     let settled = false;
     const el = document.createElement('script');
     el.src = '/vendor/gsap.min.js';
@@ -54,14 +30,13 @@ export function loadGsap(): Promise<GsapLike | null> {
       settled = true;
       clearInterval(poll);
       clearTimeout(limit);
-      if (!value) gsapLoad = null; // a later mount tries again
+      if (!value) gsapLoad = null;
       resolve(value);
     };
     const poll = setInterval(() => {
       if (w.gsap) finish(w.gsap);
       else if (!el.isConnected) document.head.appendChild(el);
     }, 50);
-    // Without GSAP the document still mounts (static, no animation) rather than staying blank.
     const limit = setTimeout(() => finish(w.gsap ?? null), 15000);
     el.onload = () => finish(w.gsap ?? null);
     el.onerror = () => finish(null);
@@ -72,16 +47,10 @@ export function loadGsap(): Promise<GsapLike | null> {
 
 const STAGE_BODY_CLASS = 'hf-stage-body';
 
-/**
- * Selectors that name the document (`html`, `body`) match nothing inside a shadow root. The
- * assembler writes `html, body { width; height; overflow; background }` and `body.hf-editor …`;
- * both re-target to the stage body element.
- */
 export function rewriteDocumentSelectors(css: string): string {
   return css.replace(/(^|[\s,}{;>+~])(html|body)(?=[\s{.,:[>#+~]|$)/g, (_match, lead: string) => `${lead}.${STAGE_BODY_CLASS}`);
 }
 
-/** `@font-face` rules only take effect at document level: lift them out of a stylesheet. */
 export function splitFontFaces(css: string): { css: string; fontFaces: string[] } {
   const fontFaces: string[] = [];
   const rest = css.replace(/@font-face\s*\{[^}]*\}/g, (rule) => {
@@ -118,7 +87,6 @@ function hoistStylesheetLink(link: HTMLLinkElement): void {
 export class PreviewStageHost {
   readonly element: HTMLDivElement;
   readonly contentWindow: PreviewContentWindow;
-  /** Messages the mounted document sends to its parent. */
   onMessage: ((event: PreviewMessageEvent) => void) | null = null;
 
   private readonly shadow: ShadowRoot;
@@ -135,8 +103,6 @@ export class PreviewStageHost {
     this.element = element ?? document.createElement('div');
     this.element.tabIndex = -1;
     this.element.dataset.hfStage = '1';
-    // A host may be recreated on the same element (a React ref re-run, a remount in development):
-    // an element takes one shadow root, so reuse and clear it rather than attaching again.
     const existing = this.element.shadowRoot;
     if (existing) existing.replaceChildren();
     this.shadow = existing ?? this.element.attachShadow({ mode: 'open' });
@@ -149,12 +115,10 @@ export class PreviewStageHost {
     return this.srcdocValue;
   }
 
-  /** True once the assigned document is in the stage (mounting is asynchronous). */
   get mounted(): boolean {
     return this.body !== null;
   }
 
-  /** Assigning a document mounts it (asynchronously, like an iframe); an empty string clears the stage. */
   set srcdoc(html: string) {
     this.srcdocValue = html;
     const token = ++this.mountToken;
@@ -168,8 +132,6 @@ export class PreviewStageHost {
         console.warn('[studio] preview stage failed to mount', error);
         this.unmount();
       }
-      // `load` fires after the current task, as the iframe's did: callers register the listener
-      // after assigning srcdoc.
       setTimeout(() => {
         if (token === this.mountToken) for (const listener of this.loadListeners) listener();
       }, 0);
@@ -188,15 +150,12 @@ export class PreviewStageHost {
     this.element.focus({ preventScroll: true });
   }
 
-  /** The topmost stage element under a page point, looking through whatever the page stacks above
-   * the stage (a selection shell, a toolbar): the element the user sees at that point. */
   hitTest(clientX: number, clientY: number): Element | null {
     const shadow = this.shadow as ShadowRoot & { elementsFromPoint?: (x: number, y: number) => Element[] };
     const stack = typeof shadow.elementsFromPoint === 'function' ? shadow.elementsFromPoint(clientX, clientY) : [];
     return stack.find((candidate) => candidate.getRootNode() === shadow) ?? null;
   }
 
-  /** Current scale between composition pixels and page pixels (the host's CSS transform). */
   scale(): number {
     const layoutWidth = this.element.offsetWidth || 1;
     return (this.element.getBoundingClientRect().width || layoutWidth) / layoutWidth;
@@ -215,7 +174,7 @@ export class PreviewStageHost {
     const facade = this.facadeWindow;
     const event = { data: message, source: facade?.parent ?? null };
     queueMicrotask(() => {
-      if (this.messageListeners !== listeners) return; // the document was replaced meanwhile
+      if (this.messageListeners !== listeners) return;
       for (const listener of [...listeners]) {
         try {
           listener(event);
@@ -230,7 +189,6 @@ export class PreviewStageHost {
     try {
       this.context?.revert();
     } catch {
-      /* animations already gone */
     }
     this.context = null;
     this.messageListeners = [];
@@ -259,8 +217,6 @@ export class PreviewStageHost {
       `.${STAGE_BODY_CLASS}{position:relative;width:100%;height:100%;overflow:hidden;margin:0;}`;
     fragment.appendChild(reset);
 
-    // Head: stylesheets stay in the shadow root (rewritten for the stage body), font faces and font
-    // stylesheet links go to the document, scripts are collected and run in order below.
     const scripts: Array<{ src: string | null; code: string }> = [];
     for (const node of Array.from(parsed.head.children)) {
       if (node instanceof HTMLStyleElement) {
@@ -284,8 +240,6 @@ export class PreviewStageHost {
       }
       body.appendChild(document.importNode(node, true));
     }
-    // Scripts nested inside body markup (a block's own <script>) never ran in the sandbox either:
-    // the assembler lifts timeline bodies into their own scripts. Strip them so nothing runs twice.
     for (const stray of Array.from(body.querySelectorAll('script'))) {
       scripts.push({ src: stray.getAttribute('src'), code: stray.textContent ?? '' });
       stray.remove();
@@ -298,7 +252,7 @@ export class PreviewStageHost {
     this.facadeWindow = facades.window;
     const run = () => {
       for (const script of scripts) {
-        if (script.src) continue; // only GSAP is loaded by URL, and the page already holds it
+        if (script.src) continue;
         if (!script.code.trim()) continue;
         try {
           new Function('window', 'document', 'gsap', 'self', 'parent', script.code)(
@@ -328,9 +282,6 @@ export class PreviewStageHost {
       const scale = (h.width || host.offsetWidth || 1) / (host.offsetWidth || 1);
       return [h.left + x * scale, h.top + y * scale];
     };
-    // Tracking a drag must follow the pointer outside the stage; everything else listens on the
-    // shadow root, where targets are the composition's own elements (a listener on the host would
-    // only ever see the host).
     const documentLevel = new Set(['pointermove', 'pointerup', 'pointercancel', 'mousemove', 'mouseup']);
     const scopedTarget = (type: string): EventTarget => (documentLevel.has(type) ? document : shadow);
     const parentFacade = {
@@ -353,7 +304,7 @@ export class PreviewStageHost {
       removeEventListener: (type: string, listener: Listener | EventListener, options?: unknown) => {
         if (type === 'message') {
           const index = this.messageListeners.indexOf(listener as Listener);
-          if (index >= 0) this.messageListeners.splice(index, 1); // in place: pending deliveries keep their list
+          if (index >= 0) this.messageListeners.splice(index, 1);
         } else scopedTarget(type).removeEventListener(type, listener as EventListener, options as AddEventListenerOptions);
       },
       getComputedStyle: (el: Element, pseudo?: string | null) => window.getComputedStyle(el, pseudo),
@@ -369,7 +320,6 @@ export class PreviewStageHost {
       location: window.location,
       __hfInPage: true,
       __hfDocRect: docRect,
-      /** Scoped GSAP: selector text inside a generated timeline resolves within this stage. */
       __hfScopeRun: (fn: () => void) => {
         if (!gsap) {
           fn();
@@ -390,11 +340,6 @@ export class PreviewStageHost {
       querySelectorAll: (selector: string) => shadow.querySelectorAll(selector),
       elementFromPoint: (x: number, y: number) => {
         const [px, py] = toPage(x, y);
-        // Hit-test the stage itself, not whatever the page stacks above it. With a shot selected,
-        // the parent-side transform shell (a transparent move surface) covers the stage, and a
-        // single-element hit test retargets it to the host: a click meant for a caption or a
-        // component under that shell would select nothing. Walk the whole stack instead and take
-        // the topmost node that lives in this shadow tree.
         const stack = typeof shadow.elementsFromPoint === 'function' ? shadow.elementsFromPoint(px, py) : [];
         const inside = stack.find((candidate) => candidate.getRootNode() === shadow);
         return inside ?? shadow.elementFromPoint(px, py);
@@ -424,9 +369,6 @@ export class PreviewStageHost {
       contains: (node: Node) => shadow.contains(node),
       body,
       documentElement: host,
-      // Runtime scripts append styles and font links to the head. Styles belong to this stage
-      // (a leaked `[contenteditable]` outline once dressed the page's own inputs); only font
-      // stylesheets go to the page, where @font-face takes effect.
       head: {
         appendChild: (node: Node) => {
           if (node instanceof HTMLLinkElement && node.rel === 'stylesheet') {

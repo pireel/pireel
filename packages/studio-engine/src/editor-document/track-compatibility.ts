@@ -1,6 +1,5 @@
 import type { EditorTrack, EditorTrackType, TimelineClip } from './types';
 
-/** NLE-style compatibility: every non-audio lane is visual; the stored type is presentation metadata. */
 export function isVisualEditorTrackType(type: EditorTrackType): boolean {
   return type !== 'audio';
 }

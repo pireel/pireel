@@ -1,12 +1,10 @@
 import { resolveCaptionStyle, videoTrackShots, type Composition, type EditorDocumentV2 } from '@pireel/studio-engine/composition';
-// Straight from its own module: through the composition barrel it can still be undefined while a cycle is loading.
 import { managedCaptionLineRows } from '@pireel/studio-engine/editor-document/commands/managed-captions';
 import type { AsrSegment } from '@pireel/studio-engine/build-blocks';
 import { displayCues } from '@pireel/studio-engine/captions-relay';
 import type { CaptionLineRow } from './captions-panel';
 import { captionTranscriptsFromDocument } from './caption-transcript-bridge';
 
-/** The same rendered cue boundaries feed Studio's panel and every standalone translation task. */
 export function deriveCaptionLineRows(document: EditorDocumentV2, composition: Composition, mainSentences: AsrSegment[] | null, clipTranscripts: Record<string, AsrSegment[]>): CaptionLineRow[] {
   const documentRows = managedCaptionLineRows(document);
   if (documentRows) return documentRows.map(row => ({

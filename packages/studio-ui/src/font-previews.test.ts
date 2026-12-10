@@ -2,9 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { WEB_FONTS } from '@pireel/studio-engine/font-library';
 import { FONT_PREVIEWS } from './font-previews';
 
-// The picker shows each library font as a baked SVG outline instead of rendering in the face
-// itself (no font download to open the list). Every WEB_FONTS entry needs one; regenerate with
-// scripts/build-font-previews.py after adding a font.
 describe('font previews', () => {
   it('bakes an outline of the zh label for every library font', () => {
     for (const font of WEB_FONTS) {

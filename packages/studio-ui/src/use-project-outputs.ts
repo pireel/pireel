@@ -16,8 +16,6 @@ import {
   type ProjectOutputReference,
 } from '@pireel/studio-engine/project-outputs';
 
-/** State-only controller for a project's deliverables. Runtime video reconnection belongs to the
- * workbench; keeping it outside this hook makes output persistence independently testable. */
 export function useProjectOutputs(getActiveState: () => ActiveProjectOutputState) {
   const [outputs, setOutputsState] = useState<StudioProjectOutputs>(() => createProjectOutputs());
   const outputsRef = useRef(outputs);

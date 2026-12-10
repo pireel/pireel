@@ -1,65 +1,48 @@
-/**
- * Draws the timeline into a canvas the size of the visible area. Each frame paints only what the
- * window shows, so its cost follows the screen and not the length of the project.
- */
 import type { AudioClip, BlockKind } from '@pireel/studio-engine/composition';
 import { audioClipDefaults, shotFadeAt } from '@pireel/studio-engine/composition';
 import type { FilmstripFrame } from '@pireel/studio-ui/media';
 import { EDGE_PAD, type TimelineMetrics, fmtTick, rulerStep, visibleStripTiles } from '../timeline-utils';
 import { WAVE_FLOOR_DB } from '../timeline-wave';
-import { type TimelineItem, type TimelineLayout, itemBox, itemsBetween, liveKey } from './layout';
+import { type TimelineItem, type TimelineLayout, itemBox, itemsBetween, liveKey, timelineItemHasEffects, timelineItemHasMotion } from './layout';
 import { CHIP_LABEL_H, KNEE_RADIUS, MUTE_BUTTON, audioChip, fadeOutline, kneeY } from './audio-chip';
 import { slipButtonBox, trimHandleWidth } from './targets';
 import type { TimelineColors } from './theme';
 
 const RADIUS = 4;
 
-/** How an item is drawn while a gesture holds it. */
 export interface TimelineLiveItem {
   startSec: number;
   endSec: number;
-  /** Top in the tracks area, when the gesture carries it to another lane. */
   top?: number;
-  /** Drawn over its neighbours, lifted off its lane. */
   raised?: boolean;
-  /** Left faint in place while its ghost follows the pointer. */
   faint?: boolean;
-  /** The source window a trim or slip would leave, for the thumbnails and the wave. */
   sourceIn?: number;
   sourceOut?: number;
-  /** A reading shown on the card (a slip's source window). */
   note?: string;
-  /** An audio clip's fields as the gesture would leave them (start, in and out points, fades). */
   audio?: Partial<AudioClip>;
 }
 
-/** What a gesture in progress adds to the picture. Mutated in place by the gesture; read every frame. */
 export interface TimelineLiveEdit {
   items: Map<string, TimelineLiveItem>;
-  /** A lifted video or image: drawn at the pointer while the original stays faint. */
   ghost: { item: Extract<TimelineItem, { kind: 'shot' | 'visual' }>; startSec: number; top: number } | null;
-  /** Where a new lane would be made. */
   line: { top: number; tone: 'graphic' | 'media' } | null;
-  /** Content px across, tracks px down. */
   marquee: { left: number; right: number; top: number; bottom: number } | null;
-  /** Where something dragged in from a panel would land: the second, what will happen in words, and
-   *  for a video or image the place its clip would take. */
   drop: { sec: number; label: string; box: { top: number; height: number; durationSec: number } | null } | null;
 }
 export const emptyLiveEdit = (): TimelineLiveEdit => ({ items: new Map(), ghost: null, line: null, marquee: null, drop: null });
 
+export interface MotionMarkBox {
+  dx: number;
+  dy: number;
+  size: number;
+}
+
 export interface TimelinePaintState {
   edit: TimelineLiveEdit;
-  /** Room between the ruler and the first lane (a strip the page lays over the canvas there). */
   topInset: number;
-  /** Shots whose source can be slipped show a button for it under the pointer; `open` is the shot whose panel is up. */
   slip: { can(shotId: string): boolean; open: string | null };
-  /** A video is being dragged in: the empty story lane says to let go on it. */
   videoDragging: boolean;
-  /** A clip is being fetched for this second: it shows as on its way. */
   insertingAtSec: number | null;
-  /** Canvas size in CSS px, and the device's pixel ratio. The canvas may be wider than the window:
-   *  `scrollLeft` is then where its left edge sits in the lanes, not where the window is. */
   width: number;
   height: number;
   dpr: number;
@@ -67,7 +50,6 @@ export interface TimelinePaintState {
   scrollTop: number;
   pps: number;
   durationSec: number;
-  /** Width of the lanes in px: the project plus its editing tail. */
   surfaceWidth: number;
   layout: TimelineLayout;
   metrics: TimelineMetrics;
@@ -76,9 +58,7 @@ export interface TimelinePaintState {
   hoverSec: number | null;
   framePick: boolean;
   guideSec: number | null;
-  /** The item under the pointer, for its hover frame and its trim handles. */
   hoverId: string | null;
-  /** Captions can be trimmed here: they show handles. */
   captionsTrim: boolean;
   selectedShots: ReadonlySet<string>;
   selectedBlocks: ReadonlySet<string>;
@@ -86,25 +66,22 @@ export interface TimelinePaintState {
   selectedAudioId: string | null;
   selectedTransitionId: string | null;
   disabledIds?: ReadonlySet<string>;
+  motionIds?: ReadonlySet<string>;
+  motionMarks?: Map<string, MotionMarkBox>;
   filmstrip: readonly FilmstripFrame[];
   clipStrips: Readonly<Record<string, FilmstripFrame[]>>;
   sourcePeaks?: ReadonlyMap<string, { peaks: Float32Array; durationSec: number }>;
   audioPeaks?: ReadonlyMap<string, Float32Array>;
   mainLive: boolean;
   sourceLive?: (source: string) => boolean;
-  /** Clips whose source is still on its way to this device: not gone, just not here yet. */
   loadingIds?: ReadonlySet<string>;
-  /** A picture by address; null until it has loaded (the loader asks for another frame then). */
   image(url: string): CanvasImageSource | null;
   kindIcon(kind: BlockKind): CanvasImageSource | null;
-  /** A small glyph by name: 'audio', 'audio-muted', 'sound-on', 'sound-off', 'drop-audio', or 'transition:<effect>'. */
   icon(name: string): CanvasImageSource | null;
-  /** Audio clips have a mute switch here. */
   audioMute: boolean;
   labels: { video: string; image: string; captions: string; music: string; missing: string; loading: string; dropAudio: string; emptySpine: string; dropOnSpine: string; inserting: string; blockTitle(item: Extract<TimelineItem, { kind: 'block' }>): string };
 }
 
-/** Where second zero sits on the canvas, and where the lanes begin under the sticky ruler. */
 export const originX = (state: Pick<TimelinePaintState, 'scrollLeft'>) => EDGE_PAD - state.scrollLeft;
 export const tracksY = (state: Pick<TimelinePaintState, 'scrollTop' | 'metrics' | 'topInset'>) => state.metrics.rulerH + state.topInset - state.scrollTop;
 
@@ -114,7 +91,6 @@ function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
 }
 
 const fitted = new Map<string, string>();
-/** The text cut to a width with an ellipsis; measured once per text, font and width. */
 function fit(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
   if (maxWidth <= 4 || !text) return '';
   const key = `${ctx.font}|${Math.floor(maxWidth)}|${text}`;
@@ -135,7 +111,6 @@ function fit(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): str
   return out;
 }
 
-/** A picture drawn to fill a box, cropped like object-fit: cover. */
 function drawCover(ctx: CanvasRenderingContext2D, image: CanvasImageSource, x: number, y: number, w: number, h: number) {
   const iw = (image as HTMLImageElement).naturalWidth || (image as HTMLCanvasElement).width;
   const ih = (image as HTMLImageElement).naturalHeight || (image as HTMLCanvasElement).height;
@@ -146,11 +121,6 @@ function drawCover(ctx: CanvasRenderingContext2D, image: CanvasImageSource, x: n
   ctx.drawImage(image, (iw - sw) / 2, (ih - sh) / 2, sw, sh, x, y, w, h);
 }
 
-/**
- * A waveform band: one bar per px column, tallest peak of the samples behind it, on the dB scale the
- * DOM timeline uses (waveBars). `from`/`to` are peak indices across the whole band width; only the
- * columns inside [clipLeft, clipRight] are drawn.
- */
 function drawWave(
   ctx: CanvasRenderingContext2D, peaks: Float32Array, from: number, to: number,
   x: number, bottom: number, width: number, height: number, shiftDb: number,
@@ -174,18 +144,47 @@ function drawWave(
   ctx.fill();
 }
 
-function badge(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, maxWidth: number, colors: TimelineColors, weight = 400, fill = colors.badge) {
+function badge(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, maxWidth: number, colors: TimelineColors, weight = 400, fill = colors.badge): number {
   ctx.font = `${weight} 9px ${colors.font}`;
   const label = fit(ctx, text, maxWidth - 8);
-  if (!label) return;
+  if (!label) return 0;
+  const width = ctx.measureText(label).width + 8;
   ctx.fillStyle = fill;
-  roundedRect(ctx, x, y, ctx.measureText(label).width + 8, 14, 4);
+  roundedRect(ctx, x, y, width, 14, 4);
   ctx.fill();
   ctx.fillStyle = colors.white;
   ctx.fillText(label, x + 4, y + 7.5);
+  return width;
 }
 
-/** Inside frame of a clip card: the selection colour, the hover tint, or the resting hairline. */
+export const EFFECTS_MARK = 14;
+
+function glyphMark(ctx: CanvasRenderingContext2D, state: TimelinePaintState, name: string, x: number, y: number, room: number): number {
+  if (room < EFFECTS_MARK) return 0;
+  const glyph = state.icon(name);
+  if (!glyph) return 0;
+  ctx.fillStyle = state.colors.badge;
+  roundedRect(ctx, x, y, EFFECTS_MARK, EFFECTS_MARK, 4);
+  ctx.fill();
+  ctx.drawImage(glyph, x + 2, y + 2, EFFECTS_MARK - 4, EFFECTS_MARK - 4);
+  return EFFECTS_MARK;
+}
+
+function motionMark(ctx: CanvasRenderingContext2D, state: TimelinePaintState, item: TimelineItem, box: { x: number; y: number; w: number }, x: number, y: number, room: number): void {
+  const size = glyphMark(ctx, state, 'motion', x, y, room);
+  if (size) state.motionMarks?.set(item.id, { dx: x - box.x, dy: y - box.y, size });
+}
+
+function clipMarks(ctx: CanvasRenderingContext2D, state: TimelinePaintState, item: TimelineItem, box: { x: number; y: number; w: number }, x: number, y: number): void {
+  const right = box.x + box.w - 4;
+  let at = x;
+  if (timelineItemHasEffects(item)) {
+    const size = glyphMark(ctx, state, 'effects', at, y, right - at);
+    if (size) at += size + 3;
+  }
+  if (timelineItemHasMotion(item, state.motionIds)) motionMark(ctx, state, item, box, at, y, right - at);
+}
+
 function frame(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string, radius = RADIUS) {
   ctx.strokeStyle = color;
   ctx.lineWidth = 1;
@@ -193,7 +192,6 @@ function frame(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h
   ctx.stroke();
 }
 
-/** A video card: its thumbnails over its own audio band. */
 function videoCard(
   ctx: CanvasRenderingContext2D, state: TimelinePaintState, box: { x: number; y: number; w: number; h: number },
   clip: { startSec: number; endSec: number; sourceIn: number; sourceOut: number; strip: readonly FilmstripFrame[]; still?: string; live: boolean; loading?: boolean; peaksKey?: string; volumeDb: number; muted: boolean; envelope?: (fraction: number) => number },
@@ -220,7 +218,6 @@ function videoCard(
     ctx.fillStyle = colors.accentWash;
     ctx.fillRect(box.x, box.y, box.w, filmH);
   } else {
-    // Only the tiles the window shows; the grid stays anchored on source time (visibleStripTiles).
     const fromSec = clip.startSec + Math.max(0, -box.x) / pps;
     const toSec = clip.startSec + Math.min(box.w, state.width - box.x) / pps;
     for (const tile of visibleStripTiles(clip.strip as FilmstripFrame[], clip.sourceIn, clip.sourceOut, filmH / pps, pps, clip.startSec, fromSec, toSec, clip.endSec)) {
@@ -263,7 +260,6 @@ export function paintTimeline(ctx: CanvasRenderingContext2D, state: TimelinePain
     ctx.fill();
   }
 
-  // A story lane with nothing on it is still there, and asks for a video.
   if (!layout.byKind.shot.length) {
     const lane = layout.laneByKey.get(0);
     if (lane) {
@@ -294,7 +290,6 @@ const held = state.edit.items;
   const visible = <K extends TimelineItem['kind']>(kind: K) => {
     const list = itemsBetween(layout.byKind[kind], fromSec, toSec, slack).filter((item) => y0 + item.top < height && y0 + item.top + item.height > metrics.rulerH);
     if (!held.size) return list;
-    // What a gesture holds is drawn wherever it is held, and last, over its neighbours.
     const mine = layout.byKind[kind].filter((item) => held.has(liveKey(item)));
     return mine.length ? [...list.filter((item) => !mine.includes(item)), ...mine] : list;
   };
@@ -303,7 +298,6 @@ const held = state.edit.items;
     const { left, width: w } = live ? itemBox({ ...item, startSec: live.startSec, endSec: live.endSec }, pps) : itemBox(item, pps);
     return { x: x0 + left, y: y0 + (live?.top ?? item.top), w, h: item.height };
   };
-  /** The two trim handles of a card: solid in its tone when selected, a grey hint under the pointer. */
   const handles = (item: TimelineItem, box: { x: number; y: number; w: number; h: number }, selected: boolean, tone: string) => {
     if (!selected && state.hoverId !== item.id) return;
     const w = Math.min(trimHandleWidth(item), box.w / 2);
@@ -343,7 +337,10 @@ const held = state.edit.items;
       envelope: faded ? (fraction) => shotFadeAt(shot, fraction * span, span) : undefined,
     });
     if (live?.note) badge(ctx, live.note, box.x + 4, box.y + 4, box.w, colors, 400, colors.badgeStrong);
-    else if (box.w > 22) badge(ctx, String(item.index + 1), box.x + 4, box.y + 4, box.w, colors, 600);
+    else if (box.w > 22) {
+      const number = badge(ctx, String(item.index + 1), box.x + 4, box.y + 4, box.w, colors, 600);
+      clipMarks(ctx, state, item, box, box.x + 7 + number, box.y + 4);
+    }
     frame(ctx, box.x, box.y, box.w, box.h, live?.faint ? colors.frame : state.selectedShots.has(item.id) ? colors.accentInk : state.hoverId === item.id ? colors.frameHover : colors.frame);
     if (!live?.faint) handles(item, box, state.selectedShots.has(item.id), colors.accentInk);
     const button = (state.hoverId === item.id || state.slip.open === item.id) && !live?.faint && state.slip.can(item.id) ? slipButtonBox(box) : null;
@@ -373,6 +370,7 @@ const held = state.edit.items;
       peaksKey: clip.kind === 'video' ? (clip.usePrimaryFilmstrip ? 'main' : clip.source) : undefined, volumeDb: 0, muted: false,
     });
     if (clip.kind === 'image' && box.w > 46) badge(ctx, clip.label || state.labels.image, box.x + 4, box.y + box.h - 18, box.w, colors);
+    clipMarks(ctx, state, item, box, box.x + 4, box.y + 4);
     frame(ctx, box.x, box.y, box.w, box.h, live?.faint ? colors.frame : state.selectedVisualId === item.id ? colors.accentInk : state.hoverId === item.id ? colors.frameHover : colors.frame);
     if (!live?.faint) handles(item, box, state.selectedVisualId === item.id, colors.accentInk);
     lit();
@@ -389,8 +387,8 @@ const held = state.edit.items;
     roundedRect(ctx, box.x, box.y, box.w, box.h, RADIUS);
     ctx.fill();
     ctx.shadowColor = 'transparent';
-    if (live?.raised) ctx.fill(); // lifted: a shade brighter, like the hover wash
-    if (state.hoverId === item.id && !selected) ctx.fill(); // the hover tint: the same wash once more
+    if (live?.raised) ctx.fill();
+    if (state.hoverId === item.id && !selected) ctx.fill();
     ctx.save();
     ctx.clip();
     const icon = state.kindIcon(item.blockKind);
@@ -398,9 +396,11 @@ const held = state.edit.items;
     ctx.font = `500 10px ${colors.font}`;
     ctx.fillStyle = colors.ink;
     const timed = selected && box.w > 92;
-    ctx.fillText(fit(ctx, state.labels.blockTitle(item), box.w - 31 - (timed ? 62 : 0)), box.x + 23, box.y + box.h / 2 + 0.5);
-    if (timed) reading(`${(live?.startSec ?? item.startSec).toFixed(1)}–${(live?.endSec ?? item.endSec).toFixed(1)}`, box);
+    const marked = timelineItemHasMotion(item, state.motionIds) && box.w > 44 ? EFFECTS_MARK + 6 : 0;
+    ctx.fillText(fit(ctx, state.labels.blockTitle(item), box.w - 31 - (timed ? 62 : 0) - marked), box.x + 23, box.y + box.h / 2 + 0.5);
+    if (timed) reading(`${(live?.startSec ?? item.startSec).toFixed(1)}–${(live?.endSec ?? item.endSec).toFixed(1)}`, { ...box, w: box.w - marked });
     ctx.restore();
+    if (marked) motionMark(ctx, state, item, box, box.x + box.w - 8 - EFFECTS_MARK, box.y + (box.h - EFFECTS_MARK) / 2, EFFECTS_MARK);
     frame(ctx, box.x, box.y, box.w, box.h, selected ? kind.lineSelected : kind.line);
     handles(item, box, selected, kind.lineSelected);
     lit();
@@ -426,7 +426,6 @@ const held = state.edit.items;
     lit();
   }
 
-  // An audio lane with nothing on it says what it is for.
   const occupied = new Set(layout.byKind.audio.map((item) => item.lane));
   for (const lane of layout.lanes) {
     if (!lane.audio || occupied.has(lane.key)) continue;
@@ -460,7 +459,6 @@ const held = state.edit.items;
     ctx.clip();
     ctx.fillStyle = selected ? colors.accentLabelSelected : colors.accentLabel;
     ctx.fillRect(box.x, box.y, box.w, CHIP_LABEL_H);
-    // The body is the fades' own outline: the wave is cut to the shape the gain follows.
     ctx.save();
     fadeOutline(ctx, chip, box.x, bodyTop, bodyH);
     ctx.clip();
@@ -468,14 +466,12 @@ const held = state.edit.items;
     ctx.fillRect(box.x, bodyTop, box.w, bodyH);
     const peaks = clip.sig ? state.audioPeaks?.get(clip.sig) : undefined;
     if (peaks && peaks.length > 1 && clip.durationSec) {
-      // The wave is the whole media at this zoom, shown from the clip's in-point.
       const per = peaks.length / clip.durationSec;
       const outSec = Number.isFinite(defaults.outSec) ? defaults.outSec : clip.durationSec;
       ctx.fillStyle = clip.muted ? colors.waveOff : colors.wave;
       drawWave(ctx, peaks, defaults.inSec * per, outSec * per, box.x, box.y + box.h, chip.contentWidth, bodyH, defaults.volumeDb, 0, state.width);
     }
     ctx.restore();
-    // Label strip: what it is, struck through while it makes no sound, and its speed when not 1×.
     const glyph = state.icon(clip.muted ? 'audio-muted' : 'audio');
     if (glyph && box.w > 22) ctx.drawImage(glyph, box.x + 6, box.y + 2.5, 9, 9);
     const labelLeft = box.x + (box.w > 22 ? 19 : 6);
@@ -498,7 +494,6 @@ const held = state.edit.items;
     ctx.restore();
     frame(ctx, box.x, box.y, box.w, box.h, selected ? colors.accentInk : colors.audioLine);
     if (selected || hovered) {
-      // Trim handles, then the fade knees on top of the body.
       const handle = Math.min(6, box.w / 2);
       ctx.fillStyle = selected ? colors.accentInk : colors.handleHover;
       ctx.beginPath();
@@ -586,7 +581,6 @@ const held = state.edit.items;
 
   ctx.restore();
 
-  // The ruler stays at the top while the lanes scroll under it.
   ctx.fillStyle = colors.panel;
   ctx.fillRect(0, 0, width, metrics.rulerH);
   ctx.fillStyle = colors.line;
@@ -604,11 +598,6 @@ const held = state.edit.items;
   }
 }
 
-/**
- * The layer over the clips: what follows the pointer or the clock. The playhead, the hover and snap
- * lines, a lifted clip's ghost, a new-lane line, a marquee and a drop plan are all a few strokes, and
- * they change many times a second; painted apart, they leave the lanes' picture alone.
- */
 export function paintOverlay(ctx: CanvasRenderingContext2D, state: TimelinePaintState): void {
   const { colors, metrics, pps, width, height } = state;
   const x0 = originX(state);
@@ -633,7 +622,6 @@ export function paintOverlay(ctx: CanvasRenderingContext2D, state: TimelinePaint
     ctx.shadowBlur = 0;
   }
   if (ghost) {
-    // The lifted clip belongs to the pointer: its own size, free of any lane until it is let go.
     const still = ghost.item.kind === 'visual' && ghost.item.clip.kind === 'image';
     const box = { x: X(ghost.startSec), y: y0 + ghost.top, w: Math.max(20, (ghost.item.endSec - ghost.item.startSec) * pps), h: ghost.item.height };
     ctx.globalAlpha = 0.82;
@@ -713,7 +701,6 @@ export function paintOverlay(ctx: CanvasRenderingContext2D, state: TimelinePaint
     ctx.fillStyle = colors.accent;
     ctx.fillRect(Math.round(X(state.guideSec)), metrics.rulerH, 1, height);
   }
-  // The hover guide yields where it would sit on the playhead.
   if (state.hoverSec != null && (state.framePick || Math.abs(state.hoverSec - state.playheadSec) * pps > 8)) {
     ctx.fillStyle = state.framePick ? colors.accent : colors.hover;
     ctx.fillRect(Math.round(X(state.hoverSec)), metrics.rulerH, 1, height);

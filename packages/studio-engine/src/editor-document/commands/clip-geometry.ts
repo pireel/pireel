@@ -5,23 +5,22 @@ import type {
   TimelineClip,
 } from '../types';
 import { seedTranscriptSection } from '../../transcript-sections';
-import { zoomForClipSpan } from '../../composition-core';
+import { placementKeysInSpan } from '../../placement';
 
-/** A video clip cut down to the part [fromFrame, toFrame) of itself keeps the zoom of that part. */
-function withZoomOfPart<C extends TimelineClip>(clip: C, original: TimelineClip, fromFrame: number, toFrame: number, fps: number): C {
-  const length = original.durationFrames / fps;
-  const part = (zoom: Parameters<typeof zoomForClipSpan>[0]) => zoomForClipSpan(zoom, length, fromFrame / fps, toFrame / fps);
-  if (clip.kind === 'narrative' && clip.properties.zoom) {
-    const zoom = part(clip.properties.zoom);
-    const { zoom: _old, ...properties } = clip.properties;
-    return { ...clip, properties: zoom ? { ...properties, zoom } : properties };
+function withMotionOfPart<C extends TimelineClip>(clip: C, original: TimelineClip, fromFrame: number, toFrame: number): C {
+  if (clip.kind !== 'narrative' && clip.kind !== 'media') return clip;
+  const placement = placementKeysInSpan(original as NarrativeTimelineClip | MediaTimelineClip, fromFrame, toFrame);
+  if (clip.kind === 'narrative') {
+    const { keyframes: _old, ...rest } = clip as NarrativeTimelineClip;
+    return (placement ? { ...rest, keyframes: { placement } } : rest) as C;
   }
-  if (clip.kind === 'media' && clip.video?.zoom) {
-    const zoom = part(clip.video.zoom);
-    const { zoom: _old, ...video } = clip.video;
-    return { ...clip, video: zoom ? { ...video, zoom } : video };
-  }
-  return clip;
+  const media = clip as MediaTimelineClip;
+  const { keyframes: _old, ...rest } = media;
+  if (!media.keyframes) return clip;
+  const opacity = media.keyframes.opacity?.filter((row) => row.frame >= fromFrame && row.frame <= toFrame).map((row) => ({ ...row, frame: row.frame - fromFrame }));
+  const follow = media.keyframes.follow;
+  const keyframes = { ...(placement ? { placement } : {}), ...(opacity?.length ? { opacity } : {}), ...(follow ? { follow } : {}) };
+  return (Object.keys(keyframes).length ? { ...rest, keyframes } : rest) as C;
 }
 
 export interface ClipRangeEdit {
@@ -70,7 +69,7 @@ function withoutIncomingTransition(clip: NarrativeTimelineClip): NarrativeTimeli
 
 function withTrimmedTail(clip: TimelineClip, durationFrames: number, fps: number): TimelineClip {
   if (clip.kind === 'narrative' || clip.kind === 'media') {
-    return withZoomOfPart({ ...clip, durationFrames, sourceOutSec: sourceAtFrame(clip, durationFrames, fps) }, clip, 0, durationFrames, fps);
+    return withMotionOfPart({ ...clip, durationFrames, sourceOutSec: sourceAtFrame(clip, durationFrames, fps) }, clip, 0, durationFrames);
   }
   if (clip.kind === 'audio') {
     return { ...clip, durationFrames, sourceOutSec: sourceAtFrame(clip, durationFrames, fps) };
@@ -94,14 +93,14 @@ function withTrimmedHead(
     ...(rightLinkGroupId ? { linkGroupId: rightLinkGroupId } : {}),
   };
   if (clip.kind === 'narrative') {
-    return withZoomOfPart(withoutIncomingTransition({
+    return withMotionOfPart(withoutIncomingTransition({
       ...clip,
       ...placement,
       sourceInSec: sourceAtFrame(clip, removedHeadFrames, fps),
-    }), clip, removedHeadFrames, removedHeadFrames + durationFrames, fps);
+    }), clip, removedHeadFrames, removedHeadFrames + durationFrames);
   }
   if (clip.kind === 'media') {
-    return withZoomOfPart({ ...clip, ...placement, sourceInSec: sourceAtFrame(clip, removedHeadFrames, fps) }, clip, removedHeadFrames, removedHeadFrames + durationFrames, fps);
+    return withMotionOfPart({ ...clip, ...placement, sourceInSec: sourceAtFrame(clip, removedHeadFrames, fps) }, clip, removedHeadFrames, removedHeadFrames + durationFrames);
   }
   if (clip.kind === 'audio') {
     return { ...clip, ...placement, sourceInSec: sourceAtFrame(clip, removedHeadFrames, fps) };
@@ -109,11 +108,6 @@ function withTrimmedHead(
   return { ...clip, ...placement };
 }
 
-/**
- * Clears [startFrame, endFrame) from one clip without moving the surviving pieces.
- * Source-backed clips retain exact source coordinates; a clip spanning both boundaries
- * becomes two clips with deterministic ids.
- */
 export function clearRangeFromClip(
   clip: TimelineClip,
   startFrame: number,
@@ -178,7 +172,6 @@ export function clearRangeFromClip(
   };
 }
 
-/** Splits a straddling clip at an insertion point; clips wholly on either side are returned unchanged. */
 export function splitClipAtFrame(
   clip: TimelineClip,
   atFrame: number,

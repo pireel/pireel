@@ -77,22 +77,18 @@ describe('visibleStripTiles', () => {
 
   it('keeps tiles square on a slowed or sped-up clip and samples the source by its speed', () => {
     const strip = Array.from({ length: 12 }, (_, index) => ({ t: index * 0.25, url: `frame-${index}` }));
-    // 3 s of source slowed to 6 s of timeline at 50 px/s, 1 s tiles: six 50 px tiles, half a source second apart.
     const slow = visibleStripTiles(strip, 0, 3, 1, 50, 10, 10, 16, 16);
     expect(slow.map((tile) => tile.width)).toEqual(Array(6).fill(50));
     expect(slow.map((tile) => tile.left)).toEqual([0, 50, 100, 150, 200, 250]);
     expect(slow.map((tile) => tile.url)).toEqual(['frame-1', 'frame-3', 'frame-5', 'frame-7', 'frame-9', 'frame-11']);
-    // The same source at 2× covers 1.5 s of timeline: two tiles of the same size.
     const fast = visibleStripTiles(strip, 0, 3, 1, 50, 10, 10, 11.5, 11.5);
     expect(fast.map((tile) => tile.width)).toEqual([50, 50]);
     expect(fast.at(-1)!.left + fast.at(-1)!.width).toBeGreaterThanOrEqual(75);
   });
 
   it('shows only the clip\'s own picture in the tiles cut by its edges', () => {
-    // A strip every 0.5 s; a clip from 238.834 to 240.917 between two camera changes, 1 s tiles.
     const strip = Array.from({ length: 20 }, (_, index) => ({ t: 236 + index * 0.5, url: `frame-${236 + index * 0.5}` }));
     const tiles = visibleStripTiles(strip, 238.834, 240.917, 1, 50, 43.867, 43.867, 45.95, 45.95);
-    // Tile middles 238.5 and 240.5 … the first lies before the clip: it shows the clip's first frame instead.
     expect(tiles.map((tile) => tile.url)).toEqual(['frame-239', 'frame-239.5', 'frame-240.5']);
     expect(stripTiles(strip, 238.834, 240.917, 1, 50).map((tile) => tile.url)).toEqual(['frame-239', 'frame-239.5', 'frame-240.5']);
   });
@@ -112,9 +108,7 @@ describe('TIMELINE_METRICS', () => {
     for (const key of Object.keys(comfortable) as (keyof typeof comfortable)[]) {
       expect(compact[key], key).toBeLessThanOrEqual(comfortable[key]);
     }
-    // The music chip keeps its 14px label strip plus a visible waveform body.
     expect(compact.audioRowH - 4 - 14).toBeGreaterThanOrEqual(8);
-    // Video cards keep a thumbnail above the wave strip.
     expect(compact.sceneH - compact.scenePadT - compact.scenePadB - compact.sceneWaveH).toBeGreaterThanOrEqual(24);
     expect(isTimelineDensity('compact')).toBe(true);
     expect(isTimelineDensity('dense')).toBe(false);

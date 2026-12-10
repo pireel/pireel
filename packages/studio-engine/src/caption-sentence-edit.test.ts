@@ -36,7 +36,6 @@ describe('resolveCaptionSentenceEdits', () => {
   });
 
   it('a partly cut row keeps only its kept words\' share of the corrected sentence', () => {
-    // Row: 你只需要 | 知道他 | 一般活跃在哪个圈子 — the middle words were cut, two cues remain.
     const document = documentWithCues();
     document.semantics.transcripts['asset-main'] = [{ start: 0, end: 1, text: '' }, { start: 1, end: 2, text: '' }, {
       start: 2, end: 6, text: '当然你不用说具体的去找到他你只需要知道他一般活跃在哪个圈子',
@@ -58,7 +57,6 @@ describe('resolveCaptionSentenceEdits', () => {
   });
 
   it('a correction that changes length moves nothing across cues: kept characters stay on their words', () => {
-    // The recognizer's words of a real row; the correction fixes 推 → 推特 and Get up → GitHub.
     const words = ['你', '只需要', '知道他', '一般', '活跃', '在', '哪个', '圈子，', '那是', '小红书', '啊，', '是', '抖音', '啊，', '还是', '推', '啊，', '还是', 'Get', 'up', '啊。'];
     const document = documentWithCues();
     document.semantics.transcripts['asset-main'] = [{ start: 0, end: 1, text: '' }, { start: 1, end: 2, text: '' }, {
@@ -71,7 +69,6 @@ describe('resolveCaptionSentenceEdits', () => {
     const result = resolveCaptionSentenceEdits(document, 'asset-main', [{ index: 2, text: '你只需要知道他一般活跃在哪个圈子，那是小红书啊，是抖音啊，还是推特啊，还是 GitHub 啊。' }]);
     expect(result).toMatchObject({ ok: true });
     if (!result.ok) return;
-    // GitHub stays one word (sharing by characters spelled it G i t H u b).
     expect(result.items.map((item) => item.text)).toEqual(['你只需要知道他一般', '活跃在哪个圈子，那是小红书', '啊，是抖音啊，还是推特啊，', '还是GitHub啊。']);
   });
 

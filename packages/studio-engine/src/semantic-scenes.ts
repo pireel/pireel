@@ -15,7 +15,6 @@ function sceneEligibleClips(document: EditorDocumentV2): TimelineClip[] {
     .sort((left, right) => left.startFrame - right.startFrame || left.id.localeCompare(right.id));
 }
 
-/** Build the executed scene layer from a flexible Director Plan and real timeline geometry. */
 export function semanticScenesFromDirectorPlan(
   document: EditorDocumentV2,
   plan: DirectorPlan,
@@ -42,7 +41,6 @@ export interface DirectorSceneContext {
   previous?: DirectorScenePlan;
   next?: DirectorScenePlan;
   design?: SceneDesign;
-  /** Real layers already intersecting the Scene, supplied to nested visual generation. */
   existingLayers: string[];
 }
 
@@ -61,7 +59,6 @@ function layerSummary(document: EditorDocumentV2, clip: TimelineClip, scene: Dir
   return `${clip.id} [${clip.kind}${label ? `: ${label}` : ''}] ${relativeStart.toFixed(2)}–${(relativeEnd / fps).toFixed(2)}s${box ? ` box(${box.x.toFixed(2)},${box.y.toFixed(2)},${box.w.toFixed(2)},${box.h.toFixed(2)})` : ''}`;
 }
 
-/** Resolve an explicit scene id, or infer the scene with the largest overlap with a placement. */
 export function resolveDirectorSceneContext(
   document: EditorDocumentV2,
   placement: { sceneId?: string; startFrame: number; durationFrames: number },
@@ -103,7 +100,6 @@ export function resolveDirectorSceneContext(
   };
 }
 
-/** Prompt context is prose on purpose: the treatment contract directs one scene without selecting a registered Component. */
 export function formatDirectorSceneContext(context: DirectorSceneContext): string {
   const { plan, scene, previous, next, design, existingLayers } = context;
   return `DIRECTOR SCENE CONTEXT — editorial direction, never a rigid Component or Motion Graphic recipe:
@@ -131,7 +127,6 @@ export type SemanticSceneAssignmentResult =
   | { ok: true; document: EditorDocumentV2; sceneId?: string }
   | { ok: false; document: EditorDocumentV2; error: string };
 
-/** Bind one concrete clip to one scene, removing stale membership in sibling scenes. */
 export function assignClipToSemanticScene(
   document: EditorDocumentV2,
   clipId: string,
@@ -154,7 +149,6 @@ export function assignClipToSemanticScene(
   };
 }
 
-/** Assign a newly placed visual/graphic clip by maximum overlap when no explicit scene was supplied. */
 export function assignClipToBestDirectorScene(
   document: EditorDocumentV2,
   clipId: string,

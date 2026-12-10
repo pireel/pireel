@@ -7,12 +7,6 @@ import type {
 import { secondsToTimelineFrames } from './time';
 import { primaryNarrativeTrack } from './create';
 
-/**
- * First stack order at or above `preferred` (never below 1) with no graphic or caption clip in
- * the [startFrame, startFrame + durationFrames) window. Lanes are layers, not categories; the
- * caller places or mints the lane at the returned order, so the lane it addresses is the one
- * this computed.
- */
 export function freeOverlayStackOrder(document: EditorDocumentV2, startFrame: number, durationFrames: number, preferred = 2): number {
   const end = startFrame + Math.max(1, durationFrames);
   const occupied = new Set<number>();
@@ -29,7 +23,6 @@ export function freeOverlayStackOrder(document: EditorDocumentV2, startFrame: nu
   for (let order = Math.max(1, preferred); ; order += 1) if (!occupied.has(order)) return order;
 }
 
-/** `freeOverlayStackOrder` for callers that still hold seconds. */
 export function freeOverlayTrackIndex(document: EditorDocumentV2, startSec: number, durationSec: number, preferred = 2): number {
   const fps = document.canvas.fps;
   return freeOverlayStackOrder(document, secondsToTimelineFrames(startSec, fps), Math.max(1, secondsToTimelineFrames(durationSec, fps)), preferred);
@@ -53,13 +46,7 @@ export interface NarrativeTimelineRange {
 }
 
 export interface NarrativeSourceRangeOptions {
-  /**
-   * Snap a mapped semantic passage to a nearby native clip edge. This absorbs the short speech
-   * guard left by an earlier dead-air cut instead of turning it into a standalone flash shot.
-   * Exact word and raw timeline edits should leave this unset.
-  */
   clipEdgeSnapSec?: number;
-  /** Source-clock speech that must not be swallowed while snapping an adjacent semantic cut. */
   protectedSourceRanges?: readonly { fromSec: number; toSec: number }[];
 }
 
@@ -73,18 +60,15 @@ export function hasPrimaryNarrativeClips(document: EditorDocumentV2): boolean {
   return primaryNarrativeClips(document).length > 0;
 }
 
-/** First source by narrative-lane order. This is an ordering convenience, never a privileged asset. */
 export function firstNarrativeAsset(document: EditorDocumentV2): EditorMediaAsset | undefined {
   const assetId = primaryNarrativeClips(document)[0]?.assetId;
   return assetId ? document.assets[assetId] : undefined;
 }
 
-/** First source id by narrative-lane order. Prefer an explicit clip/asset selection for edits. */
 export function firstNarrativeAssetId(document: EditorDocumentV2): string | undefined {
   return primaryNarrativeClips(document)[0]?.assetId;
 }
 
-/** Resolve a real timeline second against native clip placement, preserving leading/middle gaps. */
 export function narrativeAtTimelineSecond(
   document: EditorDocumentV2,
   timelineSec: number,
@@ -121,7 +105,6 @@ export function narrativeClipTimelineRange(
   };
 }
 
-/** The portion of the clip on one side of a real native-timeline playhead. */
 export function narrativeTrimRangeAtTimelineSecond(
   document: EditorDocumentV2,
   timelineSec: number,
@@ -136,10 +119,6 @@ export function narrativeTrimRangeAtTimelineSecond(
     : { fromSec: hit.timelineSec, toSec: clipEndSec };
 }
 
-/** Map one asset's source-clock range onto every surviving occurrence on the native timeline. */
-/** Every enabled clip that plays `assetId` on any lane, in the shape the range mapper reads. The
- * spine is one lane among several: narration placed as an audio clip and a talking B-roll take
- * carry speech too, and a cut addressed by their transcript must find them. */
 function speechClipsOfAsset(document: EditorDocumentV2, assetId: string): Array<{ id: string; startFrame: number; durationFrames: number; sourceInSec: number; sourceOutSec: number }> {
   const fps = document.canvas.fps;
   const out: Array<{ id: string; startFrame: number; durationFrames: number; sourceInSec: number; sourceOutSec: number }> = [];

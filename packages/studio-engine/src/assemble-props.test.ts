@@ -23,7 +23,6 @@ describe('editable properties in the assembled document', () => {
     expect(container).toContain('data-p-layout="column"');
     expect(container).not.toContain('ghost');
     expect(container).toMatch(/style="position:absolute;--p-accent:#ff5a36;--p-value:40;left:/);
-    // the content layer's own style carries none of it — inline values on the container are what var() inherits
     expect(/<div data-hf-content style="[^"]*"/.exec(html)![0]).not.toContain('--p-');
   });
 

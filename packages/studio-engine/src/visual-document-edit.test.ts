@@ -13,7 +13,7 @@ describe('NLE-style visual document moves', () => {
   it('inserts a new visual lane at the requested document gap between audio tracks', () => {
     const first = addNarrativeDocumentClip({
       document: emptyDocument(), mode: 'overwrite', atSec: 0,
-      shot: { id: 'primary', src: 'https://cdn.test/primary.mp4', srcStart: 0, srcEnd: 3, treatment: 'full' },
+      shot: { id: 'primary', src: 'https://cdn.test/primary.mp4', srcStart: 0, srcEnd: 3 },
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
@@ -54,7 +54,7 @@ describe('NLE-style visual document moves', () => {
   it('moves primary video to a new visual lane and prunes the overwritten destination range', () => {
     const first = addNarrativeDocumentClip({
       document: emptyDocument(), mode: 'overwrite', atSec: 0,
-      shot: { id: 'primary', src: 'https://cdn.test/primary.mp4', srcStart: 0, srcEnd: 3, treatment: 'full' },
+      shot: { id: 'primary', src: 'https://cdn.test/primary.mp4', srcStart: 0, srcEnd: 3 },
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
@@ -79,13 +79,8 @@ describe('NLE-style visual document moves', () => {
     document.timeline.tracks[0]!.clips = [{
       id: 'placed', kind: 'narrative', assetId: 'video', startFrame: 0, durationFrames: 90,
       sourceInSec: 0, sourceOutSec: 3, box: { x: 0.1, y: 0.2, w: 0.6, h: 0.6 },
-      mediaFraming: {
-        transform: { scale: 1.15, offsetX: 0.08, offsetY: -0.03 },
-        crop: { top: 0.02, right: 0.04, bottom: 0.06, left: 0.08 },
-        rounding: 12,
-      },
+      crop: { x: 0.1, y: 0.05, w: 0.5, h: 0.5 }, radius: 0.02,
       properties: {
-        treatment: 'punch-in', treatSize: 118,
         filter: { contrast: 1.1 }, volumeDb: -8, audioFadeInSec: 0.4, audioFadeOutSec: 0.6,
       },
       enabled: true,
@@ -98,9 +93,8 @@ describe('NLE-style visual document moves', () => {
     if (!out.ok) return;
     expect(out.document.timeline.tracks.find((track) => track.id === 'v2')!.clips[0]).toMatchObject({
       kind: 'media', box: { x: 0.1, y: 0.2, w: 0.6, h: 0.6 },
-      mediaFraming: { transform: { scale: 1.15, offsetX: 0.08, offsetY: -0.03 } },
+      crop: { x: 0.1, y: 0.05, w: 0.5, h: 0.5 }, radius: 0.02,
       video: {
-        treatment: 'punch-in', treatSize: 118,
         filter: { contrast: 1.1 }, volumeDb: -8, audioFadeInSec: 0.4, audioFadeOutSec: 0.6,
       },
     });
@@ -109,9 +103,8 @@ describe('NLE-style visual document moves', () => {
     if (!back.ok) return;
     expect(back.document.timeline.tracks.find((track) => track.role === 'primaryNarrative')!.clips[0]).toMatchObject({
       kind: 'narrative', box: { x: 0.1, y: 0.2, w: 0.6, h: 0.6 },
-      mediaFraming: { transform: { scale: 1.15, offsetX: 0.08, offsetY: -0.03 } },
+      crop: { x: 0.1, y: 0.05, w: 0.5, h: 0.5 }, radius: 0.02,
       properties: {
-        treatment: 'punch-in', treatSize: 118,
         filter: { contrast: 1.1 }, volumeDb: -8, audioFadeInSec: 0.4, audioFadeOutSec: 0.6,
       },
     });
@@ -120,7 +113,7 @@ describe('NLE-style visual document moves', () => {
   it('preserves the primary asset identity and runtime source across a visual-lane round trip', () => {
     const first = addNarrativeDocumentClip({
       document: emptyDocument(), mode: 'overwrite', atSec: 0,
-      shot: { id: 'primary', src: 'blob:primary-runtime', srcSig: 'primary-sig', srcStart: 0, srcEnd: 3, treatment: 'full' },
+      shot: { id: 'primary', src: 'blob:primary-runtime', srcSig: 'primary-sig', srcStart: 0, srcEnd: 3 },
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
@@ -190,7 +183,7 @@ describe('NLE-style visual document moves', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.document.timeline.tracks.find((track) => track.role === 'primaryNarrative')?.clips).toMatchObject([
-      { id: 'returning', kind: 'narrative', startFrame: 0, properties: { treatment: 'full' } },
+      { id: 'returning', kind: 'narrative', startFrame: 0, properties: {} },
     ]);
     expect(result.document.timeline.tracks.some((track) => track.id === 'v2')).toBe(false);
   });
@@ -200,8 +193,8 @@ describe('NLE-style visual document moves', () => {
     document.assets.video = { id: 'video', kind: 'video', locator: { remoteUrl: 'https://cdn.test/video.mp4' }, metadata: { durationSec: 8 } };
     const primary = document.timeline.tracks.find((track) => track.role === 'primaryNarrative')!;
     primary.clips = [
-      { id: 'a', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' } },
-      { id: 'b', kind: 'narrative', assetId: 'video', startFrame: 150, durationFrames: 90, enabled: true, sourceInSec: 2, sourceOutSec: 5, properties: { treatment: 'full' } },
+      { id: 'a', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: {} },
+      { id: 'b', kind: 'narrative', assetId: 'video', startFrame: 150, durationFrames: 90, enabled: true, sourceInSec: 2, sourceOutSec: 5, properties: {} },
     ];
     const result = moveVisualDocumentClip({
       document,
@@ -223,7 +216,7 @@ describe('NLE-style visual document moves', () => {
     document.assets.video = { id: 'video', kind: 'video', locator: { remoteUrl: 'https://cdn.test/video.mp4' }, metadata: { durationSec: 8 } };
     const primary = document.timeline.tracks.find((track) => track.role === 'primaryNarrative')!;
     primary.clips = [
-      { id: 'a', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' } },
+      { id: 'a', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: {} },
     ];
     document.timeline.tracks.push({
       id: 'v2', type: 'visual', role: 'broll', muted: false, hidden: false, locked: false, syncLocked: true, stackOrder: 2,
@@ -250,8 +243,8 @@ describe('NLE-style visual document moves', () => {
     document.assets.video = { id: 'video', kind: 'video', locator: { remoteUrl: 'https://cdn.test/video.mp4' }, metadata: { durationSec: 8 } };
     const primary = document.timeline.tracks.find((track) => track.role === 'primaryNarrative')!;
     primary.clips = [
-      { id: 'a', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' } },
-      { id: 'b', kind: 'narrative', assetId: 'video', startFrame: 150, durationFrames: 90, enabled: true, sourceInSec: 2, sourceOutSec: 5, properties: { treatment: 'full' } },
+      { id: 'a', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: {} },
+      { id: 'b', kind: 'narrative', assetId: 'video', startFrame: 150, durationFrames: 90, enabled: true, sourceInSec: 2, sourceOutSec: 5, properties: {} },
     ];
     const result = moveVisualDocumentClip({
       document,
@@ -277,7 +270,7 @@ describe('NLE-style visual document moves', () => {
     const primary = document.timeline.tracks.find((track) => track.role === 'primaryNarrative')!;
     primary.clips.push({
       id: 'lead', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true,
-      linkGroupId: 'av', sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' },
+      linkGroupId: 'av', sourceInSec: 0, sourceOutSec: 2, properties: {},
     });
     document.timeline.tracks.push({
       id: 'audio-track', type: 'audio', role: 'music', muted: false, hidden: false, locked: false, syncLocked: true, stackOrder: 0,

@@ -1,10 +1,3 @@
-/**
- * The canvas timeline's picture of a project: which lanes there are, in what order and how tall,
- * and where every clip sits on them. Pure data from the composition and the track states; nothing
- * here knows about scrolling, zoom or the pointer, so one layout serves every frame until the
- * project itself changes. Lane rules are the DOM timeline's (studio-timeline.tsx), kept identical
- * so the two can be compared item by item.
- */
 import {
   type AudioClip,
   type Block,
@@ -33,15 +26,11 @@ export interface TimelineLane {
   key: LaneKey;
   top: number;
   height: number;
-  /** What the lane holds, for its header icon: the first block's kind, or video. */
   kind: BlockKind | 'video';
-  /** The native track behind the lane, when the document has one. */
   track?: TimelineTrackState;
   trackId: string | null;
   audio: boolean;
-  /** A lane above or below the story spine that holds graphics, captions or detached media. */
   layer: boolean;
-  /** The lane's render order among the layers (0 for the spine and for audio). */
   stackOrder: number;
 }
 
@@ -50,12 +39,9 @@ interface ItemBase {
   lane: LaneKey;
   startSec: number;
   endSec: number;
-  /** Top and height inside the tracks area (under the ruler). */
   top: number;
   height: number;
-  /** The narrowest the item is ever drawn, in px. */
   minWidth: number;
-  /** Px taken off the right edge (the hairline between two shots). */
   gapRight: number;
 }
 export type TimelineItem =
@@ -70,11 +56,9 @@ export type TimelineItem =
 export interface TimelineLayout {
   lanes: TimelineLane[];
   laneByKey: Map<LaneKey, TimelineLane>;
-  /** Every item, sorted by start; `byKind` holds the same objects per kind, each sorted by start. */
   items: TimelineItem[];
   byKind: { [K in TimelineItem['kind']]: Extract<TimelineItem, { kind: K }>[] };
   transitionLane: { top: number; height: number } | null;
-  /** Height of the tracks area, the pending row included. */
   tracksHeight: number;
   sceneRail: boolean;
   primaryTrack?: TimelineTrackState;
@@ -88,10 +72,8 @@ export interface TimelineLayoutInput {
   videoPlacements?: readonly NarrativeTimelinePlacement[];
   trackStates?: readonly TimelineTrackState[];
   transitions?: readonly TimelineTransitionItem[];
-  /** The transition lane only exists for a host that can change transitions. */
   transitionsEditable: boolean;
   pendingRanges?: readonly TimelinePendingRange[];
-  /** An audio asset is being dragged in: an empty project still shows a lane to drop it on. */
   audioDropLane: boolean;
 }
 
@@ -101,7 +83,6 @@ export function timelineLayout(input: TimelineLayoutInput): TimelineLayout {
   const enabledOf = new Map(input.videoPlacements?.map((placement) => [placement.shotId, placement.enabled] as const) ?? []);
   const sceneSpans = videoShotTimelineSpans(shots, input.videoPlacements).map((span) => ({ shot: span.clip, start: span.editedStart, end: span.editedEnd }));
 
-  // Lanes: the story spine, graphics and detached media by stack order, the caption lane, audio.
   const visualTracks = trackStates.filter((track) => track.type !== 'audio' && track.role !== 'primaryNarrative');
   const represented = new Set(visualTracks.map((track) => track.stackOrder));
   const sceneRail = sceneSpans.length > 0 || visualTracks.some((track) => (track.clips?.length ?? 0) > 0);
@@ -171,7 +152,6 @@ export function timelineLayout(input: TimelineLayoutInput): TimelineLayout {
     return typeof lane === 'number' && lane > 0 ? trackStates.find((track) => track.type === 'graphics' && track.stackOrder === lane) : undefined;
   };
 
-  // The transition lane sits right under the story spine, once there is a transition to show.
   const showTransitions = input.transitionsEditable && !!input.transitions?.length && dur > 0;
   const transitionHeight = Math.max(18, Math.round(M.rowH * 0.62));
   let transitionLane: TimelineLayout['transitionLane'] = null;
@@ -181,7 +161,7 @@ export function timelineLayout(input: TimelineLayoutInput): TimelineLayout {
   display.forEach((key, index) => {
     const height = heightOf(key);
     const layer = layerKeys.has(key);
-    lanes.push({ key, top: cursor, height, kind: kindOf(key), track: trackOf(key), trackId: trackIdOf(key), audio: audioTrackIdOf(key) != null, layer, stackOrder: layer ? stackOf(key) : 0 });
+    lanes.push({ key, top: cursor, height, kind: kindOf(key), track: trackOf(key), trackId: trackIdOf(key), audio: audioTrackIdOf(key) != null, layer, stackOrder: layer ? stackOf(key) : key === 0 ? primaryTrack?.stackOrder ?? 0 : 0 });
     const last = index === display.length - 1;
     cursor += height + (last ? 0 : M.rowGap);
     if (key === 0 && showTransitions) {
@@ -253,25 +233,29 @@ export function timelineLayout(input: TimelineLayoutInput): TimelineLayout {
   return { lanes, laneByKey, items, byKind, transitionLane, tracksHeight: tracksH + pendingRow, sceneRail, primaryTrack, captionTrack };
 }
 
-/** An item's name while a gesture has it: ids are only unique within a kind. */
+export function timelineItemHasEffects(item: TimelineItem): boolean {
+  if (item.kind === 'shot') return !!item.shot.filter?.effects?.length;
+  if (item.kind === 'visual') return !!item.clip.effects;
+  return false;
+}
+
+export function timelineItemHasMotion(item: TimelineItem, motionIds: ReadonlySet<string> | undefined): boolean {
+  return (item.kind === 'shot' || item.kind === 'visual' || item.kind === 'block') && !!motionIds?.has(item.id);
+}
+
 export const liveKey = (item: Pick<TimelineItem, 'kind' | 'id'>): string => `${item.kind}:${item.id}`;
 
-/** An item's box in content px at a zoom: time gives the left edge, the right edge keeps the item's minimum width. */
 export function itemBox(item: TimelineItem, pps: number): { left: number; width: number } {
   return { left: item.startSec * pps, width: Math.max(item.minWidth, (item.endSec - item.startSec) * pps - item.gapRight) };
 }
 
-/** The items of a start-sorted list that can show between two seconds. An item drawn wider than its
- *  time (its minimum width) reaches at most `slackSec` past its end. */
 export function itemsBetween<T extends TimelineItem>(sorted: readonly T[], fromSec: number, toSec: number, slackSec: number): T[] {
   let low = 0;
   let high = sorted.length;
-  while (low < high) { // the first item starting after the window
+  while (low < high) {
     const middle = (low + high) >> 1;
     if (sorted[middle]!.startSec <= toSec) low = middle + 1; else high = middle;
   }
-  // Walking back stops where nothing earlier can reach the window: a long clip (a music bed under
-  // the whole talk) starts far before it and still shows, so the stop is the latest end so far.
   const latestEnd = latestEndsOf(sorted);
   const out: T[] = [];
   for (let index = low - 1; index >= 0 && latestEnd[index]! + slackSec >= fromSec; index -= 1) {
@@ -281,7 +265,6 @@ export function itemsBetween<T extends TimelineItem>(sorted: readonly T[], fromS
 }
 
 const latestEnds = new WeakMap<readonly TimelineItem[], Float64Array>();
-/** For each index of a start-sorted list, the latest end among the items up to it. */
 function latestEndsOf(sorted: readonly TimelineItem[]): Float64Array {
   let ends = latestEnds.get(sorted);
   if (!ends) {

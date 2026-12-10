@@ -1,12 +1,3 @@
-/**
- * Static lint of block output (pure function) — LLM-generated innerHtml/timelineBody
- * gets one pass before entering composition: the renderer scopes and recovers styles;
- * CSS diagnostics are advisory. Script tags are an injection
- * surface, non-deterministic APIs break per-frame rendering, and a missing data-edit
- * handle disables double-click-to-edit.
- * Only a blocking contract failure may request one targeted model repair. Visual advice
- * never triggers regeneration; the preview is the authority for final appearance.
- */
 
 import { compileComponentStyles } from './component-styles';
 import { artPresetTextScale, BLOCK_MIN_READABLE_FONT_PX } from './block-typography';
@@ -28,8 +19,6 @@ export interface BlockLintIssue {
   message: string;
 }
 
-/** Admission gates protect the executable/document contract. Typography and editable-property
- * advice is non-blocking and must never spend another model call merely to silence a warning. */
 export const HARD_LINT_CODES: ReadonlySet<string> = new Set([
   'empty-content',
   'script-tag',
@@ -95,9 +84,6 @@ export function lintBlock(args: { blockId: string; innerHtml: string; timelineBo
     issues.push({ code: 'script-tag', message: 'innerHtml must not contain <script> — the runtime loads nothing beyond GSAP (no external libraries, canvas/WebGL or iframes); animation belongs in the timeline body, visuals in markup/CSS/SVG' });
   }
 
-  // The runtime's own text forbids these, but until now only the prompt said so. Export rasterizes
-  // the component through an SVG foreignObject, which paints none of them: the component would look
-  // right in preview and come out empty in the finished video, which is the worst way to find out.
   const unsupported = /<(video|canvas|iframe|object|embed)\b/i.exec(innerHtml);
   if (unsupported) {
     issues.push({
@@ -114,8 +100,6 @@ export function lintBlock(args: { blockId: string; innerHtml: string; timelineBo
   }
 
   const allCss = cssSources.join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
-  // Generated CSS may not choose container units. The platform's insertion transform does,
-  // and marks that output so reopening it in Source/AI edit uses the exact same validator.
   const platformFluidized = /\bdata-hf-fluidized\b/i.test(innerHtml)
     || /<div\s+style=["']position:absolute;inset:0;container-type:size;["']>/i.test(innerHtml);
   const typeTokens = declaredTypeTokens(allCss, platformFluidized);
@@ -183,12 +167,6 @@ export function lintBlock(args: { blockId: string; innerHtml: string; timelineBo
     issues.push({ code: 'nondeterministic', message: 'timeline body must be deterministic — no timers / Date.now / Math.random / rAF' });
   }
 
-  // Editable properties (only judged when the component declares a properties schema — the ```json
-  // fence, stored in slots.propsSchema). A broken schema renders as "no properties" and is reported
-  // for the fix round; a value the model wrote itself (--p-* / data-p-* inside the markup) shadows the
-  // container's and defeats every override. The generation gate makes properties mandatory (a bespoke
-  // component without a schema cannot be tuned in the inspector); everything already on the timeline is
-  // judged only when it declares one.
   if (args.requireProps) {
     const missing = componentPropsRequirement(propsSchema);
     if (missing) issues.push({ code: 'props-missing', message: missing });
@@ -203,7 +181,6 @@ export function lintBlock(args: { blockId: string; innerHtml: string; timelineBo
     for (const key of usage.unused) issues.push({ code: 'props-unused', message: `the properties schema declares "${key}" but the markup never reads var(--p-${key}) or [data-p-${key}]` });
   }
 
-  // visible text with no data-edit handle → double-click in-place editing breaks
   const textish = visibleText;
   if (textish.length >= 8 && !/data-edit=/.test(innerHtml)) {
     issues.push({ code: 'no-data-edit', message: 'visible text must carry data-edit="<unique-key>" handles for in-place editing' });

@@ -1,41 +1,25 @@
-/**
- * The document as a plain multitrack timeline that other editors can rebuild: media files, video
- * tracks bottom to top, audio tracks, dissolves at cuts. Writers for each interchange format
- * (xmeml.ts, fcpxml.ts) read only this, so the projection rules live in one place.
- *
- * What survives: cuts, source in/out, speed, track order, enabled state, clip volume and fades,
- * opacity, placement (scale + position of a layer), dissolves where the source has handles.
- * Graphics arrive as pre-rendered transparent videos (one file per graphic clip, full canvas);
- * captions travel separately as subtitles. Everything else (crop, filters, zoom moves, keyframed
- * motion, word masks, other transition looks) is named in `notes` so nothing is dropped silently.
- */
 
 import { audioClipDefaults } from '../audio-tracks';
 import type { AudioClip } from '../audio-tracks';
 import { editorDocumentRenderPlan, type EditorRenderClip } from '../editor-document/render-plan';
 import type { EditorDocumentV2, EditorMediaAsset, TimelineClip } from '../editor-document/types';
+import { isFullBox, pictureDraw } from '../placement';
 
 export interface NleMedia {
-  /** Unique within the timeline; writers derive their own ids from it. */
   key: string;
-  /** Path inside the export package, forward slashes ("media/01-intro.mp4"). */
   path: string;
   name: string;
   kind: 'video' | 'image' | 'audio';
-  /** Seconds; 0 for still images. */
   durationSec: number;
   width?: number;
   height?: number;
   hasVideo: boolean;
   hasAudio: boolean;
-  /** Carries an alpha channel (rendered graphics). */
   alpha?: boolean;
 }
 
 export interface NlePlacement {
-  /** Uniform scale relative to the media's native pixel size. */
   scale: number;
-  /** Offset of the layer centre from the canvas centre, canvas pixels (+x right, +y down). */
   offsetX: number;
   offsetY: number;
 }
@@ -46,20 +30,14 @@ export interface NleClip {
   media: string;
   startFrame: number;
   durationFrames: number;
-  /** Source seconds where the clip begins. */
   sourceInSec: number;
-  /** Source seconds consumed per timeline second (1 = normal speed). */
   speed: number;
   enabled: boolean;
-  /** Audio gain in dB (audio clips, and the sound of video clips). */
   volumeDb?: number;
   fadeInSec?: number;
   fadeOutSec?: number;
-  /** 0..1, video only; omitted = fully opaque. */
   opacity?: number;
-  /** Omitted = full-canvas cover fit. */
   placement?: NlePlacement;
-  /** The audio clip carrying this video clip's own sound (and back). */
   linkedTo?: string;
 }
 
@@ -69,7 +47,6 @@ export interface NleTrack {
 }
 
 export interface NleTransition {
-  /** The cut on the lowest video track the dissolve is centred on. */
   cutFrame: number;
   durationFrames: number;
   leftClipId: string;
@@ -83,28 +60,24 @@ export interface NleTimeline {
   fps: number;
   durationFrames: number;
   media: NleMedia[];
-  /** Bottom to top; index 0 is the main story. */
   videoTracks: NleTrack[];
+  mainVideoTrack: number;
   audioTracks: NleTrack[];
-  /** Dissolves on videoTracks[0]. */
   transitions: NleTransition[];
-  /** What could not be carried over (codes; the exporter words them for the package README). */
   notes: NleNote[];
 }
 
 export type NleNoteCode =
   | 'unknown-size' | 'crop' | 'window-crop' | 'missing-media' | 'graphic-missing' | 'filter' | 'zoom'
-  | 'keyframes' | 'transition-off-cut' | 'transition-no-handles' | 'transition-look' | 'denoise';
+  | 'keyframes' | 'transition-off-cut' | 'transition-no-handles' | 'transition-look' | 'effects' | 'denoise';
 
 export interface NleNote {
   code: NleNoteCode;
-  /** Names of what the note is about (missing media, unrendered graphics). */
   items?: string[];
 }
 
 export interface NleMediaFile {
   path: string;
-  /** Measured by the exporter when the document has no metadata; overrides the document's. */
   durationSec?: number;
   width?: number;
   height?: number;
@@ -113,20 +86,15 @@ export interface NleMediaFile {
 
 export interface BuildNleTimelineOptions {
   name: string;
-  /** Where an asset's bytes land in the package; null = unavailable (its clips are skipped and noted). */
   mediaFile: (asset: EditorMediaAsset) => NleMediaFile | null;
-  /** Where a graphic clip's rendered transparent video lands; null = not rendered (skipped and noted). */
   graphicFile: (clipId: string) => string | null;
-  /** A cleaned-up sound file standing in for an asset's own audio (denoise), aligned to the source. */
   audioReplacement?: (asset: EditorMediaAsset) => NleMediaFile | null;
 }
 
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 
-/** A content fingerprint (`pireel2:<hash>:<size>`) or bare hash says nothing to a person reading a timeline. */
 const isFingerprint = (label: string) => /^[a-z0-9]+:[0-9a-f]{16,}:\d+$/i.test(label) || /^[0-9a-f]{24,}$/i.test(label);
 
-/** The name a clip and its media show in the other editor. */
 export function nleAssetName(asset: EditorMediaAsset, fallback: string): string {
   const label = asset.label?.trim();
   return label && !isFingerprint(label) ? label : fallback;
@@ -143,6 +111,7 @@ export function buildNleTimeline(document: EditorDocumentV2, options: BuildNleTi
     notes.set(code, items);
   };
   const videoTracks: NleTrack[] = [];
+  let mainTrack: NleTrack | undefined;
   const laneAudio: NleTrack[] = [];
   const audioTracks: NleTrack[] = [];
 
@@ -184,7 +153,6 @@ export function buildNleTimeline(document: EditorDocumentV2, options: BuildNleTi
     return entry;
   };
 
-  /** Scale and centre offset of a visual layer: the box it occupies, the fit inside it, then the layer transform. */
   const placementOf = (
     clip: Extract<TimelineClip, { kind: 'narrative' | 'media' }>,
     entry: NleMedia,
@@ -195,19 +163,15 @@ export function buildNleTimeline(document: EditorDocumentV2, options: BuildNleTi
       note('unknown-size');
       return undefined;
     }
-    const box = clip.box ?? { x: 0, y: 0, w: 1, h: 1 };
-    const lw = box.w * W;
-    const lh = box.h * H;
-    const fit = clip.kind === 'media' ? clip.fit ?? 'cover' : 'cover';
-    const base = fit === 'contain' ? Math.min(lw / mw, lh / mh) : Math.max(lw / mw, lh / mh);
-    const transform = clip.mediaFraming?.transform;
-    const crop = clip.mediaFraming?.crop;
-    if (crop && (crop.top || crop.right || crop.bottom || crop.left)) note('crop');
-    const coversBox = fit === 'cover' && (Math.abs(lw / mw - lh / mh) > 1e-3) && (box.w < 0.999 || box.h < 0.999);
-    if (coversBox) note('window-crop');
-    const scale = base * (transform?.scale ?? 1);
-    const offsetX = (box.x + box.w / 2) * W - W / 2 + (transform?.offsetX ?? 0) * lw;
-    const offsetY = (box.y + box.h / 2) * H - H / 2 + (transform?.offsetY ?? 0) * lh;
+    const { window: win, region } = pictureDraw({ width: mw, height: mh }, { width: W, height: H }, {
+      ...(clip.box ? { box: clip.box } : {}),
+      ...(clip.crop ? { crop: clip.crop } : {}),
+    });
+    const scale = win.w / region.w;
+    const wholeSource = region.x < 0.5 && region.y < 0.5 && region.x + region.w > mw - 0.5 && region.y + region.h > mh - 0.5;
+    if (!wholeSource && !isFullBox(clip.box)) note(clip.crop ? 'crop' : 'window-crop');
+    const offsetX = win.x + (mw / 2 - region.x) * scale - W / 2;
+    const offsetY = win.y + (mh / 2 - region.y) * scale - H / 2;
     return { scale: round3(scale), offsetX: round3(offsetX), offsetY: round3(offsetY) };
   };
 
@@ -250,7 +214,6 @@ export function buildNleTimeline(document: EditorDocumentV2, options: BuildNleTi
       continue;
     }
 
-    // Visual and graphics lanes; a lane's own sound goes to an audio track of its own.
     const clips: NleClip[] = [];
     const sound: NleClip[] = [];
     for (const entry of track.clips) {
@@ -293,9 +256,12 @@ export function buildNleTimeline(document: EditorDocumentV2, options: BuildNleTi
       const isImage = file.kind === 'image';
       const speed = isImage ? 1 : speedOf(entry, clip.sourceInSec, clip.sourceOutSec);
       const props = clip.kind === 'narrative' ? clip.properties : clip.video;
-      if (props?.filter) note('filter');
-      if (props?.zoom) note('zoom');
-      if (clip.kind === 'media' && clip.keyframes && (clip.keyframes.box?.length || clip.keyframes.opacity?.length)) note('keyframes');
+      const { effects, ...grade } = props?.filter ?? {};
+      if (Object.keys(grade).length) note('filter');
+      if (effects?.length || (clip.kind === 'media' && clip.filter?.effects?.length)) note('effects');
+      const keys = clip.keyframes?.placement ?? [];
+      if (keys.some((key) => key.crop)) note('zoom');
+      if (keys.some((key) => key.box) || (clip.kind === 'media' && clip.keyframes && (clip.keyframes.opacity?.length || clip.keyframes.follow))) note('keyframes');
       const placement = placementOf(clip, file);
       const opacity = clip.kind === 'media' && clip.opacity !== undefined && clip.opacity < 1 ? round3(clip.opacity) : undefined;
       const video: NleClip = {
@@ -333,9 +299,9 @@ export function buildNleTimeline(document: EditorDocumentV2, options: BuildNleTi
     }
     const isPrimary = track.id === plan.primaryNarrativeTrackId;
     const name = isPrimary ? 'Main' : track.type === 'graphics' ? 'Graphics' : 'B-roll';
-    // The main story stays the lowest track even when a document lists it elsewhere.
-    if (isPrimary) videoTracks.unshift({ name, clips });
-    else videoTracks.push({ name, clips });
+    const lane = { name, clips };
+    if (isPrimary) mainTrack = lane;
+    videoTracks.push(lane);
     if (sound.length) {
       if (isPrimary) laneAudio.unshift({ name: `${name} audio`, clips: sound });
       else laneAudio.push({ name: `${name} audio`, clips: sound });
@@ -343,9 +309,8 @@ export function buildNleTimeline(document: EditorDocumentV2, options: BuildNleTi
   }
   if (!videoTracks.length) videoTracks.push({ name: 'Main', clips: [] });
 
-  // Dissolves: only where a transition window holds a cut on the main track and both sides have source handles.
   const transitions: NleTransition[] = [];
-  const main = videoTracks[0]!.clips;
+  const main = (mainTrack ?? videoTracks[0]!).clips;
   for (const transition of document.timeline.transitions ?? []) {
     const from = transition.startFrame;
     const to = transition.startFrame + transition.durationFrames;
@@ -381,6 +346,7 @@ export function buildNleTimeline(document: EditorDocumentV2, options: BuildNleTi
     durationFrames: plan.durationFrames,
     media: [...media.values()],
     videoTracks,
+    mainVideoTrack: mainTrack ? videoTracks.indexOf(mainTrack) : 0,
     audioTracks: [...laneAudio, ...audioTracks],
     transitions,
     notes: [...notes].map(([code, items]) => (items.size ? { code, items: [...items] } : { code })),

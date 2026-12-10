@@ -15,7 +15,7 @@ function documentWithVideoLanes() {
   };
   document.timeline.tracks[0]!.clips.push({
     id: 'story', kind: 'narrative', assetId: 'primary', startFrame: 0, durationFrames: 120,
-    enabled: true, sourceInSec: 0, sourceOutSec: 4, properties: { treatment: 'full' },
+    enabled: true, sourceInSec: 0, sourceOutSec: 4, properties: {},
   });
   document.timeline.tracks.push({
     id: 'visual-2', type: 'visual', role: 'broll', muted: false, hidden: false, locked: false,
@@ -41,7 +41,7 @@ describe('clip-scoped video settings', () => {
       {
         clipId: 'insert',
         patch: {
-          framing: { treatment: 'split-r', size: 44 },
+          placement: { box: { x: 0.56, y: 0, w: 0.44, h: 1 }, crop: { x: 0.3, y: 0, w: 0.4, h: 1 } },
           filter: { brightness: 1.2, saturate: 0.8 },
           audio: { volumeDb: -12, fadeInSec: 0.5, fadeOutSec: 0.7 },
         },
@@ -50,23 +50,20 @@ describe('clip-scoped video settings', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.document.timeline.tracks[0]!.clips[0]).toMatchObject({
-      kind: 'narrative', properties: { treatment: 'full', volumeDb: -3 },
+      kind: 'narrative', properties: { volumeDb: -3 },
     });
     expect(result.document.timeline.tracks[1]!.clips[0]).toMatchObject({
       kind: 'media',
       video: {
-        treatment: 'split-r', treatSize: 44,
         filter: { brightness: 1.2, saturate: 0.8 },
         volumeDb: -12, audioFadeInSec: 0.5, audioFadeOutSec: 0.7,
       },
-      mediaFraming: {
-        transform: { scale: 1, offsetX: 0.262, offsetY: 0 },
-        crop: { top: 0, right: 0.262, bottom: 0, left: 0.262 },
-      },
+      box: { x: 0.56, y: 0, w: 0.44, h: 1 },
+      crop: { x: 0.3, y: 0, w: 0.4, h: 1 },
     });
     expect(mediaVideoClipEntries(result.document).map((entry) => entry.shot)).toMatchObject([
       {
-        id: 'insert', treatment: 'split-r', treatSize: 44, volumeDb: -12,
+        id: 'insert', box: { x: 0.56, y: 0, w: 0.44, h: 1 }, crop: { x: 0.3, y: 0, w: 0.4, h: 1 }, volumeDb: -12,
         audioFadeInSec: 0.5, audioFadeOutSec: 0.7,
       },
     ]);

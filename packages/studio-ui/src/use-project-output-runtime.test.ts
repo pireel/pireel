@@ -46,7 +46,6 @@ describe('project output runtime', () => {
     let runtime!: ReturnType<typeof useProjectOutputRuntime>;
     const deps = {
       projectId: 'project-1',
-      // Read through the same synchronous source that create_output updates before React rerenders.
       getActiveId: () => liveActiveId,
       switchTo,
       create: vi.fn(),
@@ -75,7 +74,6 @@ describe('project output runtime', () => {
     mounted.push({ root, host });
     act(() => root.render(createElement(Harness)));
 
-    // create_output updates the synchronous output ref before this component rerenders.
     liveActiveId = 'output-three';
     let switched = false;
     await act(async () => {

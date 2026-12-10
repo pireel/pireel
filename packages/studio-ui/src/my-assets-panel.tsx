@@ -1,29 +1,9 @@
 'use client';
-import { editorRequest } from '@pireel/studio-ui/host-request';
+import { mediaAccept } from './media-formats';
 
-/**
- * My assets — the CURRENT PROJECT's media (video / image / audio). Cloud is the source of truth
- * for bytes (every import uploads in the background), the device OPFS is a cache.
- *
- * STATE MODEL (two pieces, everything else is derived):
- *  - `reg` — the per-project asset index (LocalAssetIndexEntry[]: identity, cloudKey, display
- *    facts), mirrored to localStorage through ONE writer (updateReg) and published to the project
- *    context (cloud sync). It remembers WHICH files, never bytes.
- *  - `links` — assetId → live blob URL for entries whose bytes are in hand (device cache or cloud
- *    retrieval). Rehydrated on mount through resolveAssetBytes; an entry that resolves nowhere
- *    renders as a "re-import" card (legacy assets imported before cloud-by-default).
- *  Track sources are derived from comp every render and never stored. One file = one card, and the
- *  IMPORT card represents the asset (an inserted image stays an image card — its derived 5s still
- *  clip is an implementation detail); track cards only show for sources without a live import twin,
- *  and an on-track import's delete also runs the track surgery (trackSrcBySig).
- *
- * ONE add path (addEntries: classify → device cache → index → upload queue), ONE removal path
- * (evict: registry entry + link; doDelete = confirm + track surgery + evict), ONE insert payload
- * (mediaOf: click-insert defaults to the MAIN TRACK via onInsertClip, dragging targets the stage/lanes).
- */
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Check, Clapperboard, CloudUpload, FolderOpen, Image as ImageIcon, Loader2, MoreHorizontal, Music, Search, SlidersHorizontal, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Clapperboard, FolderOpen, Image as ImageIcon, Loader2, MoreHorizontal, Music, Search, SlidersHorizontal, Upload } from 'lucide-react';
 import { toast } from '@pireel/ui/toast';
 import { confirm } from '@pireel/ui/confirm';
 import {
@@ -61,14 +41,11 @@ import {
   useAudioPreview,
 } from '@pireel/studio-ui/asset-card';
 import { audioCoverUrl, fileMatchesSig, fileNameFromSig } from '@pireel/studio-ui/media';
-import { storeVideoPoster } from '@pireel/studio-ui/video-poster';
 import { resolveAssetBytes, resolveAssetPreview } from '@pireel/studio-ui/local-media';
 import { useMediaDownload } from '@pireel/studio-ui/media-downloads';
-import { assetUploadQueue, type AssetUploadState } from '@pireel/studio-ui/asset-upload-queue';
 import {
   localAssetIndexEntry,
   localAssetKindOf,
-  loopbackImportUrl,
   runLocalImportSession,
   type BrowserLocalImportSource,
   type LocalAssetKind,
@@ -81,7 +58,6 @@ import {
   renameLocalAssetEntry,
   triggerFolderInput,
 } from '@pireel/studio-ui/local-asset-folders';
-import { useLocalVisualModel } from '@pireel/studio-ui/local-visual-search-model';
 import { t } from '@pireel/studio-ui/i18n';
 
 type KindFilter = 'all' | 'image' | 'video' | 'audio';
@@ -95,10 +71,8 @@ const LOCAL_FILTER_ITEM_CLASS = 'pl-2 text-[10.5px] data-[state=checked]:bg-pane
 
 type LocalKind = LocalAssetKind;
 
-/** Display filename for legacy locators; content sigs carry no name (the index label is used). */
 const sigName = (sig: string) => fileNameFromSig(sig);
 
-/** One index entry: WHICH file (identity + display facts + cloud key), never bytes. */
 type RegEntry = LocalAssetIndexEntry;
 type AddEntry = Omit<BrowserLocalImportSource, 'type'>;
 const newFolderId = () => globalThis.crypto?.randomUUID?.() ?? `folder-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -115,43 +89,7 @@ const readReg = (pid?: string): RegEntry[] => {
   }
 };
 
-/** Upload state of ONE sig from the tab-wide queue. The selector returns a stable object until that
- * sig changes, so progress on one upload never re-renders the other cards. */
-function useUploadState(sig: string): AssetUploadState | undefined {
-  const queue = assetUploadQueue();
-  return useSyncExternalStore(queue.subscribe, () => queue.state(sig), () => queue.state(sig));
-}
 
-/** Ephemeral bottom status: mounting this component starts the fail-soft background download. It
- * disappears as soon as the cache is ready (and stays out of the way when storage/network fails). */
-function LocalVisualSearchLoading() {
-  const model = useLocalVisualModel();
-  const downloading = model.phase === 'downloading';
-  const checking = model.phase === 'checking';
-  if (!downloading && !checking) return null;
-  const pct = Math.round(model.progress * 100);
-
-  return (
-    <div className="border-line bg-panel/95 shrink-0 border-t px-2.5 py-1.5" data-testid="local-visual-search-loading">
-      <div className="text-ink-3 flex items-center gap-1.5 text-[10px]">
-        <Loader2 size={11} className="text-accent-ink animate-spin" />
-        <span className="min-w-0 flex-1 truncate">{t('panels.localVisualSearchPreparing')}</span>
-        {downloading ? <span className="text-ink-4 tabular-nums">{pct}%</span> : null}
-      </div>
-      {downloading ? (
-        <div className="bg-panel-2 mt-1 h-0.5 overflow-hidden rounded-full" aria-label={t('panels.localVisualSearchDownloadProgress')} aria-valuenow={pct} role="progressbar">
-          <div className="bg-accent h-full transition-[width]" style={{ width: `${pct}%` }} />
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** Asset whose bytes are reachable nowhere yet (legacy import that never reached the cloud, or a
- * cloud retrieval still in flight): click = pick the original file once, after which it uploads. */
-/** A source that is not on this device. While it is on its way (the editor is fetching it, or
- *  the bytes are arriving) the tile says so and how far it is; only a source that really is not
- *  coming asks to be imported again. */
 function RestoreTile({ label, kind = 'video', sig, busy, loading, onRestore, onRename, onDelete }: { label: string; kind?: LocalKind; sig?: string | null; busy?: boolean; loading?: boolean; onRestore: () => void; onRename?: () => void; onDelete: () => void }) {
   const Icon = kind === 'image' ? ImageIcon : kind === 'audio' ? Music : Clapperboard;
   const download = useMediaDownload(sig);
@@ -180,51 +118,6 @@ function RestoreTile({ label, kind = 'video', sig, busy, loading, onRestore, onR
   );
 }
 
-/** Thin upload status strip over a live card: progress while the bytes travel to the cloud, a retry
- * affordance when every attempt failed, and — on hosts that keep bytes local (lazy policy) — the
- * manual "upload to cloud" affordance for assets that never reached the cloud. Silent once done. */
-function UploadBadge({ sig, pending, onRetry }: { sig: string; pending: boolean; onRetry: () => void }) {
-  const state = useUploadState(sig);
-  if (!state && pending) {
-    return (
-      <button
-        type="button"
-        onClick={onRetry}
-        title={t('panels.uploadToCloud')}
-        className="absolute right-1 top-1 z-10 hidden h-5 w-5 items-center justify-center rounded bg-black/55 text-white hover:bg-black/75 group-hover:inline-flex"
-      >
-        <CloudUpload size={11} />
-      </button>
-    );
-  }
-  if (!state || state.status === 'done') return null;
-  if (state.status === 'failed') {
-    return (
-      <button
-        type="button"
-        onClick={onRetry}
-        title={t('panels.uploadFailed')}
-        className="absolute inset-x-1 bottom-7 z-10 flex h-4 items-center justify-center gap-1 rounded bg-red-600/85 text-[9px] text-white"
-      >
-        <CloudUpload size={9} /> {t('panels.uploadFailed')}
-      </button>
-    );
-  }
-  const pct = Math.round(state.fraction * 100);
-  return (
-    <div className="pointer-events-none absolute inset-x-1 bottom-7 z-10 rounded bg-black/55 px-1 py-0.5 text-[9px] text-white" aria-label={t('panels.uploading', { pct })} role="progressbar" aria-valuenow={pct}>
-      <div className="flex items-center gap-1">
-        <CloudUpload size={9} />
-        <span className="tabular-nums">{t('panels.uploading', { pct })}</span>
-      </div>
-      <div className="mt-0.5 h-0.5 overflow-hidden rounded-full bg-white/25">
-        <div className="bg-accent h-full transition-[width]" style={{ width: `${pct}%` }} />
-      </div>
-    </div>
-  );
-}
-
-/** Measure local media's natural dims (instant, no network) so cards/insert get a real AR. */
 const mediaDims = (url: string, kind: LocalKind): Promise<{ w: number; h: number } | null> =>
   new Promise((res) => {
     if (kind === 'audio') return res(null);
@@ -244,7 +137,6 @@ const mediaDims = (url: string, kind: LocalKind): Promise<{ w: number; h: number
   });
 
 export function MyAssetsPanel({
-  pendingItems,
   comp,
   projectId,
   cloudRegistry,
@@ -264,49 +156,33 @@ export function MyAssetsPanel({
   onDragAsset,
   onUseAsReference,
 }: {
-  /** "Use as reference": arm the chat's image generation with this asset mentioned. */
   onUseAsReference?: (entry: LocalAssetIndexEntry) => void;
-  /** Lightbox preview needs theme/canvas context. */
   comp: Composition;
-  /** Scopes the asset index (imports persist per project across refreshes). */
   projectId?: string;
-  /** Index hydrated from the project cloud context; bytes never ride this prop. */
   cloudRegistry?: LocalAssetIndexEntry[];
   registrySyncReady?: boolean;
   onRegistryChange?: (entries: LocalAssetIndexEntry[]) => void;
-  /** Reports resolved bytes to the workbench render runtimes. */
   onLocalAssetAvailable?: (asset: { sig: string; kind: LocalKind; file: File }) => void;
-  /** First-loaded source's fileSig (workbench-held, not in comp) — labels it by filename + keys its eviction. */
   videoSig?: string | null;
   mainSourceUrl?: string | null;
   hasMainSource?: boolean;
-  /** Delete a source from the TRACK too (workbench-side comp surgery: every shot cut from it goes). null = the main source. */
   onDeleteAsset?: (src: string | null, sig?: string | null) => boolean | void;
-  /** Per-asset liveness of a track source's bytes in this session (workbench-held Files). */
   isSrcLive?: (url: string) => boolean;
-  /** Signatures of the sources the editor is fetching for this project right now. */
   loadingSigs?: ReadonlySet<string>;
-  /** Per-asset reconnect for a track source whose bytes are missing (cache/cloud → re-pick). null = main. */
   onReconnectSource?: (src: string | null, sig?: string | null) => void;
-  /** Stage-side insert (media block) — fallback when no onInsertClip is wired. */
   onInsert: (asset: MediaRef, label?: string, dims?: { w: number; h: number }) => void;
-  /** Click-insert default: MAIN TRACK at the playhead (drag is what targets the stage/other lanes). */
   onInsertClip?: (asset: PanelMediaAsset) => void;
-  /** Audio asset's primary action: mount on the music lane (workbench → use-bgm). sig = byte identity. */
   onUseAudio?: (url: string, label?: string, sig?: string | null) => void;
   onDragAsset?: (asset: PanelDragAsset | null) => void;
-  /** Generations in flight that will land in this library (shown as loading cards first). */
-  pendingItems?: ReadonlyArray<{ id: string; label: string }>;
 }) {
   const [kind, setKind] = useState<KindFilter>('all');
   const [query, setQuery] = useState('');
   const [reg, setReg] = useState<RegEntry[]>(() => readReg(projectId));
   const [links, setLinks] = useState<ReadonlyMap<string, string>>(new Map());
   const linksRef = useRef<ReadonlyMap<string, string>>(new Map());
-  /** assetId → embedded cover art object URL (audio only) — derived whenever the File is in hand. */
   const [covers, setCovers] = useState<ReadonlyMap<string, string>>(new Map());
   const coversRef = useRef<ReadonlyMap<string, string>>(new Map());
-  /** Entries whose bytes are being resolved (cache/cloud) right now: their card shows a spinner, not "re-import". */
+  const linkedFilesRef = useRef(new Map<string, File>());
   const [resolving, setResolving] = useState<ReadonlySet<string>>(new Set());
   const objectUrlsAliveRef = useRef(true);
   const coverGenerationRef = useRef(0);
@@ -314,10 +190,6 @@ export function MyAssetsPanel({
   const [preview, setPreview] = useState<LibraryItem | null>(null);
   const [renaming, setRenaming] = useState<{ assetId: string; contentSig: string; label: string; kind: LocalKind } | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
-  const [serviceManifestUrl, setServiceManifestUrl] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    return new URLSearchParams(window.location.hash.slice(1)).get('local-import');
-  });
   const { playingUrl: audioPlaying, toggle: toggleAudio } = useAudioPreview();
   const inputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -328,12 +200,6 @@ export function MyAssetsPanel({
   const cloudRegistryKnown = cloudRegistry !== undefined;
 
   useEffect(() => {
-    const sync = () => setServiceManifestUrl(new URLSearchParams(window.location.hash.slice(1)).get('local-import'));
-    window.addEventListener('hashchange', sync);
-    return () => window.removeEventListener('hashchange', sync);
-  }, []);
-
-  useEffect(() => {
     objectUrlsAliveRef.current = true;
     return () => {
       objectUrlsAliveRef.current = false;
@@ -342,11 +208,10 @@ export function MyAssetsPanel({
       for (const url of coversRef.current.values()) URL.revokeObjectURL(url);
       linksRef.current = new Map();
       coversRef.current = new Map();
+      linkedFilesRef.current = new Map();
     };
   }, []);
 
-  /** THE registry writer: ref mirror → storage → state, in that order, outside any React updater
-   *  (updaters must stay pure). Nobody else touches storage. */
   const regRef = useRef(reg);
   const updateReg = (fn: (r: RegEntry[]) => RegEntry[]) => {
     const next = fn(regRef.current);
@@ -355,18 +220,19 @@ export function MyAssetsPanel({
       try {
         window.localStorage.setItem(regKey(projectId), JSON.stringify(next));
       } catch {
-        /* private mode: imports just stay session-scoped */
       }
     }
     setReg(next);
     if (registrySyncReady) onRegistryChange?.(next);
   };
 
-  const link = (assetId: string, url: string) => {
+  const link = (assetId: string, url: string, file?: File) => {
     if (!objectUrlsAliveRef.current) {
       URL.revokeObjectURL(url);
       return;
     }
+    if (file) linkedFilesRef.current.set(assetId, file);
+    else linkedFilesRef.current.delete(assetId);
     const previous = linksRef.current.get(assetId);
     if (previous && previous !== url) URL.revokeObjectURL(previous);
     const next = new Map(linksRef.current).set(assetId, url);
@@ -389,50 +255,17 @@ export function MyAssetsPanel({
       setCovers(next);
     });
   };
-  /** Posters: every video entry gets one stored first-frame still (import, generation or an older
-   *  entry alike), extracted from its live bytes one at a time in the background. A failure is
-   *  not retried this session; the card keeps the live first frame meanwhile. */
-  const posterTriedRef = useRef(new Set<string>());
-  const [posterTick, setPosterTick] = useState(0);
-  const posterBusyRef = useRef(false);
-  useEffect(() => {
-    if (posterBusyRef.current) return;
-    const entry = reg.find((e) => (e.kind ?? 'video') === 'video' && !e.posterKey && links.has(e.assetId) && !posterTriedRef.current.has(e.assetId));
-    if (!entry) return;
-    posterBusyRef.current = true;
-    posterTriedRef.current.add(entry.assetId);
-    void storeVideoPoster(links.get(entry.assetId)!, entry.label)
-      .then((posterKey) => {
-        if (posterKey && objectUrlsAliveRef.current) updateReg((r) => r.map((x) => (x.assetId === entry.assetId ? { ...x, posterKey } : x)));
-      })
-      .catch((error) => console.warn('[studio-assets] poster extraction failed', entry.assetId, error))
-      .finally(() => {
-        posterBusyRef.current = false;
-        if (objectUrlsAliveRef.current) setPosterTick((n) => n + 1);
-      });
-    // updateReg is the stable single writer; re-running on reg/links/tick picks the next entry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reg, links, posterTick]);
   const unlink = (assetId: string) => {
     const url = linksRef.current.get(assetId);
     if (!url) return;
     URL.revokeObjectURL(url);
+    linkedFilesRef.current.delete(assetId);
     const next = new Map(linksRef.current);
     next.delete(assetId);
     linksRef.current = next;
     setLinks(next);
   };
 
-  /** Upload (or re-upload) an asset's bytes to the cloud; the workbench folds the key into the index. */
-  const enqueueUpload = (sig: string, file: File, label?: string) => {
-    if (regRef.current.find((entry) => entry.contentSig === sig)?.cloudKey) return;
-    assetUploadQueue().enqueue({ projectId, sig, file, label });
-  };
-
-  // Refresh/cloud rehydrate: local cache is an offline bootstrap only. Once project hydration has
-  // confirmed a cloud index, that exact list wins so cross-browser deletions stay deleted. Then
-  // Resolve device bytes, then lightweight cloud preview URLs. Opening the panel never downloads
-  // the whole project library; insertion/export materialize only the requested assets.
   useEffect(() => {
     let dead = false;
     const projectChanged = loadedProjectRef.current !== projectId;
@@ -450,7 +283,6 @@ export function MyAssetsPanel({
         try {
           window.localStorage.setItem(regKey(projectId), JSON.stringify(entries));
         } catch {
-          /* local cache unavailable; the cloud index still survives */
         }
       }
     }
@@ -460,6 +292,7 @@ export function MyAssetsPanel({
       for (const url of coversRef.current.values()) URL.revokeObjectURL(url);
       linksRef.current = new Map();
       coversRef.current = new Map();
+      linkedFilesRef.current = new Map();
       setLinks(linksRef.current);
       setCovers(coversRef.current);
     }
@@ -475,10 +308,9 @@ export function MyAssetsPanel({
           return next;
         });
         if (f) {
-          link(e.assetId, URL.createObjectURL(f));
+          link(e.assetId, URL.createObjectURL(f), f);
           noteCover(e.assetId, f, e.kind ?? 'video');
           onLocalAssetAvailable?.({ sig: e.contentSig, kind: e.kind ?? 'video', file: f });
-          if (!e.cloudKey) enqueueUpload(e.contentSig, f, e.label);
         } else if (remoteUrl) {
           link(e.assetId, remoteUrl);
         }
@@ -489,19 +321,12 @@ export function MyAssetsPanel({
     };
   }, [projectId, normalizedCloudRegistry, cloudRegistryKnown, registrySyncReady, onLocalAssetAvailable]);
 
-  // A legacy/offline project with no cloud index can seed it from the browser cache after hydration.
-  // A known cloud index is never republished from localStorage; the rehydrate effect adopted it.
   useEffect(() => {
     if (!registrySyncReady || cloudRegistryKnown) return;
     onRegistryChange?.(regRef.current);
   }, [projectId, registrySyncReady, cloudRegistryKnown, onRegistryChange]);
 
-  // ---- derived ---------------------------------------------------------------------------------
 
-  // Loaded track sources, all equal footing — one card per unique source, labeled by filename, each
-  // carrying ITS OWN liveness (missing source = per-asset restore card, never a project-level state).
-  // The main source is addressed as src=null and listed even when its bytes are gone (sig anchor +
-  // src-less shots still referencing it).
   interface TrackCard {
     it: LibraryItem;
     src: string | null;
@@ -532,8 +357,6 @@ export function MyAssetsPanel({
     const seen = new Set<string>();
     for (const s of comp.shots ?? []) {
       if (!s.src) continue;
-      // One card per FILE, not per insert: the same asset inserted N times gets N object URLs, so
-      // dedupe by sig first (src only for sig-less remote sources).
       const key = s.srcSig ?? s.src;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -557,8 +380,6 @@ export function MyAssetsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [comp.shots, videoSig, mainSourceUrl, hasMainSource, reg]);
 
-  /** sig → the track src it appears as (null = the main source). Lets an IMPORT card represent an
-   *  on-track asset: its delete also does the track surgery via this mapping. */
   const trackSrcBySig = useMemo(() => {
     const m = new Map<string, string | null>();
     for (const c of trackCards) if (c.it.sig) m.set(c.it.sig, c.src);
@@ -574,9 +395,6 @@ export function MyAssetsPanel({
     for (const entry of reg) counts.set(entry.contentSig, (counts.get(entry.contentSig) ?? 0) + 1);
     return counts;
   }, [reg]);
-  /** Imports, split by whether their bytes are reachable right now. THE IMPORT CARD REPRESENTS the
-   *  asset even when it's on the track (an inserted image must stay an image card — the derived 5s
-   *  still is an implementation detail); the matching track card is hidden instead. */
   const { liveImports, restoreCards } = useMemo(() => {
     const live: LibraryItem[] = [];
     const restore: RegEntry[] = [];
@@ -617,7 +435,6 @@ export function MyAssetsPanel({
   const visibleRestoreCards = restoreCards.filter((e) => kindShows(e.kind ?? 'video') && matchesQuery(e.label));
   const hasVisible = visibleImports.length > 0 || visibleTrackCards.length > 0 || visibleRestoreCards.length > 0;
 
-  // ---- add -------------------------------------------------------------------------------------
 
   const addEntries = async (entries: AddEntry[]) => {
     if (!entries.length || importing) return;
@@ -630,19 +447,15 @@ export function MyAssetsPanel({
       if (session.rejected.length) toast.error(t('panels.localVideoOnly'));
       let duplicates = 0;
       for (const asset of session.imported) {
-        // Content dedupe: re-importing the same bytes must not mint a second card. The EXISTING
-        // entry keeps its assetId (timeline references stay valid); only its byte liveness is
-        // refreshed from the just-picked file — and its upload starts if it never reached the cloud.
         const existing = regRef.current.find(
           (x) => x.contentSig === asset.contentSig,
         );
         if (existing) {
           duplicates += 1;
           const url = URL.createObjectURL(asset.file);
-          link(existing.assetId, url);
+          link(existing.assetId, url, asset.file);
           noteCover(existing.assetId, asset.file, existing.kind ?? asset.kind);
           onLocalAssetAvailable?.({ sig: asset.contentSig, kind: asset.kind, file: asset.file });
-          enqueueUpload(asset.contentSig, asset.file, existing.label);
           continue;
         }
         const url = URL.createObjectURL(asset.file);
@@ -651,10 +464,9 @@ export function MyAssetsPanel({
           localAssetIndexEntry(asset, { width: dims?.w, height: dims?.h }),
           ...r.filter((x) => x.assetId !== asset.assetId),
         ]);
-        link(asset.assetId, url);
+        link(asset.assetId, url, asset.file);
         noteCover(asset.assetId, asset.file, asset.kind);
         onLocalAssetAvailable?.({ sig: asset.contentSig, kind: asset.kind, file: asset.file });
-        enqueueUpload(asset.contentSig, asset.file, asset.label);
       }
       if (duplicates) toast.info(t('panels.duplicateImportsSkipped', { n: duplicates }));
     } finally {
@@ -663,48 +475,10 @@ export function MyAssetsPanel({
     }
   };
 
-  /** Import: the ordinary file chooser (no persisted handles — bytes go to the device cache + cloud). */
   const pickImport = () => inputRef.current?.click();
 
-  /** Folder import goes through webkitdirectory on every browser. Some embedded Chromium shells
-   *  expose showDirectoryPicker but never complete its native dialog, while their ordinary file-
-   *  chooser bridge works. The index records one logical folder plus relative paths as grouping.
-   *  The cap is a runaway-folder backstop, NOT a product limit — customers cut from 100+ clips
-   *  (a 50 cap forced them into multiple passes, reported 2026-09-01). */
   const FOLDER_CAP = 500;
   const pickFolder = () => triggerFolderInput(folderInputRef.current);
-
-  /** Legacy helper handoff (pre-cloud plugins): the manifest capability rides in the URL fragment
-   * (never sent as a referrer); the signed-in page submits it through the same API → bridge path. */
-  const importFromLocalService = async () => {
-    const manifestUrl = serviceManifestUrl ? loopbackImportUrl(serviceManifestUrl) : null;
-    if (!manifestUrl || importing) {
-      toast.error(t('panels.localServiceInvalid'));
-      return;
-    }
-    setImporting(true);
-    try {
-      const manifestResponse = await editorRequest(manifestUrl, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
-      if (!manifestResponse.ok) throw new Error(`manifest HTTP ${manifestResponse.status}`);
-      const manifest = (await manifestResponse.json()) as { entries?: unknown[] };
-      if (!Array.isArray(manifest.entries) || !manifest.entries.length) throw new Error('manifest has no entries');
-      const response = await editorRequest('/api/studio/media', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'register-local-assets', entries: manifest.entries }),
-      });
-      const result = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string; data?: { imported?: unknown[] } };
-      if (!response.ok || !result.ok) throw new Error(result.error ?? `import HTTP ${response.status}`);
-      toast.success(t('panels.localServiceImported', { n: result.data?.imported?.length ?? manifest.entries.length }));
-      history.replaceState(null, '', `${location.pathname}${location.search}`);
-      setServiceManifestUrl(null);
-    } catch (error) {
-      console.warn('[studio-assets] local import failed', error);
-      toast.error(t('panels.localServiceFailed'));
-    } finally {
-      setImporting(false);
-    }
-  };
 
   const finishReconnect = async (e: RegEntry, f: File) => {
     if (!(await fileMatchesSig(f, e.contentSig))) {
@@ -719,10 +493,9 @@ export function MyAssetsPanel({
     }], projectId);
     const asset = session.imported[0];
     if (!asset) return false;
-    link(e.assetId, URL.createObjectURL(asset.file));
+    link(e.assetId, URL.createObjectURL(asset.file), asset.file);
     noteCover(e.assetId, asset.file, asset.kind);
     onLocalAssetAvailable?.({ sig: e.contentSig, kind: asset.kind, file: asset.file });
-    enqueueUpload(e.contentSig, asset.file, e.label);
     const sameContentCount = regRef.current.filter((entry) => entry.contentSig === e.contentSig).length;
     if (sameContentCount === 1 && trackSrcBySig.has(e.contentSig)) {
       onReconnectSource?.(trackSrcBySig.get(e.contentSig) ?? null, e.contentSig);
@@ -755,8 +528,6 @@ export function MyAssetsPanel({
     );
   };
 
-  /** Re-import (user gesture): one last resolve attempt (cache/cloud), then a real file picker whose
-   *  selection is verified against the synced sig before it is cached and uploaded. */
   const reconnect = async (e: RegEntry) => {
     const cached = await resolveAssetBytes(e, { projectId });
     if (cached) {
@@ -767,15 +538,10 @@ export function MyAssetsPanel({
     restoreInputRef.current?.click();
   };
 
-  // ---- remove ----------------------------------------------------------------------------------
 
-  /** Remove this project's index entry/link. OPFS and cloud objects are shared content-addressed
-   * caches: deleting them here could break another project that references the same bytes, so
-   * lifecycle pruning owns physical eviction. The original device file is never touched. */
   const evict = (entry: RegEntry) => {
     updateReg((r) => r.filter((x) => x.assetId !== entry.assetId));
     unlink(entry.assetId);
-    if (!regRef.current.some((x) => x.contentSig === entry.contentSig)) assetUploadQueue().cancel(entry.contentSig, projectId);
     const u = coversRef.current.get(entry.assetId);
     if (u) {
       URL.revokeObjectURL(u);
@@ -795,8 +561,6 @@ export function MyAssetsPanel({
     evict(entry);
   };
 
-  /** Card delete: confirm, then track surgery for track members (src !== undefined; null = main —
-   *  works even when its bytes are missing) + evict. Sig-less remote sources have no local traces. */
   const doDelete = async (it: LibraryItem, src?: string | null) => {
     const ok = await confirm({
       title: t('panels.deleteAssetConfirm'),
@@ -842,7 +606,6 @@ export function MyAssetsPanel({
     toast.success(t('panels.assetRenamed'));
   };
 
-  // ---- insert ----------------------------------------------------------------------------------
 
   const mediaOf = (it: LibraryItem): PanelMediaAsset => ({
     type: it.kind as 'image' | 'video',
@@ -852,11 +615,10 @@ export function MyAssetsPanel({
     sig: it.sig,
     localAssetId: it.localAssetId,
   });
-  /** Primary action by kind: audio → the music lane; image/video → main-track clip (still-frame for images). */
   const freshItem = async (it: LibraryItem): Promise<LibraryItem> => {
     const entry = regRef.current.find((candidate) => candidate.assetId === it.localAssetId);
-    if (!it.insertUrl?.startsWith('blob:') && entry?.cloudKey && studioProviders().vault.previewUrl) {
-      const url = await studioProviders().vault.previewUrl!(entry.contentSig, { cloudKey: entry.cloudKey });
+    if (!it.insertUrl?.startsWith('blob:') && entry?.cloudKey) {
+      const url = await studioProviders().accountMedia.previewUrl(entry.contentSig, { cloudKey: entry.cloudKey });
       if (url) { link(entry.assetId, url); return { ...it, insertUrl: url, ...(it.kind === 'image' ? { thumbSrc: url } : {}) }; }
     }
     return it;
@@ -871,23 +633,12 @@ export function MyAssetsPanel({
     if (onInsertClip) onInsertClip(mediaOf(it));
     else onInsert({ type: it.kind as 'image' | 'video', url: it.insertUrl }, it.label, dimsOf(it));
   };
-  /** Card activate: audio toggles inline preview; visual media opens the lightbox. */
   const activate = async (item: LibraryItem) => {
     const it = await freshItem(item);
     if (it.kind === 'audio') {
       if (it.insertUrl) toggleAudio(it.insertUrl);
     } else setPreview(it);
   };
-  /** Retry a failed upload, or start one by hand on a lazy host: bytes come back from the live URL. */
-  const retryUpload = (it: LibraryItem) => {
-    if (!it.sig || !it.insertUrl) return;
-    void editorRequest(it.insertUrl)
-      .then((r) => r.blob())
-      .then((blob) => assetUploadQueue().enqueue({ projectId, sig: it.sig!, file: new File([blob], it.label, { type: blob.type }), label: it.label }, { force: true }))
-      .catch(() => toast.error(t('panels.uploadFailed')));
-  };
-  const lazyHost = assetUploadQueue().policy() === 'lazy';
-  const cloudKeyBySig = useMemo(() => new Map(reg.map((entry) => [entry.contentSig, entry.cloudKey] as const)), [reg]);
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
@@ -961,31 +712,7 @@ export function MyAssetsPanel({
           </div>
         </div>
       </div>
-      {serviceManifestUrl ? (
-        <div className="border-accent/30 bg-accent/5 border-b px-2.5 py-2">
-          <button
-            type="button"
-            data-testid="import-local-service"
-            disabled={importing}
-            onClick={() => void importFromLocalService()}
-            className="bg-accent text-accent-foreground inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium disabled:opacity-50"
-          >
-            {importing ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
-            {t('panels.importFromLocalService')}
-          </button>
-        </div>
-      ) : null}
       <div className="min-h-0 flex-1 overflow-auto p-2">
-        {pendingItems?.length ? (
-          <div className={`${RESPONSIVE_ASSET_CARD_GRID} mb-1.5`} data-pending-generations>
-            {pendingItems.map((item) => (
-              <div key={item.id} className="border-line bg-panel-2/60 flex aspect-square flex-col items-center justify-center gap-1.5 rounded-md border border-dashed p-1.5 text-center" role="status">
-                <Loader2 size={14} className="text-ink-3 animate-spin" />
-                <span className="text-ink-3 line-clamp-2 text-[10px] leading-tight">{item.label}</span>
-              </div>
-            ))}
-          </div>
-        ) : null}
         {!hasAny ? (
           <div className="border-line text-ink-4 flex w-full flex-col items-center justify-center gap-3 rounded-md border border-dashed px-3 py-9">
             {importing ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
@@ -1041,7 +768,6 @@ export function MyAssetsPanel({
                     dragProps={dragPropsFor(it, onDragAsset)}
                     insertLabel={it.kind === 'audio' ? t('panels.useAsBgm') : t('panels.insert')}
                   />
-                  {it.sig ? <UploadBadge sig={it.sig} pending={lazyHost && !cloudKeyBySig.get(it.sig)} onRetry={() => retryUpload(it)} /> : null}
                 </div>
               ))}
             {visibleTrackCards.map((c) =>
@@ -1063,7 +789,6 @@ export function MyAssetsPanel({
                     insertLabel={t('panels.insert')}
                   />
                 ) : (
-                  // Track source whose bytes are missing on this device: per-asset restore card
                   <RestoreTile
                     key={c.it.id}
                     label={c.it.label}
@@ -1080,7 +805,6 @@ export function MyAssetsPanel({
                   />
                 ),
               )}
-            {/* Index entries whose bytes resolved nowhere (or are still being retrieved): click re-imports the original once */}
             {visibleRestoreCards.map((e) => (
                 <RestoreTile
                   key={`restore:${e.assetId}`}
@@ -1098,8 +822,9 @@ export function MyAssetsPanel({
         )}
         <input
           ref={inputRef}
+          data-media-import
           type="file"
-          accept="video/*,image/*,audio/*"
+          accept={mediaAccept('video', 'image', 'audio')}
           multiple
           className="hidden"
           onChange={(e) => void addEntries(Array.from(e.target.files ?? []).map((file) => ({ file })))}
@@ -1119,7 +844,7 @@ export function MyAssetsPanel({
         <input
           ref={restoreInputRef}
           type="file"
-          accept="video/*,image/*,audio/*"
+          accept={mediaAccept('video', 'image', 'audio')}
           className="hidden"
           onChange={(event) => {
             const target = restoreTargetRef.current;
@@ -1130,7 +855,6 @@ export function MyAssetsPanel({
           }}
         />
       </div>
-      <LocalVisualSearchLoading />
       {preview && (
         <AssetLightbox
           item={preview}
@@ -1151,7 +875,7 @@ export function MyAssetsPanel({
           }
         }}
       >
-        <DialogContent className="bg-panel border-line w-[min(420px,calc(100vw-2rem))] gap-3 p-4">
+        <DialogContent className="bg-panel border-popup-line w-[min(420px,calc(100vw-2rem))] gap-3 p-4">
           <DialogHeader className="pr-7">
             <DialogTitle className="text-ink text-[14px]">{t('panels.renameAsset')}</DialogTitle>
           </DialogHeader>

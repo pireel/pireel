@@ -3,24 +3,19 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from './i18n';
 
-export const RIGHT_DOCK_TABS = ['assets', 'caption-style', 'text', 'transitions', 'audio', 'avatar'] as const;
+export const RIGHT_DOCK_TABS = ['assets', 'caption-style', 'transitions', 'effects', 'audio'] as const;
 export type RightDockTab = typeof RIGHT_DOCK_TABS[number];
-export type EditingMode = 'chat' | 'captions';
-export type DockTab = EditingMode | RightDockTab;
+export type DockTab = 'chat' | RightDockTab;
 export interface ColumnWidths { left: number; right: number }
 const DEFAULT_WIDTHS: ColumnWidths = { left: 320, right: 280 };
-/** A side left `null` has not been dragged by the user and follows the workspace size. */
 export type PreferredWidths = { [side in keyof ColumnWidths]: number | null };
 const STORAGE_KEY = 'studio-column-widths';
 const MIN_PANEL_WIDTH = 220;
 const MAX_PANEL_WIDTH = 786;
-// Right tool strip (48), three gaps (18), and a usable central preview (200).
 const RESERVED_WIDTH = 266;
-// The editor column (chat / transcript) takes about a quarter of the workspace.
 const AUTO_LEFT_SHARE = 0.28;
 const AUTO_LEFT_MAX = 480;
 
-/** Default editor column width for a workspace row of `rowWidth` pixels. */
 export function autoColumnWidths(rowWidth: number): ColumnWidths {
   const left = Math.round(Math.max(DEFAULT_WIDTHS.left, Math.min(AUTO_LEFT_MAX, rowWidth * AUTO_LEFT_SHARE)));
   return { left, right: DEFAULT_WIDTHS.right };
@@ -31,7 +26,6 @@ export function parseColumnWidths(raw: string | null): PreferredWidths {
     const value = raw ? JSON.parse(raw) : null;
     const read = (side: keyof ColumnWidths) => {
       const width = value?.[side];
-      // Earlier builds saved the fixed defaults without any drag; treat those as "not chosen".
       if (typeof width !== 'number' || !Number.isFinite(width) || width === DEFAULT_WIDTHS[side]) return null;
       return Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, width));
     };
@@ -39,7 +33,6 @@ export function parseColumnWidths(raw: string | null): PreferredWidths {
   } catch { return { left: null, right: null }; }
 }
 
-/** Fit the two sidebars to the actual workspace, reserving room for the preview. */
 export function fitColumnWidths(preferred: ColumnWidths, budget: number): ColumnWidths {
   budget = Math.max(0, budget);
   const leftOn = preferred.left > 0;
@@ -51,7 +44,6 @@ export function fitColumnWidths(preferred: ColumnWidths, budget: number): Column
   return { left, right: budget - left };
 }
 
-/** Dragging uses rendered widths; it may borrow space from the opposite sidebar. */
 export function resizeColumnWidths(current: ColumnWidths, side: keyof ColumnWidths, requested: number, budget: number): ColumnWidths {
   const other = side === 'left' ? 'right' : 'left';
   const minimum = Math.min(MIN_PANEL_WIDTH, Math.max(0, budget) / (current[other] > 0 ? 2 : 1));
@@ -65,7 +57,7 @@ export function useWorkbenchColumns(leftVisible: boolean, rightVisible: boolean)
   const [rowWidth, setRowWidth] = useState(0);
   const [preferred, setPreferred] = useState<PreferredWidths>({ left: null, right: null });
   useEffect(() => {
-    try { setPreferred(parseColumnWidths(window.localStorage.getItem(STORAGE_KEY))); } catch { /* optional storage */ }
+    try { setPreferred(parseColumnWidths(window.localStorage.getItem(STORAGE_KEY))); } catch {}
   }, []);
   useEffect(() => {
     if (!row) return;
@@ -81,11 +73,10 @@ export function useWorkbenchColumns(leftVisible: boolean, rightVisible: boolean)
   const resize = (side: keyof ColumnWidths, width: number) => {
     const next = resizeColumnWidths(widths, side, width, budget);
     const other = side === 'left' ? 'right' : 'left';
-    // Dragging one side may squeeze the other; only then does the other become a chosen width too.
     const chosen: PreferredWidths = { ...preferred, [side]: next[side] || preferred[side] };
     if (next[other] && next[other] !== widths[other]) chosen[other] = next[other];
     setPreferred(chosen);
-    try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(chosen)); } catch { /* optional storage */ }
+    try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(chosen)); } catch {}
   };
   return { rowRef: setRow, widths, resize };
 }

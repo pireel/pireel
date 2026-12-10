@@ -67,14 +67,14 @@ it('accepts an acknowledged cover even when unrelated metadata becomes dirty dur
   const sync = new ProjectSync({ projectId: 'p', getDocument: () => doc, canWrite: () => true,
     sections: () => ({ videoSig: null, videoDurationSec: null }),
     send: async () => {
-      sync.markDirty(); // A real workbench render updates output metadata while the cover save is in flight.
+      sync.markDirty();
       return { status: 'saved', baseVersion: 0, version: 1, updatedAt: 1, applied: [transactionId], rejected: [], documentHash: hashSection(canonicalJson(doc)) };
     }, onAck() {}, debounceMs: 60000,
   });
   sync.record({ id: transactionId, origin: 'user', ops: [{ op: 'document.replace', input: { document: doc } }] });
   try {
     await expect(persistProjectCover(sync, transactionId, cover, () => doc)).resolves.toBeUndefined();
-    expect(sync.hasPending).toBe(true); // The old global check incorrectly reported "cover not saved" here.
+    expect(sync.hasPending).toBe(true);
     expect(sync.pendingTransactions).toEqual([]);
   } finally { sync.dispose(); }
 });

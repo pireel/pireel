@@ -1,38 +1,34 @@
 'use client';
-import { editorRequest } from '@pireel/studio-ui/host-request';
+import { nearestVideoDuration, videoDurations, videoModelSpec, videoResolutionName } from '@pireel/studio-engine/video-generation-settings';
 
-import { pickImageModel, normalizeImageSettings, imageSizeChoices } from '@pireel/studio-engine/image-generation-settings';
-import { ImageGenerationFields } from '@pireel/studio-ui/image-generation-fields';
-import { SceneSelect } from '@pireel/studio-ui/scene-form-controls';
+import { pickImageModel, normalizeImageSettings, imageSizeChoices, imageSizeGroupsFor, imageSupportsTransparency, imageAnimationFor, qualityConfigFor, type ImageSettings } from '@pireel/studio-engine/image-generation-settings';
+import { SceneSwitch } from '@pireel/studio-ui/scene-form-controls';
 
-/**
- * Toolbar controls of the composer's generation modes — the configuration the retired generation
- * panel held, collapsed into icons on the input's bottom row (like the theme button in Agent mode):
- *  - Ideas: a large dialog of template cards (image/video previews, prompt cards for audio/graphics);
- *  - Settings: a popover with model (image/video), aspect / count / quality (image), aspect /
- *    duration / resolution (video), voice + a duration ladder (audio: short = sfx, long = music).
- * The credit estimate (useQuote) renders next to the send button. Options come from the same sources
- * as before (`/api/models?kind=…`, the shell's per-model tables); the chosen values ride in the
- * message's intent line.
- */
-
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Lightbulb, Play, Search, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, Lightbulb, Search } from 'lucide-react';
+import { cn } from '@pireel/ui/cn';
+import { dreaminaModelOf, type DreaminaModel } from '@pireel/studio-engine/dreamina';
+import { defaultPireelSoundModel, isPireelSoundModel, localSpeechModelOf, SPEECH_TEXT_MAX, speechModelFamily, type SoundKind, type SpeechFamily } from '@pireel/studio-engine/agent-generation-models';
+import { useDreamina, useDreaminaVoices } from '@pireel/studio-ui/dreamina-store';
+import { useVoiceLibrary } from '@pireel/studio-ui/voice-library';
+import { LocalVoicePanel, PireelVoicePanel, VoiceRow } from '@pireel/studio-ui/chat-generation-voices';
+import { useLocalVoices } from '@pireel/studio-ui/local-speech-store';
+import type { StudioElementRef } from '@pireel/studio-ui/chat-local-asset-mention';
+import { Input } from '@pireel/ui/input';
 import { useQuote } from '@pireel/studio-ui/use-quote';
 import { imageThumb } from '@pireel/ui/image-url';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@pireel/ui/dialog';
-import { useStudioShell } from '@pireel/studio-ui/shell-context';
 import { studioLocale, t } from '@pireel/studio-ui/i18n';
-import { generationRequest } from '@pireel/studio-ui/generation-settings';
-import { audioKindFor, generationTemplates, MUSIC_DURATION_OPTIONS, SFX_DURATION_OPTIONS, type AudioKind, type GenerationIntent, type GenerationParams } from '@pireel/studio-ui/chat-generation-intent';
+import { generationRequest, type GenerationModel } from '@pireel/studio-ui/generation-settings';
+import { generationTemplates, IMAGE_COUNT_OPTIONS, MUSIC_DURATION_OPTIONS, type GenerationIntent, type GenerationParams, type GenerationReferences } from '@pireel/studio-ui/chat-generation-intent';
 
-const RATIOS: NonNullable<GenerationParams['ratio']>[] = ['9:16', '16:9', '1:1'];
 const TOOL_BUTTON = 'text-ink-3 hover:bg-line hover:text-ink inline-flex h-7 w-7 items-center justify-center rounded-md disabled:pointer-events-none disabled:opacity-30';
+const GENERATION_CHIP = 'text-ink-3 hover:bg-line hover:text-ink inline-flex h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1 text-[11px] disabled:pointer-events-none disabled:opacity-40';
 
-/** Icon button with an anchored popover. The panel is portaled to <body> and fixed above the trigger,
- * so the chat column's scroll/overflow clipping cannot cut it off (click-outside / Escape close). */
-function PopButton({ icon, title, active, disabled, children }: { icon: ReactNode; title: string; active?: boolean; disabled?: boolean; children: ReactNode }) {
+function PopButton({ icon, label, title, active, disabled, chevron, attrs, panelClassName, children }: {
+  icon?: ReactNode; label?: ReactNode; title: string; active?: boolean; disabled?: boolean; chevron?: boolean; attrs?: Record<string, string>; panelClassName?: string; children: ReactNode | ((close: () => void) => ReactNode);
+}) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<{ left: number; bottom: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -41,10 +37,9 @@ function PopButton({ icon, title, active, disabled, children }: { icon: ReactNod
     if (!open) return;
     const place = () => {
       const rect = triggerRef.current?.getBoundingClientRect();
-      if (rect) setAnchor({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 280)), bottom: window.innerHeight - rect.top + 6 });
+      if (rect) setAnchor({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 328)), bottom: window.innerHeight - rect.top + 6 });
     };
     place();
-    // A select inside the panel portals its option list to <body>; clicks there still belong to the panel.
     const ownsMenu = (element: Element | null) => {
       const owner = element?.closest('[data-scene-select-owner]')?.getAttribute('data-scene-select-owner');
       return !!owner && Array.from(panelRef.current?.querySelectorAll('[data-scene-select-scope]') ?? []).some((scope) => scope.getAttribute('data-scene-select-scope') === owner);
@@ -74,11 +69,17 @@ function PopButton({ icon, title, active, disabled, children }: { icon: ReactNod
         type="button"
         title={title}
         aria-label={title}
+        aria-expanded={open}
         disabled={disabled}
         onClick={() => setOpen((value) => !value)}
-        className={`${TOOL_BUTTON} ${active || open ? 'bg-accent/15 text-accent-ink hover:bg-accent/25' : ''}`}
+        {...attrs}
+        className={chevron
+          ? cn(GENERATION_CHIP, open && 'bg-panel-2 text-ink')
+          : `${label ? 'text-ink-3 hover:bg-line hover:text-ink inline-flex h-7 min-w-0 items-center gap-1 rounded-md px-1.5 text-[11px] disabled:opacity-40' : TOOL_BUTTON} ${active || open ? 'bg-accent/15 text-accent-ink hover:bg-accent/25' : ''}`}
       >
         {icon}
+        {label ? <span className={chevron ? 'tabular-nums' : 'max-w-28 truncate tabular-nums'}>{label}</span> : null}
+        {chevron ? <ChevronDown className={cn('h-3 w-3 shrink-0 transition-transform', open && 'rotate-180')} /> : null}
       </button>
       {open && anchor && typeof document !== 'undefined'
         ? createPortal(
@@ -86,9 +87,9 @@ function PopButton({ icon, title, active, disabled, children }: { icon: ReactNod
               ref={panelRef}
               data-floating-layer
               style={{ position: 'fixed', left: anchor.left, bottom: anchor.bottom }}
-              className="border-line bg-panel z-[130] min-w-[260px] max-w-[min(420px,calc(100vw-16px))] rounded-lg border p-2 shadow-lg"
+              className={cn('border-popup-line bg-panel z-[130] rounded-lg border shadow-lg', panelClassName ?? 'min-w-[260px] max-w-[min(420px,calc(100vw-16px))] p-2')}
             >
-              {children}
+              {typeof children === 'function' ? children(() => setOpen(false)) : children}
             </div>,
             document.body,
           )
@@ -97,31 +98,266 @@ function PopButton({ icon, title, active, disabled, children }: { icon: ReactNod
   );
 }
 
-/** The voice select's "none" choice; a select item cannot carry an empty value. */
-const NO_VOICE = 'none';
+export interface MakerChoices {
+  modes: readonly string[];
+  ratios: readonly string[];
+  durations: readonly number[];
+  resolutions: readonly string[];
+}
 
-/** One labelled row of exclusive chips. */
-function Row({ label, options, value, onChange }: { label: string; options: readonly { value: string; label: string }[]; value: string | undefined; onChange: (value: string) => void }) {
+const MAX_LENGTHS = 12;
+const SPREAD_LENGTHS = 8;
+const PREFERRED_LENGTH = 5;
+
+export function dreaminaLengths(durations: DreaminaModel['durations']): number[] {
+  if (!durations || !(durations.max >= durations.min)) return [];
+  const { min, max } = durations;
+  const step = durations.step && durations.step > 0 ? durations.step : 1;
+  const all = Math.floor((max - min) / step) + 1;
+  if (all <= MAX_LENGTHS) return Array.from({ length: all }, (_, k) => min + k * step);
+  const steps = Math.floor((max - min) / step);
+  const spread = Array.from({ length: SPREAD_LENGTHS }, (_, k) => k === SPREAD_LENGTHS - 1 ? max : Math.round(min + Math.round((k * steps) / (SPREAD_LENGTHS - 1)) * step));
+  return [...new Set(spread)].sort((a, b) => a - b);
+}
+
+export const dreaminaChoices = (model: DreaminaModel): MakerChoices => ({ modes: model.modes, ratios: model.ratios, durations: dreaminaLengths(model.durations), resolutions: model.resolutions });
+
+export function useMakerChoices(intent: 'image' | 'video' | null, maker: string | undefined): MakerChoices | null {
+  const modelId = dreaminaModelOf(maker);
+  const kind = modelId && intent ? intent : null;
+  const dreamina = useDreamina(kind);
+  const model = kind ? dreamina.models(kind)?.find((item) => item.id === modelId) : undefined;
+  return useMemo(() => (model ? dreaminaChoices(model) : null), [model]);
+}
+
+export function fitGenerationParams(intent: GenerationIntent, params: GenerationParams, choices: MakerChoices): GenerationParams {
+  const video = intent === 'video';
+  const ratio = choices.ratios.length ? (choices.ratios.includes(params.ratio ?? '') ? params.ratio : choices.ratios[0]) : undefined;
+  const durationSec = video && choices.durations.length
+    ? (params.durationSec !== undefined && choices.durations.includes(params.durationSec) ? params.durationSec : choices.durations.find((n) => n >= PREFERRED_LENGTH) ?? choices.durations[0])
+    : undefined;
+  const resolution = choices.resolutions.length
+    ? (choices.resolutions.includes(params.resolution ?? '') ? params.resolution : (video ? undefined : choices.resolutions.find((item) => item.toLowerCase() === '2k')) ?? choices.resolutions[0])
+    : undefined;
+  return {
+    ...(ratio ? { ratio: ratio as GenerationParams['ratio'] } : {}),
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(resolution ? { resolution } : {}),
+  };
+}
+
+const RATIO = /^\s*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)\s*$/;
+
+export function resolutionLabel(value: string): string {
+  return /^\d+(?:\.\d+)?[pk]$/i.test(value) ? value.toUpperCase() : value;
+}
+
+export function pixelSize(ratio: string | undefined, resolution: string | undefined): string | undefined {
+  const shape = RATIO.exec(ratio ?? '');
+  const k = /^\s*(\d+(?:\.\d+)?)\s*k\s*$/i.exec(resolution ?? '');
+  const p = /^\s*(\d+)\s*p\s*$/i.exec(resolution ?? '');
+  const edge = k ? Number(k[1]) * 1024 : p ? Number(p[1]) : Number.NaN;
+  if (!shape || !Number.isFinite(edge)) return undefined;
+  const width = Number(shape[1]);
+  const height = Number(shape[2]);
+  if (!(width > 0 && height > 0)) return undefined;
+  return width >= height ? `${Math.round(edge)}x${Math.round((edge * height) / width)}` : `${Math.round((edge * width) / height)}x${Math.round(edge)}`;
+}
+
+export interface GenerationChoice { value: string; label: string; title?: string }
+export interface GenerationChoiceSet { options: GenerationChoice[]; value: string | undefined; pick(value: string): void }
+export interface GenerationSwitch { id: 'transparent' | 'gif' | 'sound'; label: string; checked: boolean; set(on: boolean): void }
+
+export interface PicturedSettings {
+  intent: 'image' | 'video';
+  ratio: GenerationChoiceSet | null;
+  resolution: GenerationChoiceSet | null;
+  quality: GenerationChoiceSet | null;
+  count: GenerationChoiceSet | null;
+  duration: GenerationChoiceSet | null;
+  gifFrames: GenerationChoiceSet | null;
+  gifSpeed: GenerationChoiceSet | null;
+  switches: GenerationSwitch[];
+  summary: string;
+  line: GenerationParams;
+}
+
+const GIF_SPEED_LABELS: Record<number, string> = { 100: 'chatGen.gifSpeedFast', 200: 'chatGen.gifSpeedNormal', 400: 'chatGen.gifSpeedSlow' };
+const QUALITY_NAMED = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+const choicesOf = (values: readonly string[], label: (value: string) => string = (value) => value): GenerationChoice[] => values.map((value) => ({ value, label: label(value) }));
+const summaryOf = (parts: readonly (string | null | undefined)[]) => parts.filter(Boolean).join(' · ');
+
+export function usePicturedSettings(
+  intent: 'image' | 'video' | null,
+  params: GenerationParams,
+  models: readonly GenerationModel[],
+  choices: MakerChoices | null,
+  onChange: (next: GenerationParams) => void,
+): PicturedSettings | null {
+  const fitted = !!choices;
+  const imageModel = intent === 'image' ? pickImageModel(models, params.modelId) : '';
+  const videoModel = intent === 'video' ? params.modelId ?? models[0]?.id ?? '' : '';
+  const image = intent === 'image'
+    ? normalizeImageSettings({ modelId: imageModel, size: params.imageSize || params.ratio, quality: params.quality, ...(params.gif ? { animation: { frames: params.gifFrames, frameMs: params.gifFrameMs } } : {}) })
+    : null;
+  const spec = intent === 'video' ? videoModelSpec(videoModel) : null;
+  const modelId = intent === 'image' ? imageModel : videoModel;
+
+  useEffect(() => {
+    if (fitted) return;
+    if (intent === 'image' && image) {
+      const ratio = imageSizeChoices(modelId, !!image.animation).find((choice) => choice.value === image.size)!.aspect as GenerationParams['ratio'];
+      if (ratio !== params.ratio || image.quality !== (params.quality ?? '') || image.size !== params.imageSize || modelId !== params.modelId) onChange({ ...params, modelId, ratio, quality: image.quality, imageSize: image.size });
+    } else if (intent === 'video' && spec) {
+      const resolutions: readonly string[] = spec.resolutions;
+      const resolution = resolutions.includes(params.resolution ?? '') ? params.resolution : resolutions.includes('720p') ? '720p' : resolutions[0];
+      const duration = nearestVideoDuration(spec, params.durationSec, 5);
+      const ratio = params.ratio && (spec.ratios as readonly string[]).includes(params.ratio) ? params.ratio : (spec.ratios.includes('9:16') ? '9:16' : spec.ratios[0]!);
+      const generateAudio = spec.sound === 'toggle' ? params.generateAudio ?? false : undefined;
+      if (resolution !== params.resolution || duration !== params.durationSec || modelId !== params.modelId || ratio !== params.ratio || generateAudio !== params.generateAudio) onChange({ ...params, ...(modelId ? { modelId } : {}), resolution, durationSec: duration, ratio, generateAudio });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intent, modelId, fitted]);
+
+  if (!intent) return null;
+  const none = { quality: null, count: null, duration: null, gifFrames: null, gifSpeed: null, switches: [] };
+
+  if (choices) {
+    const shown = fitGenerationParams(intent, params, choices);
+    const size = intent === 'image' ? pixelSize(shown.ratio, shown.resolution) : undefined;
+    return {
+      ...none,
+      intent,
+      ratio: choices.ratios.length ? { options: choicesOf(choices.ratios), value: shown.ratio, pick: (ratio) => onChange({ ...params, ratio: ratio as GenerationParams['ratio'] }) } : null,
+      resolution: choices.resolutions.length > 1 ? { options: choicesOf(choices.resolutions, resolutionLabel), value: shown.resolution, pick: (resolution) => onChange({ ...params, resolution }) } : null,
+      duration: intent === 'video' && choices.durations.length ? { options: choicesOf(choices.durations.map(String), (value) => `${value}s`), value: shown.durationSec === undefined ? undefined : String(shown.durationSec), pick: (value) => onChange({ ...params, durationSec: Number(value) }) } : null,
+      summary: summaryOf([shown.ratio, shown.resolution && resolutionLabel(shown.resolution)]),
+      line: intent === 'image' ? { ...(shown.ratio ? { ratio: shown.ratio } : {}), ...(size ? { imageSize: size } : {}) } : shown,
+    };
+  }
+
+  if (intent === 'image' && image) {
+    const animated = !!image.animation;
+    const sizes = imageSizeChoices(imageModel, animated);
+    const selected = sizes.find((choice) => choice.value === image.size)!;
+    const update = (patch: Partial<ImageSettings>) => {
+      const next = normalizeImageSettings({ ...image, ...patch });
+      onChange({ ...params, modelId: next.modelId, imageSize: next.size, quality: next.quality, ratio: imageSizeChoices(next.modelId, !!next.animation).find((choice) => choice.value === next.size)?.aspect as GenerationParams['ratio'] });
+    };
+    const quality = qualityConfigFor(imageModel, animated);
+    const sized = !!imageSizeGroupsFor(imageModel);
+    const tiers = sized && !animated ? sizes.filter((choice) => choice.aspect === selected.aspect) : [];
+    const tierLabel = (choice: (typeof sizes)[number]) => (tiers.filter((other) => other.tier === choice.tier).length > 1 ? choice.resolution : choice.tier);
+    const qualityAsTier = !sized && !animated && !!quality;
+    const tierShown = sized ? (animated ? null : selected.tier) : qualityAsTier ? quality!.options.find((option) => option.value === image.quality)?.label : null;
+    const animation = imageAnimationFor(imageModel);
+    const count = String(params.count ?? 1);
+    return {
+      ...none,
+      intent,
+      ratio: { options: choicesOf([...new Set(sizes.map((choice) => choice.aspect))]), value: selected.aspect, pick: (aspect) => update({ size: (sizes.find((choice) => choice.aspect === aspect && choice.tier === selected.tier) ?? sizes.find((choice) => choice.aspect === aspect))!.value }) },
+      resolution: tiers.length > 1
+        ? { options: tiers.map((choice) => ({ value: choice.value, label: tierLabel(choice), title: `${choice.tier} · ${choice.resolution}` })), value: image.size, pick: (size) => update({ size }) }
+        : qualityAsTier && quality!.options.length > 1 ? { options: quality!.options.map((option) => ({ value: option.value, label: option.label })), value: image.quality, pick: (value) => update({ quality: value }) } : null,
+      quality: sized && quality && quality.options.length > 1
+        ? { options: quality.options.map((option) => ({ value: option.value, label: QUALITY_NAMED.has(option.value) ? t(`ui.quality.${option.value}`) : option.label })), value: image.quality, pick: (value) => update({ quality: value }) }
+        : null,
+      count: { options: choicesOf(IMAGE_COUNT_OPTIONS.map(String)), value: count, pick: (value) => onChange({ ...params, count: Number(value) }) },
+      gifFrames: animation && image.animation ? { options: choicesOf(animation.frames.map(String)), value: String(image.animation.frames), pick: (value) => onChange({ ...params, gifFrames: Number(value) }) } : null,
+      gifSpeed: animation && image.animation ? { options: animation.frameMs.map((ms) => ({ value: String(ms), label: t(GIF_SPEED_LABELS[ms] ?? 'chatGen.gifSpeedNormal') })), value: String(image.animation.frameMs), pick: (value) => onChange({ ...params, gifFrameMs: Number(value) }) } : null,
+      switches: [
+        ...(animation ? [{ id: 'gif' as const, label: t('chatGen.animatedGif'), checked: animated, set: (gif: boolean) => onChange({ ...params, gif }) }] : []),
+        ...(imageSupportsTransparency(imageModel) && !animated ? [{ id: 'transparent' as const, label: t('chatGen.transparentBackground'), checked: !!params.transparent, set: (transparent: boolean) => onChange({ ...params, transparent }) }] : []),
+      ],
+      summary: summaryOf([selected.aspect, tierShown, count]),
+      line: { ...params, resolution: undefined },
+    };
+  }
+
+  const video = spec!;
+  const named = (value: string) => resolutionLabel(videoResolutionName(video, value));
+  return {
+    ...none,
+    intent,
+    ratio: { options: choicesOf(video.ratios), value: params.ratio, pick: (ratio) => onChange({ ...params, ratio: ratio as GenerationParams['ratio'] }) },
+    resolution: video.resolutions.length > 1 ? { options: choicesOf(video.resolutions, named), value: params.resolution, pick: (resolution) => onChange({ ...params, resolution }) } : null,
+    duration: { options: choicesOf(videoDurations(video).map(String), (value) => `${value}s`), value: params.durationSec === undefined ? undefined : String(params.durationSec), pick: (value) => onChange({ ...params, durationSec: Number(value) }) },
+    switches: video.sound === 'toggle' ? [{ id: 'sound', label: t('chatGen.paramSound'), checked: !!params.generateAudio, set: (generateAudio: boolean) => onChange({ ...params, generateAudio }) }] : [],
+    summary: summaryOf([params.ratio, params.resolution && named(params.resolution)]),
+    line: params,
+  };
+}
+
+function Section({ id, label, children }: { id: string; label: string; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-1 py-0.5">
-      <span className="text-ink-4 w-12 shrink-0 text-[10.5px]">{label}</span>
-      <div className="flex flex-wrap gap-0.5">
-        {options.map((option) => (
+    <section data-generation-section={id} aria-label={label}>
+      <div className="text-ink-4 mb-1.5 text-[11px]">{label}</div>
+      {children}
+    </section>
+  );
+}
+
+function Segmented({ set, label }: { set: GenerationChoiceSet; label: string }) {
+  const grid = set.options.length > 6;
+  return (
+    <div role="group" aria-label={label} className={cn('bg-panel-2/35 gap-0.5 rounded-md p-0.5', grid ? 'grid grid-cols-6' : 'flex')}>
+      {set.options.map((option) => {
+        const on = option.value === set.value;
+        return (
           <button
             key={option.value}
             type="button"
-            onClick={() => onChange(option.value)}
-            className={`h-6 rounded-md px-1.5 text-[10.5px] transition ${value === option.value ? 'bg-panel-2/35 text-ink font-medium' : 'text-ink-4 hover:text-ink-2'}`}
+            aria-pressed={on}
+            title={option.title}
+            onClick={() => set.pick(option.value)}
+            className={cn('h-7 min-w-0 flex-1 truncate rounded-md px-1.5 text-[11.5px] tabular-nums transition-colors', on ? 'bg-panel-2 text-ink font-medium' : 'text-ink-3 hover:text-ink')}
           >
             {option.label}
           </button>
-        ))}
-      </div>
+        );
+      })}
     </div>
   );
 }
 
-/** The ideas dialog: template cards for the armed kind; a click fills the composer. */
+function RatioGlyph({ ratio }: { ratio: string }) {
+  const shape = RATIO.exec(ratio);
+  if (!shape) return <span aria-hidden className="flex size-[18px] items-center justify-center"><span className="size-3.5 rounded-sm border border-dashed border-current" /></span>;
+  const width = Number(shape[1]);
+  const height = Number(shape[2]);
+  const scale = 14 / Math.max(width, height);
+  return (
+    <span aria-hidden className="flex size-[18px] items-center justify-center">
+      <span data-ratio-glyph="" className="rounded-sm border-[1.5px] border-current" style={{ width: Math.max(4, Math.round(width * scale)), height: Math.max(4, Math.round(height * scale)) }} />
+    </span>
+  );
+}
+
+function RatioRow({ set, label }: { set: GenerationChoiceSet; label: string }) {
+  const grid = set.options.length > 7;
+  return (
+    <div role="group" aria-label={label} className={cn('bg-panel-2/35 gap-0.5 rounded-md p-0.5', grid ? 'grid grid-cols-7' : 'flex')}>
+      {set.options.map((option) => {
+        const on = option.value === set.value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={on}
+            aria-label={option.label}
+            onClick={() => set.pick(option.value)}
+            className={cn('flex h-12 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-md transition-colors', on ? 'bg-panel-2 text-ink' : 'text-ink-3 hover:text-ink')}
+          >
+            <RatioGlyph ratio={option.value} />
+            <span className="max-w-full truncate text-[10.5px] tabular-nums">{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function IdeasDialog({ intent, open, onClose, onUse }: { intent: GenerationIntent; open: boolean; onClose: () => void; onUse: (prompt: string) => void }) {
   const templates = useMemo(() => generationTemplates(intent, studioLocale(), 60), [intent]);
   const [query, setQuery] = useState('');
@@ -131,7 +367,7 @@ function IdeasDialog({ intent, open, onClose, onUse }: { intent: GenerationInten
   }, [templates, query]);
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="bg-panel border-line w-[min(1120px,calc(100vw-2rem))] gap-3 p-4">
+      <DialogContent className="bg-panel border-popup-line w-[min(1120px,calc(100vw-2rem))] gap-3 p-4">
         <DialogHeader className="pr-7">
           <DialogTitle className="text-ink text-[14px]">{t('chatGen.templates')}</DialogTitle>
         </DialogHeader>
@@ -187,215 +423,199 @@ function IdeasDialog({ intent, open, onClose, onUse }: { intent: GenerationInten
   );
 }
 
-export function GenerationControls({
-  intent,
-  params,
-  models,
-  disabled,
-  audioKinds,
-  onChange,
-  onUseTemplate,
-}: {
-  intent: GenerationIntent;
-  params: GenerationParams;
-  /** Hosted model catalog for this kind (fetched by the composer; empty = default model only). */
-  models: { id: string; name: string }[];
-  disabled?: boolean;
-  /** Audio kinds this surface can place (default all). */
-  audioKinds?: readonly AudioKind[];
-  onChange: (next: GenerationParams) => void;
-  onUseTemplate: (prompt: string) => void;
-}) {
-  const shell = useStudioShell();
-  const [ideasOpen, setIdeasOpen] = useState(false);
-  const selectOwner = useId();
-  // Voices for the audio mode: choosing one turns the message into a narration script.
-  const [voices, setVoices] = useState<{ id: string; name: string }[]>([]);
-  useEffect(() => {
-    if (intent !== 'audio') return;
-    let cancelled = false;
-    void editorRequest('/api/studio/voices?limit=50')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j: { voices?: Array<Record<string, unknown>> } | null) => {
-        if (cancelled || !Array.isArray(j?.voices)) return;
-        setVoices(j.voices
-          .filter((voice) => typeof voice.id === 'string')
-          .map((voice) => ({ id: String(voice.id), name: String(voice.name ?? voice.label ?? voice.id) })));
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [intent]);
-  const audioKind = intent === 'audio' ? audioKindFor(params) : null;
-  const modelId = intent === 'image' ? pickImageModel(models, params.modelId) : params.modelId ?? models[0]?.id ?? '';
-  const imageSettings = normalizeImageSettings({ modelId, size: params.imageSize || params.ratio, quality: params.quality });
-  const resolutionOptions = intent === 'video' ? (shell.modelParams?.videoResolutionOptions(modelId) ?? []) : [];
-  const durationOptions = intent === 'video'
-    ? (shell.modelParams?.videoDurationOptions(modelId) ?? ['5', '10'])
-    : intent === 'audio'
-      ? (audioKind === 'music' ? MUSIC_DURATION_OPTIONS : SFX_DURATION_OPTIONS).map(String)
-      : [];
-
-  // Switching model (or arming the mode) settles the dependent fields on that model's defaults, the
-  // way the panel did: quality tier for images, a supported resolution/duration tier for video.
-  useEffect(() => {
-    if (intent === 'image') {
-      const ratio = imageSizeChoices(modelId).find(choice => choice.value === imageSettings.size)!.aspect as GenerationParams['ratio'];
-      if (ratio !== params.ratio || imageSettings.quality !== (params.quality ?? '') || imageSettings.size !== params.imageSize || modelId !== params.modelId) onChange({ ...params, modelId, ratio, quality: imageSettings.quality, imageSize: imageSettings.size });
-    } else if (intent === 'video') {
-      const resolution = resolutionOptions.includes(params.resolution ?? '') ? params.resolution : resolutionOptions.includes('720p') ? '720p' : resolutionOptions[0];
-      const duration = params.durationSec && durationOptions.includes(String(params.durationSec)) ? params.durationSec : Number(durationOptions[0] ?? 5);
-      if (resolution !== params.resolution || duration !== params.durationSec || modelId !== params.modelId) onChange({ ...params, ...(modelId ? { modelId } : {}), resolution, durationSec: duration });
-    } else if (intent === 'audio') {
-      // Arming audio settles the explicit kind (default: sound effect, never speech) and a valid
-      // duration for that kind; speech is timed by its text so it carries no duration.
-      const kind = params.audioKind ?? 'sfx';
-      const patch: Partial<GenerationParams> = {};
-      if (params.audioKind == null) patch.audioKind = kind;
-      if (kind !== 'speech' && (!params.durationSec || !durationOptions.includes(String(params.durationSec)))) {
-        patch.durationSec = kind === 'music' ? 60 : 5;
-      }
-      if (Object.keys(patch).length) onChange({ ...params, ...patch });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [intent, modelId]);
-
-  const hasSettings = intent !== 'element';
-  const hasIdeas = generationTemplates(intent, studioLocale(), 1).length > 0;
-
+function TemplatesLink({ intent, onUse }: { intent: GenerationIntent; onUse: (prompt: string) => void }) {
+  const [open, setOpen] = useState(false);
+  if (!generationTemplates(intent, studioLocale(), 1).length) return null;
   return (
     <>
-      {hasIdeas ? (
-        <button
-          type="button"
-          disabled={disabled}
-          title={t('chatGen.templates')}
-          aria-label={t('chatGen.templates')}
-          onClick={() => setIdeasOpen(true)}
-          className={TOOL_BUTTON}
-        >
-          <Lightbulb className="h-3.5 w-3.5" strokeWidth={2.2} />
-        </button>
-      ) : null}
-      {hasSettings ? (
-        <PopButton icon={<SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={2.2} />} title={t('chatGen.generationSettings')} disabled={disabled}>
-          {intent === 'image' && <ImageGenerationFields value={imageSettings} models={models} disabled={disabled} onChange={next => onChange({ ...params, modelId: next.modelId, imageSize: next.size, quality: next.quality, ratio: imageSizeChoices(next.modelId).find(choice => choice.value === next.size)?.aspect as GenerationParams['ratio'] })} />}
-          {models.length > 1 && intent === 'video' ? (
-            <SceneSelect
-              portalOwner={selectOwner}
-              label={t('chatGen.model')}
-              ariaLabel={t('chatGen.chooseModel')}
-              value={modelId}
-              options={models.map((model) => ({ value: model.id, label: model.name }))}
-              onChange={(value) => onChange({ ...params, modelId: value })}
-            />
-          ) : null}
-          {intent === 'video' ? (
-            <Row
-              label={t('chatGen.paramRatio')}
-              options={RATIOS.map((ratio) => ({ value: ratio, label: ratio }))}
-              value={params.ratio ?? '9:16'}
-              onChange={(value) => onChange({ ...params, ratio: value as GenerationParams['ratio'] })}
-            />
-          ) : null}
-          {intent === 'image' ? (
-            <Row
-              label={t('chatGen.paramCount')}
-              options={[1, 2, 4].map((n) => ({ value: String(n), label: String(n) }))}
-              value={String(params.count ?? 1)}
-              onChange={(value) => onChange({ ...params, count: Number(value) })}
-            />
-          ) : null}
-          {intent === 'audio' ? (
-            <Row
-              label={t('chatGen.paramAudioKind')}
-              options={([
-                { value: 'sfx', label: t('chatGen.audioKindSfx') },
-                { value: 'music', label: t('chatGen.audioKindMusic') },
-                { value: 'speech', label: t('chatGen.audioKindSpeech') },
-              ] as const).filter((option) => !audioKinds || audioKinds.includes(option.value))}
-              value={audioKind ?? 'sfx'}
-              onChange={(value) => {
-                const kind = value as AudioKind;
-                const next: GenerationParams = { ...params, audioKind: kind };
-                // Kind is the source of truth: leaving speech drops the voice; entering a timed kind
-                // seeds its default duration; speech carries none (timed by its text).
-                if (kind === 'speech') { delete next.durationSec; }
-                else { delete next.voiceId; next.durationSec = kind === 'music' ? 60 : 5; }
-                onChange(next);
-              }}
-            />
-          ) : null}
-          {intent === 'audio' && audioKind === 'speech' && voices.length ? (
-            <div className="flex items-center gap-1">
-              <div className="min-w-0 flex-1">
-                <SceneSelect
-                  portalOwner={selectOwner}
-                  label={t('chatGen.paramVoice')}
-                  value={params.voiceId ?? NO_VOICE}
-                  options={[{ value: NO_VOICE, label: t('chatGen.voiceNone') }, ...voices.map((voice) => ({ value: voice.id, label: voice.name }))]}
-                  onChange={(value) => onChange({ ...params, voiceId: value === NO_VOICE ? undefined : value })}
-                />
-              </div>
-              {params.voiceId ? (
-                <button
-                  type="button"
-                  title={t('chatGen.previewVoice')}
-                  aria-label={t('chatGen.previewVoice')}
-                  onClick={() => {
-                    const audio = new Audio(`/api/studio/voice-preview?voiceId=${encodeURIComponent(params.voiceId!)}`);
-                    void audio.play().catch(() => {});
-                  }}
-                  className="text-ink-3 hover:text-ink inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
-                >
-                  <Play className="h-3 w-3" />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {intent === 'video' || (intent === 'audio' && audioKind !== 'speech') ? (
-            <Row
-              label={t('chatGen.paramDuration')}
-              options={durationOptions.map((option) => ({ value: option, label: `${option}s` }))}
-              value={String(params.durationSec ?? durationOptions[0] ?? '')}
-              onChange={(value) => onChange({ ...params, durationSec: Number(value) })}
-            />
-          ) : null}
-          {intent === 'audio' ? (
-            <div className="text-ink-4 pt-1 text-[10px]">
-              {audioKind === 'speech' ? t('chatGen.audioKindSpeechHint') : audioKind === 'sfx' ? t('chatGen.audioKindSfxHint') : t('chatGen.audioKindMusicHint')}
-            </div>
-          ) : null}
-          {intent === 'video' ? (
-            <Row
-              label={t('chatGen.paramSound')}
-              options={[{ value: 'on', label: t('chatGen.soundOn') }, { value: 'off', label: t('chatGen.soundOff') }]}
-              value={params.generateAudio ? 'on' : 'off'}
-              onChange={(value) => onChange({ ...params, generateAudio: value === 'on' })}
-            />
-          ) : null}
-          {intent === 'video' && resolutionOptions.length > 1 ? (
-            <Row
-              label={t('chatGen.paramResolution')}
-              options={resolutionOptions.map((option) => ({ value: option, label: option }))}
-              value={params.resolution ?? resolutionOptions[0]!}
-              onChange={(value) => onChange({ ...params, resolution: value })}
-            />
-          ) : null}
-        </PopButton>
-      ) : null}
-      {hasIdeas ? <IdeasDialog intent={intent} open={ideasOpen} onClose={() => setIdeasOpen(false)} onUse={onUseTemplate} /> : null}
+      <button type="button" data-generation-templates="" onClick={() => setOpen(true)} className="text-ink-4 hover:text-ink inline-flex h-6 items-center gap-1 rounded-md text-[11px]">
+        <Lightbulb className="h-3 w-3" strokeWidth={2.2} /> {t('chatGen.templates')}
+      </button>
+      <IdeasDialog intent={intent} open={open} onClose={() => setOpen(false)} onUse={onUse} />
     </>
   );
 }
 
-/** Credit estimate for the armed generation, shown next to the send button. */
-export function GenerationCreditsBadge({ intent, params, models }: { intent: GenerationIntent; params: GenerationParams; models: { id: string; name: string }[] }) {
-  const request = useMemo(() => generationRequest(intent, params, models), [intent, params, models]);
-  const audioKind = intent === 'audio' ? audioKindFor(params) : null;
-  const credits = useQuote({ toolId: request.toolId, modelId: request.modelId, params: request.params });
-  if (audioKind === 'speech') return null; // priced by text length at synthesis time
+export function GenerationSettingsChip({ settings, disabled, onUseTemplate }: { settings: PicturedSettings; disabled?: boolean; onUseTemplate: (prompt: string) => void }) {
+  return (
+    <PopButton
+      chevron
+      label={settings.summary || t('chatGen.generationSettings')}
+      title={t('chatGen.generationSettings')}
+      disabled={disabled}
+      attrs={{ 'data-generation-settings': '' }}
+      panelClassName="w-[min(320px,calc(100vw-16px))] space-y-3 p-3"
+    >
+      {settings.ratio ? <Section id="ratio" label={t('chatGen.paramRatio')}><RatioRow set={settings.ratio} label={t('chatGen.paramRatio')} /></Section> : null}
+      {settings.resolution ? <Section id="resolution" label={t('chatGen.paramResolution')}><Segmented set={settings.resolution} label={t('chatGen.paramResolution')} /></Section> : null}
+      {settings.quality ? <Section id="quality" label={t('chatGen.paramQuality')}><Segmented set={settings.quality} label={t('chatGen.paramQuality')} /></Section> : null}
+      {settings.count ? <Section id="count" label={t('chatGen.paramCount')}><Segmented set={settings.count} label={t('chatGen.paramCount')} /></Section> : null}
+      {settings.gifFrames ? <Section id="gif-frames" label={t('chatGen.gifFrames')}><Segmented set={settings.gifFrames} label={t('chatGen.gifFrames')} /></Section> : null}
+      {settings.gifSpeed ? <Section id="gif-speed" label={t('chatGen.gifSpeed')}><Segmented set={settings.gifSpeed} label={t('chatGen.gifSpeed')} /></Section> : null}
+      {settings.switches.length ? (
+        <div className="space-y-2">
+          {settings.switches.map((item) => <div key={item.id} data-generation-switch={item.id}><SceneSwitch label={item.label} checked={item.checked} disabled={disabled} onChange={item.set} /></div>)}
+        </div>
+      ) : null}
+      <TemplatesLink intent={settings.intent} onUse={onUseTemplate} />
+    </PopButton>
+  );
+}
+
+export function GenerationDurationChip({ duration, disabled, templates }: { duration: GenerationChoiceSet; disabled?: boolean; templates?: { intent: GenerationIntent; onUse: (prompt: string) => void } }) {
+  return (
+    <PopButton
+      chevron
+      label={duration.value ? `${duration.value}s` : t('chatGen.paramDuration')}
+      title={t('chatGen.paramDuration')}
+      disabled={disabled}
+      attrs={{ 'data-generation-duration': '' }}
+      panelClassName="w-[min(300px,calc(100vw-16px))] space-y-2 p-2"
+    >
+      <Segmented set={duration} label={t('chatGen.paramDuration')} />
+      {templates ? <TemplatesLink intent={templates.intent} onUse={templates.onUse} /> : null}
+    </PopButton>
+  );
+}
+
+export interface SoundVoice { id: string; name: string; mine?: boolean; detail?: string }
+
+export interface SoundSettings {
+  kind: SoundKind;
+  maker: string;
+  pireel: boolean;
+  local: boolean;
+  voice: { voices: readonly SoundVoice[] | undefined; chosen: SoundVoice | undefined; pick(id: string): void; family?: SpeechFamily } | null;
+  textMax: number | undefined;
+  duration: GenerationChoiceSet | null;
+  line: GenerationParams;
+}
+
+const soundMaker = (kind: SoundKind, saved: string | null | undefined): string => (dreaminaModelOf(saved) || isPireelSoundModel(kind, saved) || (kind === 'speech' && localSpeechModelOf(saved)) ? saved! : defaultPireelSoundModel(kind));
+
+const LOCAL_VOICE_LANGUAGES = new Set(['zh', 'en', 'ja', 'ko', 'beijing', 'sichuan']);
+
+const localVoiceDetail = (voice: { mine?: boolean; language?: string; dialect?: string }): string | undefined => {
+  const key = voice.mine ? undefined : voice.dialect ?? voice.language;
+  return key && LOCAL_VOICE_LANGUAGES.has(key) ? t(`chatGen.local.voiceLang.${key}`) : undefined;
+};
+
+const VOICE_PICKS_KEY = 'pireel:studio:gen-voices';
+
+function loadVoicePicks(): Record<string, string> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(VOICE_PICKS_KEY) ?? 'null') as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveVoicePicks(picks: Record<string, string>): void {
+  try { localStorage.setItem(VOICE_PICKS_KEY, JSON.stringify(picks)); } catch {}
+}
+
+function usePireelVoices(wanted: boolean, family: SpeechFamily): SoundVoice[] | undefined {
+  const { voices } = useVoiceLibrary(wanted);
+  return useMemo(() => voices?.filter((voice) => voice.status === 'ready' && voice.family === family).map((voice) => ({ id: voice.id, name: voice.label })), [voices, family]);
+}
+
+const MUSIC_LENGTH = 60;
+
+const nearest = (lengths: readonly number[], wanted: number) => lengths.reduce((best, length) => (Math.abs(length - wanted) < Math.abs(best - wanted) ? length : best), lengths[0]!);
+
+export function useSoundSettings(kind: SoundKind | null, saved: string | null | undefined, params: GenerationParams, onChange: (next: GenerationParams) => void): SoundSettings | null {
+  const active = kind !== null;
+  const picked = soundMaker(kind ?? 'speech', saved);
+  const pickedDreamina = dreaminaModelOf(picked);
+  const dreamina = useDreamina(active && pickedDreamina ? 'audio' : null);
+  const listed = pickedDreamina ? dreamina.models('audio')?.find((item) => item.id === pickedDreamina) : undefined;
+  const otherKind = !!listed && listed.audio !== kind;
+  const maker = otherKind ? defaultPireelSoundModel(kind ?? 'speech') : picked;
+  const dreaminaId = otherKind ? null : pickedDreamina;
+  const model = dreaminaId ? listed : undefined;
+  const speech = kind === 'speech';
+  const local = speech && !!localSpeechModelOf(maker);
+  const family = speechModelFamily(maker);
+  const pireelVoices = usePireelVoices(speech && !dreaminaId && !local, family);
+  const dreaminaVoices = useDreaminaVoices(speech && dreaminaId && model?.voices ? dreaminaId : null);
+  const localListed = useLocalVoices(local).voices;
+  const localVoices = useMemo(() => localListed?.map((voice) => {
+    const detail = localVoiceDetail(voice);
+    return { id: voice.id, name: voice.name, ...(voice.mine ? { mine: true } : {}), ...(detail ? { detail } : {}) };
+  }), [localListed]);
+  const [picks, setPicks] = useState(loadVoicePicks);
+  if (!kind) return null;
+  const voices = !speech ? null : dreaminaId ? (model?.voices ? dreaminaVoices : null) : local ? localVoices : pireelVoices;
+  const voiceKey = dreaminaId || local ? maker : family === 'elevenlabs' ? 'pireel:elevenlabs' : 'pireel';
+  const chosen = voices ? voices.find((voice) => voice.id === picks[voiceKey]) ?? voices[0] : undefined;
+  const pick = (id: string) => setPicks((current) => {
+    const next = { ...current, [voiceKey]: id };
+    saveVoicePicks(next);
+    return next;
+  });
+  const lengths: readonly number[] = speech ? [] : dreaminaId ? dreaminaLengths(model?.durations) : MUSIC_DURATION_OPTIONS;
+  const length = lengths.length ? (params.durationSec !== undefined && lengths.includes(params.durationSec) ? params.durationSec : nearest(lengths, MUSIC_LENGTH)) : undefined;
+  const namedModel = speech && !dreaminaId && !local && maker !== defaultPireelSoundModel('speech') ? maker : undefined;
+  return {
+    kind,
+    maker,
+    pireel: !dreaminaId && !local,
+    local,
+    voice: voices === null ? null : { voices, chosen, pick, ...(!dreaminaId && !local ? { family } : {}) },
+    textMax: dreaminaId && speech ? model?.textMax : speech && !local ? SPEECH_TEXT_MAX[maker] : undefined,
+    duration: length === undefined ? null : { options: choicesOf(lengths.map(String), (value) => `${value}s`), value: String(length), pick: (value) => onChange({ ...params, durationSec: Number(value) }) },
+    line: { ...(namedModel ? { modelId: namedModel } : {}), ...(chosen ? { voiceId: chosen.id } : {}), ...(length !== undefined ? { durationSec: length } : {}) },
+  };
+}
+
+function VoiceList({ voice, textMax, close }: { voice: NonNullable<SoundSettings['voice']>; textMax: number | undefined; close: () => void }) {
+  const [query, setQuery] = useState('');
+  const needle = query.trim().toLocaleLowerCase();
+  const shown = voice.voices && needle ? voice.voices.filter((item) => item.name.toLocaleLowerCase().includes(needle)) : voice.voices;
+  return (
+    <>
+      <Input autoFocus data-voice-search="" value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t('chatGen.voice.search')} placeholder={t('chatGen.voice.search')}
+        className="h-7 rounded-md px-2 text-[12px] md:text-[12px]" />
+      <div role="group" aria-label={t('chatGen.paramVoice')} className="mt-1.5 max-h-64 overflow-y-auto">
+        {!shown
+          ? <div className="text-ink-4 px-2 py-1.5 text-[11.5px]">{t('chatGen.voice.loading')}</div>
+          : shown.length
+            ? shown.map((item) => <VoiceRow key={item.id} id={item.id} name={item.name} on={item.id === voice.chosen?.id} onPick={() => { voice.pick(item.id); close(); }} />)
+            : <div className="text-ink-4 px-2 py-1.5 text-[11.5px]">{t('chatGen.voice.noMatch')}</div>}
+      </div>
+      {textMax ? <div data-voice-text-max="" className="text-ink-4 border-line mt-1.5 border-t px-2 pt-1.5 text-[10.5px]">{t('chatGen.voice.textMax', { max: textMax })}</div> : null}
+    </>
+  );
+}
+
+export function GenerationVoiceChip({ voice, textMax, disabled, pireel, local }: { voice: NonNullable<SoundSettings['voice']>; textMax: number | undefined; disabled?: boolean; pireel?: { elements: readonly StudioElementRef[] }; local?: { elements: readonly StudioElementRef[] } }) {
+  return (
+    <PopButton
+      chevron
+      label={<span className="inline-block max-w-28 truncate align-bottom">{voice.chosen?.name ?? t('chatGen.paramVoice')}</span>}
+      title={t('chatGen.paramVoice')}
+      disabled={disabled}
+      attrs={{ 'data-generation-voice': voice.chosen?.id ?? '' }}
+      panelClassName={cn('p-2', pireel || local ? 'w-[min(300px,calc(100vw-16px))]' : 'w-[min(280px,calc(100vw-16px))]')}
+    >
+      {(close) => (pireel ? <PireelVoicePanel voice={voice} textMax={textMax} elements={pireel.elements} close={close} /> : local ? <LocalVoicePanel voice={voice} elements={local.elements} close={close} /> : <VoiceList voice={voice} textMax={textMax} close={close} />)}
+    </PopButton>
+  );
+}
+
+export function GenerationCreditsBadge({ intent, params, models, references, compact = false }: { intent: GenerationIntent; params: GenerationParams; models: readonly GenerationModel[]; references?: GenerationReferences; compact?: boolean }) {
+  const images = intent === 'image' ? references?.images?.length ?? 0 : 0;
+  const unknown = intent === 'video' && (!!references?.videoTask || !!references?.sourceVideo || !!references?.videos?.length);
+  const request = useMemo(() => {
+    const asked = generationRequest(intent, params, [...models]);
+    return images ? { ...asked, params: { ...asked.params, reference_count: images } } : asked;
+  }, [intent, params, models, images]);
+  const credits = useQuote({ toolId: request.toolId, modelId: unknown ? '' : request.modelId, params: request.params });
+  if (unknown) return null;
+  if (intent === 'speech') return null;
   if (credits == null) return null;
-  return <span className="text-ink-4 text-[10.5px] tabular-nums">{t('chatGen.estimatedCredits', { n: credits })}</span>;
+  const words = t('chatGen.estimatedCredits', { n: credits });
+  if (compact) return <span className="text-ink-3 inline-flex shrink-0 items-center whitespace-nowrap text-[11px] tabular-nums" title={words} aria-label={words} data-generation-cost>✦ {credits}</span>;
+  return <span className="text-ink-4 shrink-0 whitespace-nowrap text-[10.5px] tabular-nums" data-generation-cost>{words}</span>;
 }

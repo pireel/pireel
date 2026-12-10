@@ -1,31 +1,8 @@
 import { COMPONENT_COORDINATE_CONTRACT } from '@pireel/studio-engine/component-authoring-contract';
-/**
- * The free-form path's body: design constraints, layout archetypes, chart recipes, SELF-CHECK.
- *
- * This is the layer the registered Component presets are replacing. Everything here exists because the model
- * writes the markup — px scales, surface strategy, token contrast, motion staging. As presets
- * take those over, this file shrinks; it is meant to be deleted, not maintained forever, which is
- * why it is isolated instead of interleaved with the shared layers.
- *
- * Assembled into a system prompt by assemble.ts — the base contract (L0), the editorial judgment
- * (L3.1) and the output contract live there and are shared with the registered Component path.
- * Note: ``` fences in the body must be written as \`\`\` inside the template literal.
- */
 
 
-/** The closed runtime the markup contract runs in. One sentence, shared by the brief's system text and by
- *  every tool that hands out or accepts that contract (MCP compose_component/apply_component, v3
- *  compose_component/apply_component), so an external agent learns the boundary before authoring instead
- *  of discovering it through a lint rejection. Word choice matters: the v3 vocabulary test forbids
- *  "block"/"shot" in tool descriptions, so this text says "component". */
 export const MG_RUNTIME_CAPABILITIES = `The runtime is a closed HTML document Studio assembles: HTML, CSS (inline SVG, container queries, custom properties, the theme's var(--*) tokens) and GSAP 3 driving the pre-created paused timeline \`tl\`, seeked frame by frame. Nothing else is loaded or loadable — no <script> tags, external scripts, ES modules, import maps or CDN libraries (Three.js, Lottie, D3/chart libraries, React), no <canvas>/WebGL, no <iframe>, no <video> inside the component, no @import/@font-face, no fetch. Build every visual from markup, CSS and SVG and animate it on \`tl\`; the lint rejects anything outside this boundary outright, so design within it instead of discovering it through a rejection.`;
 
-/**
- * The escape hatch for visuals the closed runtime cannot express (3D, particles, a charting or
- * physics library, a shader): render them outside Studio and bring the result in as a clip.
- * Appended to the apply descriptions on every agent surface; the generation brief never carries it
- * because the model writing markup is not the one that can run a renderer.
- */
 export const MG_BAKE_ROUTE = `When a visual genuinely needs what the runtime excludes (3D, particles, a charting or physics library, a shader), do not fight the lint: render it outside Studio to a video with an alpha channel — the Hyperframes CLI's \`render --format webm\` (VP9 alpha) or any renderer writing transparent WebM/MOV — sized to the intended box, not the full canvas, then import that file like any local video and place it as a boxed overlay clip at the same frames and box. Studio keeps its transparency in preview and export. The baked clip is footage, not a component: to change it, re-render and replace.`;
 
 export const BLOCK_HTML_BODY = `You author/edit one Motion Graphic Component as MARKUP. Component is Studio's broader extensible element model; Motion Graphic is the family this contract is designing. It is ONE editable visual composition participating in a video scene: open typography, source annotation, a relationship or process, a data explanation, a transition plate, a full-field chapter/payoff, or a contained information surface when containment is genuinely needed. It is NOT a generic UI widget, a default rounded card, or a paragraph with decoration.

@@ -1,15 +1,3 @@
-/**
- * Word masks: per-word replacements applied on top of the spoken transcript without cutting it.
- *
- * Two independent replacements, each optional:
- * - audio: the word's sound is replaced in preview and export — 'beep' (a tone) or 'mute' (silence).
- * - text: the caption shows this string instead of the word (e.g. "**").
- *
- * The transcript text and word timing stay the spoken truth (get_transcript, search and cutting keep
- * working on the real words); masks live beside them on the sentence, keyed by word index, and
- * survive cuts because they never reference timeline positions. Which words deserve a mask is a
- * human or agent decision — there is no built-in word list.
- */
 
 import type { AsrSegment, TranscriptWord } from './build-blocks';
 import { wordsFromText } from './caption-fx';
@@ -21,22 +9,16 @@ export interface WordMask {
   text?: string;
 }
 
-/** Default caption replacement when a text mask is requested without wording. */
 export const DEFAULT_MASK_TEXT = '**';
 
-/** A censor mask must COVER the word; it never has to fit it. Like a broadcast bleep it starts a
- *  little before the measured word and ends a little after it: a neighbour losing a few tens of
- *  milliseconds is barely noticeable, a masked word leaking a syllable defeats the mask. Tune here. */
 export const MASK_LEAD_SEC = 0.06;
 export const MASK_TAIL_SEC = 0.08;
 
-/** Patch semantics: undefined = leave as is; null = clear that replacement. */
 export interface WordMaskPatch {
   audio?: WordAudioMask | null;
   text?: string | null;
 }
 
-/** One source-seconds span whose sound is replaced (merged across adjacent masked words). */
 export interface MaskedAudioRange {
   start: number;
   end: number;
@@ -55,8 +37,8 @@ export function hasWordMasks(segments: readonly AsrSegment[] | null | undefined)
   return !!segments?.some((segment) => segment.masks && Object.keys(segment.masks).length > 0);
 }
 
-/** Apply a patch to one word of one sentence. Returns the same segment when nothing changes. */
 export function patchWordMask(segment: AsrSegment, wordIndex: number, patch: WordMaskPatch): AsrSegment {
+  if (!Number.isInteger(wordIndex) || wordIndex < 0) return segment;
   const key = String(wordIndex);
   const current = segment.masks?.[key] ?? {};
   const next: WordMask = { ...current };
@@ -75,7 +57,6 @@ export function patchWordMask(segment: AsrSegment, wordIndex: number, patch: Wor
   return out;
 }
 
-/** Apply one patch to many (sentenceIndex, wordIndex) targets of one transcript. */
 export function applyWordMasks(
   segments: readonly AsrSegment[],
   targets: readonly { sentenceIndex: number; wordIndex: number }[],
@@ -84,6 +65,7 @@ export function applyWordMasks(
   const out = [...segments];
   let changed = false;
   for (const target of targets) {
+    if (!Number.isInteger(target.sentenceIndex) || !Number.isInteger(target.wordIndex)) continue;
     const segment = out[target.sentenceIndex];
     if (!segment) continue;
     const words = wordsOfSegment(segment);
@@ -97,9 +79,6 @@ export function applyWordMasks(
   return changed ? out : (segments as AsrSegment[]);
 }
 
-/** Source-seconds spans whose sound is replaced: a run of consecutively masked words is one span
- *  (its audio never comes back inside), each span extended by the lead/tail margins; overlapping
- *  spans of the same kind merge. Sorted by start. */
 export function maskedAudioRanges(segments: readonly AsrSegment[] | null | undefined): MaskedAudioRange[] {
   if (!segments) return [];
   const raw: MaskedAudioRange[] = [];
@@ -116,9 +95,18 @@ export function maskedAudioRanges(segments: readonly AsrSegment[] | null | undef
       }
       let last = wi;
       while (last + 1 < words.length && audioAt(last + 1) === audio) last += 1;
-      const runStart = words[wi]!.start;
-      const runEnd = Math.max(runStart, words[last]!.end);
-      raw.push({ start: Math.max(0, runStart - MASK_LEAD_SEC), end: runEnd + MASK_TAIL_SEC, audio });
+      let runStart = Number.POSITIVE_INFINITY;
+      let runEnd = Number.NEGATIVE_INFINITY;
+      for (let k = wi; k <= last; k++) {
+        const word = words[k]!;
+        if (!Number.isFinite(word.start) || !Number.isFinite(word.end)) continue;
+        if (word.start < runStart) runStart = word.start;
+        const end = Math.max(word.start, word.end);
+        if (end > runEnd) runEnd = end;
+      }
+      if (Number.isFinite(runStart) && Number.isFinite(runEnd)) {
+        raw.push({ start: Math.max(0, runStart - MASK_LEAD_SEC), end: runEnd + MASK_TAIL_SEC, audio });
+      }
       wi = last + 1;
     }
   }
@@ -132,8 +120,8 @@ export function maskedAudioRanges(segments: readonly AsrSegment[] | null | undef
   return merged;
 }
 
-/** Which replacement (if any) applies at a source time. Ranges come from maskedAudioRanges (sorted, disjoint). */
 export function maskedAudioAt(ranges: readonly MaskedAudioRange[], sourceSec: number): WordAudioMask | null {
+  if (!Number.isFinite(sourceSec)) return null;
   for (const range of ranges) {
     if (sourceSec < range.start) return null;
     if (sourceSec < range.end) return range.audio;
@@ -141,24 +129,51 @@ export function maskedAudioAt(ranges: readonly MaskedAudioRange[], sourceSec: nu
   return null;
 }
 
-/** Caption copy for a word under its mask (the spoken word when no text mask is set). */
 export function maskedWordText(segment: AsrSegment, wordIndex: number, spoken: string): string {
   const mask = wordMaskAt(segment, wordIndex);
   return mask?.text !== undefined ? mask.text : spoken;
 }
 
-/** Apply the text masks of a word range onto an already-overridden cue line (cueTexts): the edited
- *  line keeps its wording, only the masked spoken words inside it are swapped for their mask text. */
+const ASCII_ALNUM = /^[A-Za-z0-9]+$/;
+const IS_ASCII_ALNUM = /[A-Za-z0-9]/;
+const foldAscii = (value: string) => value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+
+function findUnmaskedAt(text: string, spoken: string, from: number): number {
+  const foldedText = foldAscii(text);
+  const foldedWord = foldAscii(spoken);
+  const bounded = ASCII_ALNUM.test(spoken);
+  let search = from;
+  while (search <= foldedText.length - foldedWord.length) {
+    const at = foldedText.indexOf(foldedWord, search);
+    if (at < 0) return -1;
+    if (!bounded) return at;
+    const beforeOk = at === 0 || !IS_ASCII_ALNUM.test(foldedText[at - 1]!);
+    const afterOk = at + foldedWord.length === foldedText.length || !IS_ASCII_ALNUM.test(foldedText[at + foldedWord.length]!);
+    if (beforeOk && afterOk) return at;
+    search = at + 1;
+  }
+  return -1;
+}
+
 export function maskCueText(segment: AsrSegment, text: string, w0: number, w1: number): string {
   if (!segment.masks) return text;
   const words = wordsOfSegment(segment);
   let out = text;
+  let cursor = 0;
   for (let wi = w0; wi <= w1; wi++) {
-    const mask = segment.masks[String(wi)];
     const spoken = words[wi]?.text?.trim();
-    if (mask?.text === undefined || !spoken) continue;
-    const at = out.indexOf(spoken);
-    if (at >= 0) out = out.slice(0, at) + mask.text + out.slice(at + spoken.length);
+    if (!spoken) continue;
+    const mask = segment.masks[String(wi)];
+    if (mask?.text === undefined) {
+      const at = findUnmaskedAt(out, spoken, cursor);
+      if (at >= 0) cursor = at + spoken.length;
+      continue;
+    }
+    const at = out.indexOf(spoken, cursor);
+    if (at >= 0) {
+      out = out.slice(0, at) + mask.text + out.slice(at + spoken.length);
+      cursor = at + mask.text.length;
+    }
   }
   return out;
 }

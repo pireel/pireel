@@ -2,7 +2,6 @@ import type { EditorDocumentV2, EditorTrack, NarrativeTimelineClip } from '../ty
 import { validateEditorDocumentV2 } from '../validation';
 import { commandFailure, emptyCommandReceipt, type EditorCommandResult } from './types';
 
-/** Reorder every clip on the primary lane while preserving its explicit leading/inter-clip gaps. */
 export function reorderNarrativeClips(document: EditorDocumentV2, clipIds: readonly string[]): EditorCommandResult {
   const issue = validateEditorDocumentV2(document).find((candidate) => candidate.severity === 'error');
   if (issue) return commandFailure(document, 'invalid-document', issue.message, { path: issue.path });

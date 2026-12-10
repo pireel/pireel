@@ -18,12 +18,12 @@ describe('BYO 简报组装(与自家 LLM 路径同一批提示词纯函数)', ()
     expect(kit.format).toBe('kit');
     expect(kit.system).toContain('MOTION GRAPHIC TYPES');
     expect(kit.system).toContain('{"custom": true}');
-    expect(kit.system).not.toContain('ACTIVE THEME'); // 组件无主题:不给 token 表
+    expect(kit.system).not.toContain('ACTIVE THEME');
     expect(kit.prompt).toContain('把数字改成 52%');
     const branded = assembleComposeBrief({ block, instruction: '做一张对比卡', theme: 'general', brandGraphics: 'BRAND GRAPHICS PROSE' });
     expect(branded.format).toBe('html');
     expect(branded.system).toContain('=== CREATOR BRAND GRAPHICS ===');
-    expect(branded.system).toContain('BRAND GRAPHICS PROSE'); // 品牌图形=散文描述,全量进 system
+    expect(branded.system).toContain('BRAND GRAPHICS PROSE');
     expect(branded.prompt).toContain('```html');
   });
 

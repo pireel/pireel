@@ -5,13 +5,6 @@ export interface PruneUnusedEditorAssetsResult {
   removedAssetIds: string[];
 }
 
-/**
- * Forget explicitly deleted assets once no timeline item still depends on them.
- *
- * Asset deletion is distinct from clip deletion: removing the final clip must not silently erase a
- * reusable library item, while deleting that library item must not leave its manifest identity behind
- * as a missing-source restore card. Callers therefore pass only the asset ids the user deleted.
- */
 export function pruneUnusedEditorAssets(
   document: EditorDocumentV2,
   candidateAssetIds: readonly string[],

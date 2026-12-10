@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-// A recording's soundtrack, stood in for by the samples each test file carries: handed over in
-// uneven pieces, as a decoder would.
 const soundtracks = new WeakMap<Blob, { sampleRate: number; pcm: Float32Array }>();
 vi.mock('./audio-decode', async (original) => ({
   ...(await original<typeof import('./audio-decode')>()),
@@ -38,7 +36,6 @@ describe('speech silence planner', () => {
       { from: 0, to: 0.6, voiceProbability: 0.01, rms: 0.001 },
       { from: 0.6, to: 1, voiceProbability: 0.95, rms: 0.2 },
       { from: 1, to: 1.8, voiceProbability: 0.02, rms: 0.002 },
-      // Music / loud ambience is non-speech but must not be classified as removable dead air.
       { from: 1.8, to: 2.2, voiceProbability: 0.02, rms: 0.15 },
       { from: 2.2, to: 2.4, voiceProbability: 0.9, rms: 0.18 },
       { from: 2.4, to: 3, voiceProbability: 0.01, rms: 0.001 },
@@ -72,7 +69,6 @@ describe('speech silence planner', () => {
   it('keeps detecting room-tone pauses in a quiet recording', () => {
     const activity = frames(
       { from: 0, to: 0.4, voiceProbability: 0.9, rms: 0.01 },
-      // About -44 dB: quiet room tone, but not 12 dB below this unusually quiet voice.
       { from: 0.4, to: 1.2, voiceProbability: 0.01, rms: 0.006 },
       { from: 1.2, to: 1.6, voiceProbability: 0.9, rms: 0.01 },
     );
@@ -116,7 +112,6 @@ describe('speech silence planner', () => {
 });
 
 describe('speech activity reader', () => {
-  // 1.234 s of a tone that fades out, at the reader's rate: an uneven last frame on purpose.
   const pcm = Float32Array.from({ length: Math.round(SPEECH_ACTIVITY_RATE * 1.234) }, (_, index) => Math.sin(index / 9) * 0.4 * (1 - index / (SPEECH_ACTIVITY_RATE * 1.3)));
 
   it('reads the same frames however the audio is split', async () => {

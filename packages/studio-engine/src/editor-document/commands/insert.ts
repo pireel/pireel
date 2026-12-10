@@ -1,6 +1,5 @@
 import type { EditorDocumentV2, EditorTrack, SemanticScene, TimelineClip } from '../types';
 import { transitionsAfterInsertion } from '../transitions';
-import { atomicMediaFramingFromTreatment, IDENTITY_MEDIA_FRAMING } from '../../composition-core';
 import { validateEditorDocumentV2 } from '../validation';
 import { clipEndFrame, splitClipAtFrame } from './clip-geometry';
 import { removeEditorRange } from './range';
@@ -44,21 +43,7 @@ function assignInsertedClips(
 function placedClips(placements: TimelineClipPlacement[], atFrame: number): TimelineClip[] {
   return placements.map((placement) => {
     const { offsetFrames, ...clip } = placement;
-    const mediaFraming = clip.kind === 'narrative'
-      ? clip.mediaFraming ?? atomicMediaFramingFromTreatment(
-          clip.properties.treatment ?? 'full',
-          clip.properties.treatSize,
-          clip.properties.treatCrop,
-          clip.properties.preciseFraming,
-        )
-      : clip.kind === 'media'
-        ? clip.mediaFraming ?? IDENTITY_MEDIA_FRAMING
-        : undefined;
-    return seedTranscriptSection({
-      ...clip,
-      ...(mediaFraming ? { mediaFraming } : {}),
-      startFrame: atFrame + offsetFrames,
-    } as TimelineClip);
+    return seedTranscriptSection({ ...clip, startFrame: atFrame + offsetFrames } as TimelineClip);
   });
 }
 
@@ -137,7 +122,6 @@ function validateInsertInput(
   return { targetTrack, clips, spanFrames };
 }
 
-/** Opens or overwrites a timeline interval, then places one atomic group of relative clips. */
 export function insertEditorClips(document: EditorDocumentV2, options: InsertEditorClipsOptions): EditorCommandResult {
   const checked = validateInsertInput(document, options);
   if ('ok' in checked) return checked;
@@ -150,8 +134,6 @@ export function insertEditorClips(document: EditorDocumentV2, options: InsertEdi
       endFrame: options.atFrame + spanFrames,
       mode: 'lift',
       includeLinked: options.includeLinked,
-      // The cleared lane is the destination for the replacement clips below. A range that fully
-      // covers its current contents must not prune the lane between these atomic steps.
       pruneEmptyTracks: false,
     });
     if (!cleared.ok) return cleared;

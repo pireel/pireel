@@ -20,9 +20,6 @@ function stripBlockPlacement(block: ReturnType<typeof captionBlocksFromAsr>[numb
   return payload;
 }
 
-/** Peer editors treat caption word timing as clip-local data and rescale it with a text-clip trim.
- * Our renderer stores edited-timeline seconds, so materialize the equivalent mapping here while
- * leaving the source transcript and sourceRef untouched. */
 function retimeCaptionBlock(
   block: ReturnType<typeof captionBlocksFromAsr>[number],
   startFrame: number,
@@ -81,9 +78,7 @@ export interface TimelineSpeechRange {
 
 export interface SpokenTimelineBeat {
   text: string;
-  /** Local seconds from the requested window start. */
   start: number;
-  /** Local seconds from the requested window start. */
   end: number;
 }
 
@@ -97,18 +92,12 @@ function isCaptionableClip(document: EditorDocumentV2, clip: TimelineClip): clip
   return !!asset && (asset.kind === 'audio' || (asset.kind === 'video' && asset.metadata.hasAudio !== false));
 }
 
-/** Clip-level audible state. A muted clip is outside the mix, so automatic narration-source
- * selection must never transcribe it (muted montage B-roll is not the narration script); an
- * explicit track/clip selection still honors the caller's stated intent. */
 function clipAudioMuted(clip: SpeechTimelineClip): boolean {
   if (clip.kind === 'audio') return clip.properties.muted === true;
   if (clip.kind === 'narrative') return clip.properties.audioMuted === true;
   return clip.video?.audioMuted === true;
 }
 
-/** Transcription scope over native timeline identity. The primary lane is one
- * candidate, never a prerequisite. Linked A/V uses the audio-side clip so one recording is not
- * billed and transcribed twice. Assets are returned once even when split into several clips. */
 export function timelineTranscriptionTargets(
   document: EditorDocumentV2,
   selection: CaptionSourceSelection = { mode: 'auto' },
@@ -144,9 +133,7 @@ export function timelineTranscriptionTargets(
 
 export interface ManagedCaptionLineRow {
   clipId: string;
-  /** Transcript owner (sourceRef) — the edit write-back target when runtime refs miss. */
   assetId?: string;
-  /** Runtime source key carried by the cue ref; absent = legacy main narration domain. */
   src?: string;
   seg: number;
   w0: number;
@@ -158,11 +145,6 @@ export interface ManagedCaptionLineRow {
   durationSec: number;
 }
 
-/** Panel line rows straight from the document's managed caption lane — the same clips the canvas
- * renders. This is the only caption row source that understands an audio-lane narration: the
- * legacy comp-side displayCues derivation maps main-domain segments through primary-lane shots
- * and structurally cannot represent narration placed as an audio clip. Returns null when the lane
- * holds no managed cues so legacy projects keep their comp-side derivation. */
 export function managedCaptionLineRows(document: EditorDocumentV2): ManagedCaptionLineRow[] | null {
   const track = document.semantics.managedCaptionTrackId
     ? document.timeline.tracks.find((candidate) => candidate.id === document.semantics.managedCaptionTrackId)
@@ -211,13 +193,9 @@ function transcriptBearingClips(document: EditorDocumentV2, clips: readonly Time
     .sort((left, right) => left.startFrame - right.startFrame);
 }
 
-/** The spoken lane a transcript-first UI should expose by default. A semantic
- * primary lane is only one candidate; the lane with the most surviving words wins. */
 export function dominantTimelineSpeechTrack(document: EditorDocumentV2): TimelineSpeechTrack | null {
   return document.timeline.tracks
     .filter((track) => !track.muted)
-    // Clip-muted footage is outside the mix: its (possibly polluted) transcript must not win the
-    // dominant-lane vote, or auto caption source re-pins to a silent montage lane.
     .map((track) => ({
       trackId: track.id,
       clips: transcriptBearingClips(document, track.clips).filter((clip) => !clipAudioMuted(clip)),
@@ -229,7 +207,6 @@ export function dominantTimelineSpeechTrack(document: EditorDocumentV2): Timelin
     ) || left.trackId.localeCompare(right.trackId))[0] ?? null;
 }
 
-/** Map an asset-clock range to every surviving occurrence on one real speech lane. */
 export function timelineSpeechRangesForAsset(
   document: EditorDocumentV2,
   trackId: string,
@@ -285,9 +262,6 @@ export function selectedSpeechClips(document: EditorDocumentV2, selection: Capti
   return clip ? transcriptBearingClips(document, [clip]) : [];
 }
 
-/** The selected speech clips the audience actually hears: a muted track or a clip-muted take is
- * outside the mix, and a component timed to words nobody hears is timed to nothing. Caption
- * selection itself is not filtered here: captioning a muted take is the user's explicit choice. */
 function audibleSpeechClips(document: EditorDocumentV2, selection: CaptionSourceSelection): SpeechTimelineClip[] {
   const mutedTracks = new Set(document.timeline.tracks.filter((track) => track.muted).map((track) => track.id));
   const trackOfClip = new Map(document.timeline.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, track.id] as const)));
@@ -295,14 +269,11 @@ function audibleSpeechClips(document: EditorDocumentV2, selection: CaptionSource
     .filter((clip) => !clipAudioMuted(clip) && !mutedTracks.has(trackOfClip.get(clip.id) ?? ''));
 }
 
-/** The transcript the caption layer currently reads: the bound source's first transcript-bearing
- * clip (explicit track or clip selection), else the dominant speech lane's. Null with no speech. */
 export function boundCaptionSourceAssetId(document: EditorDocumentV2): string | null {
   const selection = document.semantics.managedCaptionSource ?? { mode: 'auto' as const };
   return selectedSpeechClips(document, selection)[0]?.assetId ?? null;
 }
 
-/** Source seconds mapped through native clip placement, including explicit gaps and retiming. */
 function sourceRange(clip: SpeechTimelineClip, fps: number): { start: number; end: number } {
   const speed = clip.kind === 'audio' && Number.isFinite(clip.properties.speed) && clip.properties.speed! > 0
     ? clip.properties.speed!
@@ -325,13 +296,6 @@ function sourceSecToTimelineSec(
   return startSec + ratio * (endSec - startSec);
 }
 
-/**
- * Resolve spoken beats from the canonical multi-track timeline. Motion Graphic composition used
- * to inspect only legacy video shots, so narration placed on an audio lane arrived with no timing
- * context and every visual item appeared at once. This follows the same explicit/automatic speech
- * source selection as managed captions and maps source-clock transcript segments through trim,
- * retiming, gaps and native clip placement into local Component time.
- */
 export function spokenTimelineBeats(
   document: EditorDocumentV2,
   startSec: number,
@@ -371,12 +335,6 @@ export function spokenTimelineBeats(
   });
 }
 
-/**
- * The speech clip playing at a timeline second under the managed caption source selection, with
- * the source-clock second it maps to. A moment in a gap resolves to the nearest selected clip so a
- * component placed over silence still describes the speech around it. Null when no selected clip
- * carries a transcript.
- */
 export function spokenSourceAtTimelineSecond(
   document: EditorDocumentV2,
   atSec: number,
@@ -428,7 +386,6 @@ function sameSourceRef(left: CaptionSourceRef | undefined, right: CaptionSourceR
     && left.wordEnd === right.wordEnd;
 }
 
-/** Rebuild the semantic managed-caption lane directly from V2 transcript and narrative truth. */
 export function relayManagedCaptionTrack(
   document: EditorDocumentV2,
   requestedSource?: CaptionSourceSelection,
@@ -442,9 +399,6 @@ export function relayManagedCaptionTrack(
   const track = document.timeline.tracks[trackIndex]!;
   if (track.locked) return commandFailure(document, 'track-locked', `Track is locked: ${trackId}`, { trackIds: [trackId] });
 
-  // Captions-off is authoritative. Bare relays arrive from transcript edits and sync passes; if
-  // they materialize cues into a lane the user just switched off, captions resurrect on the next
-  // word edit — a real incident surfaced them from the wrong source entirely.
   const on = document.appearance.captionStyle?.on ?? Boolean(track.clips.length);
   if (!on) {
     if (!track.clips.length) return { ok: true, document, receipt: emptyCommandReceipt('captions.relay') };
@@ -458,9 +412,6 @@ export function relayManagedCaptionTrack(
   const selection = requestedSource ?? document.semantics.managedCaptionSource ?? { mode: 'auto' };
   const automaticTrack = selection.mode === 'auto' ? dominantTimelineSpeechTrack(document) : null;
   const speechClips = automaticTrack?.clips ?? selectedSpeechClips(document, selection);
-  // `auto` is a discovery instruction, not a durable relationship. Once the first viable speech
-  // lane is chosen, pin that lane so a later mute/unmute action changes playback only and cannot
-  // silently rebind or remove the user's generated captions.
   const persistedSelection: CaptionSourceSelection = automaticTrack
     ? { mode: 'track', trackId: automaticTrack.trackId }
     : selection;
@@ -477,14 +428,8 @@ export function relayManagedCaptionTrack(
   const firstSpeechAssetId = speechClips[0]?.assetId;
   const sourceKeys = priorSourceKeys(document, track.clips);
   const assetBySourceKey = new Map<string, string>();
-  // A cut inside a word leaves two clips each playing a piece of it. Exactly one clip captions
-  // the word: the one playing its midpoint, else the one playing most of it (see chooseWordOwner).
-  // Each clip's words are set aside here, by segment, in one pass over the transcript. A clip that
-  // instead looked through every word of the recording for its own made the relay cost clips ×
-  // words: a 44-minute recording cut into 413 clips copied three million words (0.9 GB) each time.
   type OwnedWord = NonNullable<AsrSegment['words']>[number] & { si: number };
   const ownedWords = new Map<string, Map<number, OwnedWord[]>>();
-  /** Segments that carry no words, per asset: a clip captions the ones its source range touches. */
   const wordlessSegments = new Map<string, number[]>();
   for (const assetId of new Set(speechClips.map((clip) => clip.assetId))) {
     const ranges = speechClips.filter((clip) => clip.assetId === assetId).map((clip) => ({ ...sourceRange(clip, document.canvas.fps), clipId: clip.id }));
@@ -525,8 +470,6 @@ export function relayManagedCaptionTrack(
     });
   }).sort((left, right) => left.start - right.start);
   const sourceSegment = (ref: CueRef): AsrSegment | undefined => {
-    // Missing ref.src can only come from an older caption block. Resolve it by current lane order
-    // once; newly relayed blocks always carry their source key.
     const assetId = ref.src ? assetBySourceKey.get(ref.src) : firstSpeechAssetId;
     return assetId ? document.semantics.transcripts[assetId]?.[ref.seg] as AsrSegment | undefined : undefined;
   };
@@ -537,15 +480,34 @@ export function relayManagedCaptionTrack(
   });
   const blocks = captionBlocksFromAsr(cues);
   const existingById = new Map(track.clips.map((clip) => [clip.id, clip] as const));
+  const existingBySourceRef = new Map<string, CaptionTimelineClip[]>();
+  const sourceRefKey = (ref: CaptionSourceRef) => `${ref.assetId}\u0000${ref.segmentIndex}\u0000${ref.wordStart}\u0000${ref.wordEnd}`;
+  for (const clip of track.clips) {
+    if (clip.kind !== 'caption' || !clip.sourceRef) continue;
+    const key = sourceRefKey(clip.sourceRef);
+    let bucket = existingBySourceRef.get(key);
+    if (!bucket) existingBySourceRef.set(key, bucket = []);
+    bucket.push(clip);
+  }
   const usedIds = new Set(document.timeline.tracks
     .filter((candidate) => candidate.id !== trackId)
     .flatMap((candidate) => candidate.clips.map((clip) => clip.id)));
   const reusedPreviousIds = new Set<string>();
-  // Where the picture and sound end. The same for every cue, and a pass over every clip of the
-  // project: found once here, not once per cue.
   const materialEndFrame = document.timeline.tracks
     .filter((candidate) => candidate.type !== 'caption')
     .reduce((end, candidate) => candidate.clips.reduce((inner, clip) => Math.max(inner, clip.startFrame + clip.durationFrames), end), 0);
+  const derivedStarts = blocks.map((block) => secondsToTimelineFrames(block.startSec, document.canvas.fps));
+  const sortedStarts = [...derivedStarts].sort((left, right) => left - right);
+  const nextDistinctStart = (frame: number): number | undefined => {
+    let lo = 0;
+    let hi = sortedStarts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (sortedStarts[mid]! <= frame) lo = mid + 1;
+      else hi = mid;
+    }
+    return sortedStarts[lo];
+  };
   const clips: CaptionTimelineClip[] = blocks.map((block, index) => {
     const ref = block.slots.ref as CueRef | undefined;
     const assetId = ref?.src ? assetBySourceKey.get(ref.src) : firstSpeechAssetId;
@@ -556,26 +518,20 @@ export function relayManagedCaptionTrack(
     const previous = previousByGeneratedId?.kind === 'caption'
       && (!previousByGeneratedId.sourceRef || sameSourceRef(previousByGeneratedId.sourceRef, sourceRef))
       ? previousByGeneratedId
-      : track.clips.find((clip) => (
-          clip.kind === 'caption'
-          && !reusedPreviousIds.has(clip.id)
-          && sameSourceRef(clip.sourceRef, sourceRef)
-        ));
+      : sourceRef
+        ? existingBySourceRef.get(sourceRefKey(sourceRef))?.find((clip) => !reusedPreviousIds.has(clip.id))
+        : undefined;
     if (previous) reusedPreviousIds.add(previous.id);
     const id = uniqueClipId(previous?.id || block.id || `caption_${index + 1}`, usedIds);
     const timingOverride = previous?.kind === 'caption'
       && sameSourceRef(previous.sourceRef, sourceRef)
       ? previous.timingOverride
       : undefined;
-    const derivedStartFrame = secondsToTimelineFrames(block.startSec, document.canvas.fps);
-    // The end is the cue's own end, rounded to a frame by itself. Start and length rounded apart
-    // can land one frame past the next cue's start, and for that frame two captions show at once
-    // (121 of 1,470 cues in a 44-minute talk).
-    const derivedEndFrame = Math.max(derivedStartFrame + 1, secondsToTimelineFrames(block.startSec + block.durationSec, document.canvas.fps));
+    const derivedStartFrame = derivedStarts[index]!;
+    const rawDerivedEndFrame = Math.max(derivedStartFrame + 1, secondsToTimelineFrames(block.startSec + block.durationSec, document.canvas.fps));
+    const nextStart = nextDistinctStart(derivedStartFrame);
+    const derivedEndFrame = nextStart !== undefined ? Math.max(derivedStartFrame + 1, Math.min(rawDerivedEndFrame, nextStart)) : rawDerivedEndFrame;
     const startFrame = Math.max(0, derivedStartFrame + (timingOverride?.startOffsetFrames ?? 0));
-    // ASR word timings can run past the end of the audio they describe; a cue that outlives the
-    // picture and narration would extend the output by a few silent frames (observed: 1588 → 1597)
-    // and send the agent chasing a phantom tail. Cues end where the material ends.
     const unboundedEndFrame = Math.max(startFrame + 1, derivedEndFrame + (timingOverride?.endOffsetFrames ?? 0));
     const endFrame = materialEndFrame > startFrame ? Math.min(unboundedEndFrame, materialEndFrame) : unboundedEndFrame;
     return {

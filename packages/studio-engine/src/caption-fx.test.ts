@@ -24,7 +24,7 @@ describe('segmentTokens(ICU 词典分词——废除盲切 2 字)', () => {
   it('中文按真实词界切,不产出跨词的假二元组', () => {
     const toks = segmentTokens('这个方案不科学');
     expect(toks).toContain('科学');
-    expect(toks).not.toContain('不科'); // 旧盲切 2 字会产出「不科|学」
+    expect(toks).not.toContain('不科');
     expect(toks.join('')).toBe('这个方案不科学');
   });
   it('标点并入前一个词元,不独立成词', () => {
@@ -55,8 +55,8 @@ describe('groupAsrWords(ASR 词元按 ICU 词界归组,时间戳合并)', () => 
     const out = groupAsrWords('这个方案不科学', asr);
     expect(out.map((w) => w.text)).toEqual(segmentTokens('这个方案不科学'));
     const kexue = out.find((w) => w.text === '科学')!;
-    expect(kexue.start).toBeCloseTo(1.0, 3); // 第 6 字(索引 5)开始
-    expect(kexue.end).toBeCloseTo(1.4, 3); // 第 7 字(索引 6)结束
+    expect(kexue.start).toBeCloseTo(1.0, 3);
+    expect(kexue.end).toBeCloseTo(1.4, 3);
   });
   it('标点差异不破坏对齐(字母数字计数口径)', () => {
     const asr = [
@@ -95,11 +95,9 @@ describe('chunkWords', () => {
 
 describe('activeChunk', () => {
   it('命中正确的屏 + 无缝衔接窗口', () => {
-    // size=2 → chunks: [今天,我们][聊聊,增长][黑客]
     const a = activeChunk(words, 2, 0.5);
     expect(a?.index).toBe(0);
     expect(a?.chunk.map((w) => w.text)).toEqual(['今天', '我们']);
-    // 第 0 屏可见到第 1 屏起点(0.9),无缝
     expect(a?.visEnd).toBeCloseTo(0.9);
 
     const b = activeChunk(words, 2, 1.0);
@@ -110,7 +108,6 @@ describe('activeChunk', () => {
   it('末屏末词后留尾巴', () => {
     const c = activeChunk(words, 2, 3.2);
     expect(c?.index).toBe(2);
-    // 末词 end=3.0 + TAIL 0.3 = 3.3
     expect(c?.visEnd).toBeCloseTo(3.3);
   });
 
@@ -127,9 +124,9 @@ describe('activeChunk', () => {
 
 describe('chunkAlpha', () => {
   it('入场升、出场落、稳态为 1', () => {
-    expect(chunkAlpha(0.0, 0, 2)).toBeCloseTo(0, 1); // 刚入场
-    expect(chunkAlpha(0.5, 0, 2)).toBeCloseTo(1, 1); // 稳态
-    expect(chunkAlpha(2.0, 0, 2)).toBeCloseTo(0, 1); // 出场末
+    expect(chunkAlpha(0.0, 0, 2)).toBeCloseTo(0, 1);
+    expect(chunkAlpha(0.5, 0, 2)).toBeCloseTo(1, 1);
+    expect(chunkAlpha(2.0, 0, 2)).toBeCloseTo(0, 1);
   });
 });
 
@@ -142,7 +139,7 @@ describe('数值工具', () => {
   it('easeOutCubic 单调 0→1', () => {
     expect(easeOutCubic(0)).toBe(0);
     expect(easeOutCubic(1)).toBe(1);
-    expect(easeOutCubic(0.5)).toBeGreaterThan(0.5); // 缓出:前段快
+    expect(easeOutCubic(0.5)).toBeGreaterThan(0.5);
   });
 });
 

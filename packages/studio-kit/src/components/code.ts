@@ -1,12 +1,3 @@
-/**
- * Code Motion Graphic.
- *
- * The animation choreography and effect selection are adapted from HyperFrames'
- * Code Animations blocks (code-typing, code-diff, code-highlight, code-scroll):
- * https://github.com/heygen-com/hyperframes/tree/main/registry/blocks
- * Copyright HeyGen, Inc.; licensed under Apache-2.0. Pireel adapts the engine
- * from full-page registry blocks to scoped Studio Kit fragments and theme tokens.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from "../contract";
 import { fadeUp } from "../motion";
@@ -33,17 +24,13 @@ export const codeSchema = defineSchema({
   highlightLine: shownWhen(num(1, 120, 1, "highlight/scroll: one-based target line"), "variant", ["highlight", "scroll"]),
   pace: shownWhen(en(["slow", "normal", "fast"], "normal", "Typing or camera pace"), "variant", ["typing", "scroll"]),
   result: text(80, "", "Optional stable result or takeaway after the motion"),
-  // Code colours only work as a set (background, text, keywords, strings, comments, highlight), so
-  // the component offers editor schemes rather than separate accent / text / panel colours.
   codeTheme: inGroup(
     en(["theme", "night", "light", "contrast"], "theme", "Editor colour scheme: theme = follow the project theme; night / light = editor palettes; contrast = black with bright tokens"),
     "style",
   ),
-  // The editor window is its own surface; stored panel settings still render for "theme".
   ...(Object.fromEntries(Object.entries(SURFACE_FIELDS).map(([k, f]) => [k, legacy(f as Field<string>)])) as typeof SURFACE_FIELDS),
 });
 
-/** Editor palettes: every colour the window uses, set together. */
 const CODE_THEMES: Record<string, Record<string, string>> = {
   night: {
     "--sk-panel": "#1e2230", "--sk-panel-2": "#181b26", "--sk-fg": "#e4e7ee", "--sk-muted": "#8a91a3",
@@ -115,9 +102,6 @@ const KEYWORDS = new Set([
   "yield",
 ]);
 
-/** A small synchronous lexer keeps the component pure. The animation consumes the same keyed,
- * colored-token idea as HyperFrames' author-time Shiki bake; unsupported syntax stays truthful
- * plain text instead of being re-authored or executed. */
 function tokenize(line: string): Token[] {
   const out: Token[] = [];
   const re =
@@ -178,7 +162,6 @@ interface DiffOp {
   line: string;
 }
 
-/** HyperFrames' line-level LCS diff, moved from its browser engine to our pure render stage. */
 function lineDiff(a: string[], b: string[]): DiffOp[] {
   const n = a.length;
   const m = b.length;
@@ -228,8 +211,6 @@ function typingTimeline(
   pace: CodeProps["pace"],
   lifeSec?: number,
 ): string {
-  // Typing finishes inside the block: pace is the share of the block spent typing (the rest holds
-  // the finished code). Without a known length, fall back to a per-character rate.
   const share = pace === "slow" ? 0.85 : pace === "fast" ? 0.5 : 0.7;
   const rate = pace === "slow" ? 0.04 : pace === "fast" ? 0.014 : 0.028;
   const budget = lifeSec && lifeSec > 1 ? Math.max(0.4, lifeSec * share - 0.45) : charCount * rate;
@@ -247,8 +228,6 @@ tl.to(caret,{opacity:0,duration:0.32,ease:'steps(1)',repeat:3,yoyo:true},${(0.6 
 }
 
 function diffTimeline(id: string, lineH: number): string {
-  // A real diff: the old code appears, the removed lines are marked and dimmed but stay in place,
-  // then the added lines open up beneath them. The held frame shows both, red over green.
   return `tl.from('#${id} .diff-same, #${id} .diff-del',{autoAlpha:0,y:8,duration:0.22,stagger:0.045,ease:'power1.out'},0.16);
 tl.fromTo('#${id} .diff-del .diff-mark',{scaleX:0},{scaleX:1,duration:0.4,stagger:0.08,ease:'power2.out'},0.7);
 tl.to('#${id} .diff-del code',{opacity:0.6,duration:0.3,stagger:0.08},0.8);
@@ -278,8 +257,6 @@ export function renderCode(
 ): RenderResult {
   const p = codeSchema.parse(raw);
   const s = typeScale(ctx);
-  // Size to both the box height (via the type scale) and its width: the longest shown line must fit
-  // beside the gutter instead of being cut at the window edge.
   const shownText = p.variant === "diff" ? `${p.before || p.code}\n${p.after || p.code}` : p.code;
   const longest = Math.max(8, ...shownText.split("\n").slice(0, 120).map((line) => [...line.replace(/\t/g, "  ")].length));
   const byHeight = Math.max(14, Math.min(42, Math.round(s.label * 0.94)));
@@ -322,7 +299,6 @@ export function renderCode(
       ? `<div class="diff">${diffHtml(p.before || p.code, p.after || p.code)}</div>`
       : `<div class="gutter">${gutter}</div><div class="code">${p.variant === "scroll" ? '<i class="hl-box scroll-box"></i>' : ""}${rows}${typing ? '<i class="caret"></i>' : ""}</div>${p.variant === "highlight" ? '<i class="hl-box"></i>' : ""}`;
   const scheme = CODE_THEMES[p.codeTheme];
-  // An editor scheme is a window: always on its own panel, whatever the stored surface says.
   const panel = scheme ? { ...p, surface: "card", surfaceColor: "", border: "none", borderColor: "" } : p;
   const surface = surfaceCss(panel, s);
   const onCard = panel.surface === "card";

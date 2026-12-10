@@ -1,46 +1,52 @@
 import { describe, expect, it } from 'vitest';
-import { describeGenerationIntentLine, generationIntentLine, generationTemplatePrompts, GENERATION_INTENTS } from '@pireel/studio-ui/chat-generation-intent';
+import { chatModeOf, generationCall, generationTemplatePrompts, GENERATION_INTENTS } from '@pireel/studio-ui/chat-generation-intent';
 
-describe('chat generation intent', () => {
-  it('appends one compact instruction line carrying kind and only the parameters that apply', () => {
-    expect(generationIntentLine('image', { modelId: 'gpt-image-2', ratio: '9:16', count: 2, quality: 'high', durationSec: 10 })).toBe(
-      '(Generate an image — model gpt-image-2, aspect 9:16, count 2, quality high; register the result in the project media and place it only if I asked.)',
-    );
-    expect(generationIntentLine('video', { ratio: '16:9', durationSec: 10, resolution: '1080p', count: 4 })).toContain('aspect 16:9, resolution 1080p, duration 10s');
-    // Audio kind is the explicit choice, not inferred from duration or a leftover voiceId.
-    expect(generationIntentLine('audio', { audioKind: 'music', durationSec: 60 })).toBe(
-      '(Generate a music track (kind music) — duration 60s; register the result in the project media and place it only if I asked.)',
-    );
-    expect(generationIntentLine('audio', { audioKind: 'sfx', durationSec: 3 })).toContain('a sound effect (kind sfx) — duration 3s');
-    // Default kind is sfx: a plain audio prompt (even with a stale voiceId) is a sound effect, never narration.
-    expect(generationIntentLine('audio', { voiceId: 'v_1' })).toContain('a sound effect (kind sfx)');
-    expect(generationIntentLine('audio', { audioKind: 'speech', durationSec: 60, voiceId: 'v_1' })).toBe(
-      '(Generate narration speech from my text as the exact script — voice v_1; register the result in the project media and place it only if I asked.)',
-    );
-    expect(generationIntentLine('element', {})).toBe(
-      '(Generate an on-screen graphic element (compose_component); register the result in the project media and place it only if I asked.)',
-    );
-    expect(generationIntentLine('video', { durationSec: 5, generateAudio: true })).toContain('duration 5s, with sound');
+describe('chat generation call', () => {
+  it('sends the creator\'s text exactly as typed with the panel\'s settings, and no model for a picture', () => {
+    const prompt = '一只红色的狐狸，\n在雪地里  奔跑';
+    expect(generationCall('image', prompt, { modelId: 'gpt-image', ratio: '9:16', imageSize: '1440x2560', quality: 'high', count: 2 }, { images: ['i1'] })).toEqual({
+      intent: 'image', tool: 'generate_image', shown: prompt, count: 2,
+      args: { prompt, size: '1440x2560', quality: 'high', referenceImages: ['i1'] },
+    });
+    expect(generationCall('image', 'x', { ratio: '1:1', count: 9 }).count).toBe(4);
+    expect(generationCall('image', 'x', { ratio: '1:1' }).args).toEqual({ prompt: 'x', size: '1:1' });
   });
 
-  it('recognizes its own line so the chat can render it as a chip', () => {
-    expect(describeGenerationIntentLine(generationIntentLine('image', { ratio: '9:16', count: 2 }))).toEqual({ intent: 'image', facts: 'aspect 9:16, count 2' });
-    expect(describeGenerationIntentLine(generationIntentLine('audio', { audioKind: 'sfx', durationSec: 3 }))).toEqual({ intent: 'audio', facts: 'duration 3s' });
-    expect(describeGenerationIntentLine(generationIntentLine('audio', { audioKind: 'speech', voiceId: 'v1' }))).toEqual({ intent: 'speech', facts: 'voice v1' });
-    expect(describeGenerationIntentLine(generationIntentLine('element', {}))).toEqual({ intent: 'element', facts: '' });
-    expect(describeGenerationIntentLine('make me a poster')).toBeNull();
+  it('asks for a transparent background or a looping GIF only on a model that makes one', () => {
+    expect(generationCall('image', 'x', { modelId: 'gpt-image', transparent: true }).args).toEqual({ prompt: 'x', transparentBackground: true });
+    expect(generationCall('image', 'x', { modelId: 'nano-banana', transparent: true }).args).toEqual({ prompt: 'x' });
+    expect(generationCall('image', 'x', { modelId: 'gpt-image-2-6', gif: true, gifFrames: 12, gifFrameMs: 100, transparent: true }).args).toEqual({ prompt: 'x', animation: { frames: 16, frameMs: 100 } });
+    expect(generationCall('image', 'x', { modelId: 'gpt-image', gif: true }).args).toEqual({ prompt: 'x' });
   });
 
-  it('offers a few localized template prompts per intent, built-in ideas for audio', () => {
-    expect(GENERATION_INTENTS.map((intent) => intent.id)).toEqual(['image', 'video', 'audio', 'element']);
+  it('sends a video\'s shape, length, sound and its frames, references or the video to change or extend after its end', () => {
+    expect(generationCall('video', 'Waves', { ratio: '16:9', resolution: '1080p', durationSec: 10, generateAudio: true }, { firstFrame: 'a1', lastFrame: 'a2', images: ['ignored'] }).args).toEqual({ prompt: 'Waves', aspectRatio: '16:9', resolution: '1080p', durationSec: 10, sound: true, firstFrame: { assetId: 'a1' }, lastFrame: { assetId: 'a2' } });
+    expect(generationCall('video', 'Waves', {}, { images: ['i1'], videos: ['v1'], audios: ['s1'] }).args).toEqual({ prompt: 'Waves', referenceImages: ['i1'], referenceVideos: ['v1'], referenceAudios: ['s1'] });
+    expect(generationCall('video', 'Night', { durationSec: 6 }, { sourceVideo: 'vid-1', videoTask: 'extend', images: ['i1'] }).args).toEqual({ prompt: 'Night', durationSec: 6, video: { assetId: 'vid-1' }, task: 'extend', extend: 'after' });
+    expect(generationCall('video', 'Night', {}, { sourceVideo: 'vid-1', videoTask: 'edit' }).args).toEqual({ prompt: 'Night', video: { assetId: 'vid-1' }, task: 'edit' });
+    expect(generationCall('video', 'Night', {}, { sourceVideo: 'vid-1' }).args).toEqual({ prompt: 'Night' });
+  });
+
+  it('speaks the text with its voice and named model, and makes music of its length', () => {
+    expect(generationCall('speech', 'Hello there', { modelId: 'speech-2.6-turbo', voiceId: 'v_1', durationSec: 60 })).toEqual({ intent: 'speech', tool: 'generate_speech', shown: 'Hello there', count: 1, args: { text: 'Hello there', modelId: 'speech-2.6-turbo', voiceId: 'v_1' } });
+    expect(generationCall('music', 'Calm piano', { durationSec: 60, voiceId: 'v_1', modelId: 'music' }).args).toEqual({ prompt: 'Calm piano', kind: 'music', durationSec: 60 });
+  });
+
+  it('offers a few localized template prompts per intent, built-in ideas for music and none for speech', () => {
+    expect(GENERATION_INTENTS.map((intent) => intent.id)).toEqual(['image', 'video', 'speech', 'music']);
     const image = generationTemplatePrompts('image', 'zh-CN', 3);
     expect(image).toHaveLength(3);
     expect(image.every((template) => template.prompt.length > 0 && template.title.length > 0)).toBe(true);
     expect(generationTemplatePrompts('video', 'en').length).toBeGreaterThan(0);
-    expect(generationTemplatePrompts('audio', 'en')).toHaveLength(6);
+    expect(generationTemplatePrompts('music', 'en')).toHaveLength(3);
+    expect(generationTemplatePrompts('speech', 'en')).toHaveLength(0);
   });
 });
 
-it('includes the selected image resolution in the instruction sent to the agent', () => {
-  expect(generationIntentLine('image', { modelId: 'gpt-image', imageSize: '3840x2160', quality: 'medium' })).toContain('size 3840x2160, quality medium');
+it('reads a mode it no longer offers as the agent', () => {
+  expect(chatModeOf('element')).toBe('chat');
+  expect(chatModeOf(undefined)).toBe('chat');
+  expect(chatModeOf('video')).toBe('video');
+  expect(chatModeOf('music')).toBe('music');
+  expect(chatModeOf('audio')).toBe('speech');
 });

@@ -1,20 +1,16 @@
 import { editorRequest } from '@pireel/studio-ui/host-request';
 import { pickImageModel, imageGenerationParams } from '@pireel/studio-engine/image-generation-settings';
 import { useEffect, useState } from 'react';
-import { audioKindFor, type GenerationIntent, type GenerationParams } from '@pireel/studio-ui/chat-generation-intent';
+import type { GenerationIntent, GenerationParams } from '@pireel/studio-ui/chat-generation-intent';
 
-/**
- * Generation settings shared by every surface that starts a generation (chat composer, the
- * transcript "add" popover): remembered preferences, the hosted model catalog, and the one mapping
- * from settings to the generation request (used for the credit quote and for the real call alike).
- */
 
-/** Generation config is a user preference, not per-project state — the last choices reopen next time. */
 const GEN_PARAMS_KEY = 'pireel:studio:gen-params';
 
-export function loadGenerationParams(): GenerationParams {
+const keyFor = (kind?: string) => (kind ? `${GEN_PARAMS_KEY}:${kind}` : GEN_PARAMS_KEY);
+
+export function loadGenerationParams(kind?: string): GenerationParams {
   try {
-    const raw = localStorage.getItem(GEN_PARAMS_KEY);
+    const raw = localStorage.getItem(keyFor(kind));
     const parsed = raw ? (JSON.parse(raw) as unknown) : null;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as GenerationParams) : {};
   } catch {
@@ -22,14 +18,19 @@ export function loadGenerationParams(): GenerationParams {
   }
 }
 
-export function saveGenerationParams(params: GenerationParams): void {
-  try { localStorage.setItem(GEN_PARAMS_KEY, JSON.stringify(params)); } catch { /* private mode / blocked */ }
+export function saveGenerationParams(params: GenerationParams, kind?: string): void {
+  try { localStorage.setItem(keyFor(kind), JSON.stringify(params)); } catch {}
 }
 
 export type GenerationModel = { id: string; name: string };
 
-/** Hosted model catalog for image/video (other kinds have none). onLoaded lets the caller drop a
- *  remembered model that does not belong to this kind. */
+export async function fetchGenerationModels(kind: 'image' | 'video'): Promise<GenerationModel[]> {
+  const r = await editorRequest(`/api/models?kind=${kind}`);
+  const j = (r.ok ? await r.json() : null) as { models?: Array<{ id?: string; name?: string }> } | null;
+  if (!Array.isArray(j?.models)) throw new Error('generation model list unavailable');
+  return j.models.filter((m): m is { id: string; name?: string } => typeof m?.id === 'string').map((m) => ({ id: m.id, name: m.name ?? m.id }));
+}
+
 export function useGenerationModels(intent: GenerationIntent | null, onLoaded?: (models: GenerationModel[]) => void): GenerationModel[] {
   const [models, setModels] = useState<GenerationModel[]>([]);
   useEffect(() => {
@@ -38,11 +39,9 @@ export function useGenerationModels(intent: GenerationIntent | null, onLoaded?: 
       return;
     }
     let cancelled = false;
-    void editorRequest(`/api/models?kind=${intent}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j: { models?: Array<{ id?: string; name?: string }> } | null) => {
-        if (cancelled || !Array.isArray(j?.models)) return;
-        const next = j.models.filter((m): m is { id: string; name?: string } => typeof m?.id === 'string').map((m) => ({ id: m.id, name: m.name ?? m.id }));
+    void fetchGenerationModels(intent)
+      .then((next) => {
+        if (cancelled) return;
         setModels(next);
         onLoaded?.(next);
       })
@@ -55,44 +54,27 @@ export function useGenerationModels(intent: GenerationIntent | null, onLoaded?: 
   return models;
 }
 
-/** A remembered model only applies to its own kind. */
 export function withKnownModel(params: GenerationParams, models: GenerationModel[]): GenerationParams {
   return params.modelId && !models.some((model) => model.id === params.modelId) ? { ...params, modelId: undefined } : params;
 }
 
-/** Five-second ceiling tiers of the SFX billing row (same as the server's sfxDurationTier). */
-function sfxDurationTier(durationSec: number): 's5' | 's10' | 's15' | 's22' {
-  if (durationSec <= 5) return 's5';
-  if (durationSec <= 10) return 's10';
-  if (durationSec <= 15) return 's15';
-  return 's22';
-}
-
-export type GenerationToolId = 'image-gen' | 'video-gen' | 'sfx-gen' | 'music-gen' | 'speech-gen-unquoted';
+export type GenerationToolId = 'image-gen' | 'video-gen' | 'music-gen' | 'speech-gen-unquoted';
 
 export interface GenerationRequest {
   toolId: GenerationToolId;
-  /** '' for kinds without a model catalog. */
   modelId: string;
-  /** Tool params (image/video go to /api/create; sfx/music map onto their own routes). */
   params: Record<string, unknown>;
 }
 
-/** Settings → the generation request. The credit quote and the real call both read this. */
 export function generationRequest(intent: GenerationIntent, params: GenerationParams, models: GenerationModel[]): GenerationRequest {
   const modelId = intent === 'image' ? pickImageModel(models, params.modelId) : intent === 'video' ? (params.modelId ?? models[0]?.id ?? '') : '';
   const ratio = params.ratio ?? '9:16';
   if (intent === 'image') {
-    return { toolId: 'image-gen', modelId, params: { n: Math.min(4, Math.max(1, params.count ?? 1)), ...imageGenerationParams({ modelId, size: params.imageSize || ratio, quality: params.quality }) } };
+    return { toolId: 'image-gen', modelId, params: { n: Math.min(4, Math.max(1, params.count ?? 1)), ...imageGenerationParams({ modelId, size: params.imageSize || ratio, quality: params.quality, transparent: params.transparent, ...(params.gif ? { animation: { frames: params.gifFrames, frameMs: params.gifFrameMs } } : {}) }) } };
   }
   if (intent === 'video') {
     return { toolId: 'video-gen', modelId, params: { duration_sec: String(params.durationSec ?? 5), count: 1, resolution: params.resolution ?? '720p', aspect_ratio: ratio, generate_audio: params.generateAudio ?? false } };
   }
-  if (intent === 'audio') {
-    const kind = audioKindFor(params);
-    if (kind === 'sfx') return { toolId: 'sfx-gen', modelId, params: { duration_tier: sfxDurationTier(params.durationSec ?? 5), duration_sec: params.durationSec ?? 5 } };
-    if (kind === 'music') return { toolId: 'music-gen', modelId, params: { tier: 'song', duration_sec: params.durationSec ?? 60 } };
-    return { toolId: 'speech-gen-unquoted', modelId, params: {} };
-  }
-  return { toolId: 'image-gen', modelId, params: {} };
+  if (intent === 'music') return { toolId: 'music-gen', modelId, params: { tier: 'song', duration_sec: params.durationSec ?? 60 } };
+  return { toolId: 'speech-gen-unquoted', modelId, params: {} };
 }

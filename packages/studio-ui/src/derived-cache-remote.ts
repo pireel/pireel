@@ -1,10 +1,4 @@
 import { editorRequest } from '@pireel/studio-ui/host-request';
-/**
- * Server-side L2 for content-addressed media derivations. IndexedDB stays the L1; on an L1 miss
- * the caches consult the server row (same key), hydrate L1 with the hit, and only then pay the
- * provider. Fresh results write through to both. Every failure degrades to "miss" — the remote
- * layer must never break local editing.
- */
 
 export type DerivedCacheKind = 'visual-review' | 'tts';
 
@@ -22,7 +16,6 @@ export async function remoteDerivedGet(kind: DerivedCacheKind, key: string): Pro
   }
 }
 
-/** Wipe every server-side row of one kind for this user (debugging full refresh). */
 export async function remoteDerivedClear(kind: DerivedCacheKind): Promise<number> {
   if (typeof fetch !== 'function') return 0;
   try {
@@ -44,6 +37,5 @@ export function remoteDerivedPut(kind: DerivedCacheKind, key: string, payload: u
       body: JSON.stringify({ kind, key, payload }),
     })).catch(() => undefined);
   } catch {
-    /* stubbed fetch in tests / storage-less hosts: the remote layer silently stands down */
   }
 }

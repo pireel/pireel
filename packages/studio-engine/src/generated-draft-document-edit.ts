@@ -1,4 +1,3 @@
-/** Native bulk transaction for an AI-generated storyboard draft. */
 
 import type { Composition } from './composition-core';
 import {
@@ -57,11 +56,6 @@ function remapClipAsset(clip: TimelineClip, assetId: string | undefined): Timeli
   return { ...clip, assetId } as TimelineClip;
 }
 
-/**
- * Replace only the domains owned by storyboard generation: the primary narrative contents,
- * graphics contents, canvas and appearance. Native B-roll/audio/caption lanes, empty custom
- * lanes, lane flags and durable asset identities remain owned by the current V2 document.
- */
 export function applyGeneratedDraftDocument(input: GeneratedDraftDocumentEditInput): GeneratedDraftDocumentEditResult {
   const original = input.document;
   const imported = compositionToEditorDocument({

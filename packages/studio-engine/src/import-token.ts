@@ -1,17 +1,6 @@
-/**
- * Import token — a short-lived, scope-narrowed credential for the agent's local
- * import helper. The MCP connection may be OAuth, so the real token must never
- * reach the shell; the helper gets a time-limited, narrowed ticket instead.
- *
- * Shape: `imp1.{b64url(userId)}.{expEpochSec}.{b64url(hmacSha256(secret, userId.exp))}`
- * Stateless (HMAC self-verifies, nothing persisted), secret=BETTER_AUTH_SECRET.
- * Accepted by a single endpoint, /api/studio/media, whose route allowlists only the
- * helper's narrow local-relay and audio actions. Local visual bytes never receive a
- * cloud-upload capability.
- */
 
 const VERSION = 'imp1';
-export const IMPORT_TOKEN_TTL_SEC = 1800; // 30 minutes
+export const IMPORT_TOKEN_TTL_SEC = 1800;
 
 const b64url = (buf: ArrayBuffer | Uint8Array): string => {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -36,8 +25,6 @@ export async function createImportToken(userId: string, ttlSec = IMPORT_TOKEN_TT
 
 export type ImportTokenVerdict = { ok: true; userId: string } | { ok: false; reason: 'expired' | 'invalid' };
 
-/** Verify the token. Expiry is only reported for tokens whose signature checks out —
- *  a forged token must read as `invalid`, never leak whether its timestamp was plausible. */
 export async function verifyImportToken(token: string): Promise<ImportTokenVerdict> {
   const parts = token.split('.');
   if (parts.length !== 4 || parts[0] !== VERSION) return { ok: false, reason: 'invalid' };

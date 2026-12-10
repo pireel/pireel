@@ -1,4 +1,3 @@
-/** Native audio clip transactions shared by manual panels, browser agents and offline MCP. */
 
 import {
   audioClipDefaults,
@@ -55,9 +54,7 @@ export interface MoveAudioDocumentClipInput {
   clipId: string;
   startSec: number;
   toTrackId?: string;
-  /** Document-array position for a collision lane or an explicitly requested new lane. */
   newTrackIndex?: number;
-  /** A row-gap drop creates a lane even when the source lane itself is free. */
   forceNewTrack?: boolean;
 }
 
@@ -116,7 +113,6 @@ function audioTrackName(role: EditorTrackRole | undefined, ordinal: number): str
   return `Audio ${ordinal}`;
 }
 
-/** Select an existing non-colliding audio lane, or insert a parallel lane when every candidate overlaps. */
 export function ensureFreeAudioDocumentTrack(
   input: EnsureFreeAudioDocumentTrackInput,
 ): EnsureFreeAudioDocumentTrackResult {
@@ -239,8 +235,6 @@ function nativeAudioClip(document: EditorDocumentV2, clipId: string): { trackId:
   return null;
 }
 
-/** Add a durable audio asset and place its clip on an existing or newly-created music lane. */
-/** A legacy audio clip as the timeline clip and (new) asset it becomes in this document. */
 function audioTimelineClip(document: EditorDocumentV2, input: AudioClip):
   | { ok: true; clip: AudioTimelineClip; asset?: EditorMediaAsset; assetId: string; speed: number }
   | { ok: false; document: EditorDocumentV2; error: EditorCommandError } {
@@ -314,16 +308,10 @@ export function addAudioDocumentClip(input: AddAudioDocumentClipInput): AddAudio
 
 export interface ReplaceAudioDocumentClipInput {
   document: EditorDocumentV2;
-  /** The placed clip whose sound changes. */
   clipId: string;
-  /** The new sound; its own start is ignored for the replaced clip's. */
   clip: AudioClip;
 }
 
-/**
- * Another sound in a placed clip's place: the same lane and start, its own length up to the next clip
- * on that lane. Inserted aside first, so the lane is never empty and never pruned, then moved in.
- */
 export function replaceAudioDocumentClip(input: ReplaceAudioDocumentClipInput): AddAudioDocumentClipResult {
   const found = nativeAudioClip(input.document, input.clipId);
   if (!found) return failure(input.document, 'clip-not-found', `Audio clip does not exist: ${input.clipId}`, { path: 'clipId' });
@@ -353,7 +341,6 @@ export function replaceAudioDocumentClip(input: ReplaceAudioDocumentClipInput): 
   return { ok: true, document, receipts, clipId: clip.id, trackId: track.id, assetId: built.assetId };
 }
 
-/** Move an audio clip through collision-aware lane allocation, creating a parallel lane when needed. */
 export function moveAudioDocumentClip(input: MoveAudioDocumentClipInput): MoveAudioDocumentClipResult {
   if (!Number.isFinite(input.startSec) || input.startSec < 0) {
     return failure(input.document, 'invalid-range', 'Audio move time must be non-negative and finite.', { path: 'startSec' });
@@ -411,7 +398,6 @@ export function moveAudioDocumentClip(input: MoveAudioDocumentClipInput): MoveAu
   };
 }
 
-/** Normalize legacy audio knobs into one exact V2 geometry/source/property batch. */
 export function applyAudioDocumentEdits(input: AudioDocumentPatchInput): AudioDocumentEditResult {
   if (!input.updates.length) return failure(input.document, 'invalid-command', 'At least one audio patch is required.', { path: 'updates' });
   const updates: AudioTimelineClipPatchUpdate[] = [];
@@ -444,7 +430,6 @@ export function applyAudioDocumentEdits(input: AudioDocumentPatchInput): AudioDo
   return { ok: true, document: command.document, receipts: [command.receipt] };
 }
 
-/** Remove exact audio identities across lanes; lanes disappear when their final clip is removed. */
 export function removeAudioDocumentClips(document: EditorDocumentV2, clipIds: readonly string[]): AudioDocumentEditResult {
   const ids = [...new Set(clipIds)];
   if (!ids.length) return failure(document, 'invalid-command', 'At least one audio clip id is required.', { path: 'clipIds' });
@@ -465,7 +450,6 @@ export function removeAudioDocumentClips(document: EditorDocumentV2, clipIds: re
   return { ok: true, document: next, receipts };
 }
 
-/** Split one audio clip without an audible default-fade dip at the new internal seam. */
 export function splitAudioDocumentClip(document: EditorDocumentV2, clipId: string, atSec: number): SplitAudioDocumentClipResult {
   const found = nativeAudioClip(document, clipId);
   if (!found) return failure(document, 'clip-not-found', `Audio clip does not exist: ${clipId}`, { path: 'clipId' });

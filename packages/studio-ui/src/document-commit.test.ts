@@ -9,7 +9,6 @@ function harness() {
   const undoStack = { current: [] as EditorDocumentV2[] };
   const redoStack = { current: [] as EditorDocumentV2[] };
   const transactions: DocumentTransaction[] = [];
-  const onBeforeMutation = vi.fn();
   const publish = vi.fn((next: EditorDocumentV2) => { document = next; });
   const committer = new DocumentCommitter({
     projectId: 'p',
@@ -18,10 +17,9 @@ function harness() {
     undoStack,
     redoStack,
     undoCap: 20,
-    onBeforeMutation,
     onTransaction: (transaction) => transactions.push(transaction),
   });
-  return { committer, get document() { return document; }, undoStack, redoStack, transactions, publish, onBeforeMutation };
+  return { committer, get document() { return document; }, undoStack, redoStack, transactions, publish };
 }
 
 const card = (id: string, startSec = 1) => ({
@@ -36,7 +34,6 @@ describe('DocumentCommitter', () => {
     expect(result.ok).toBe(true);
     expect(h.publish).toHaveBeenCalledOnce();
     expect(h.undoStack.current).toHaveLength(1);
-    expect(h.onBeforeMutation).toHaveBeenCalledOnce();
     expect(h.transactions).toHaveLength(1);
     expect(h.transactions[0]!.ops).toHaveLength(2);
     expect(h.transactions[0]!.origin).toBe('user');
@@ -49,16 +46,13 @@ describe('DocumentCommitter', () => {
     const move = (startSec: number) => ({ op: 'overlay.patch' as const, input: { updates: [{ clipId: 'a', startSec }] } });
     for (const startSec of [2, 3, 4]) h.committer.commit(move(startSec), { undo: { coalesce: 'level:a' } });
     expect(h.undoStack.current).toHaveLength(2);
-    // A derived relay between ticks does not end the gesture.
     h.committer.commit({ op: 'document.foldMetadata', input: {} }, { origin: 'system', undo: 'none' });
     h.committer.commit(move(5), { undo: { coalesce: 'level:a' } });
     expect(h.undoStack.current).toHaveLength(2);
-    // Another edit, or another control, opens a new step.
     h.committer.commit(card('b', 8));
     h.committer.commit(move(6), { undo: { coalesce: 'level:a' } });
     h.committer.commit(move(7), { undo: { coalesce: 'fade:a' } });
     expect(h.undoStack.current).toHaveLength(5);
-    // Undo restores through replace, after which the same control starts fresh.
     h.committer.replace(h.undoStack.current.pop()!, { origin: 'restore' });
     h.committer.commit(move(9), { undo: { coalesce: 'fade:a' } });
     expect(h.undoStack.current).toHaveLength(5);
@@ -119,7 +113,6 @@ describe('DocumentCommitter', () => {
     const edited = h.document;
     h.committer.replace(snapshot, { origin: 'hydrate' });
     expect(h.transactions).toHaveLength(1);
-    // Restoring to what is already published is not a change either.
     h.committer.replace(h.document, { origin: 'restore' });
     expect(h.transactions).toHaveLength(1);
     h.committer.replace(edited, { origin: 'restore' });
@@ -133,16 +126,14 @@ describe('DocumentCommitter', () => {
     const h = harness();
     for (let i = 0; i < 12; i += 1) h.committer.commit(card(`c${i}`, i));
     const full = h.document;
-    const snapshot = h.undoStack.current.at(-1)!; // one card fewer: a small patch
+    const snapshot = h.undoStack.current.at(-1)!;
     h.committer.replace(snapshot, { origin: 'restore' });
     const small = h.transactions.at(-1)!.ops[0]!;
     expect(small.op).toBe('document.patch');
     expect(JSON.stringify(small.input).length).toBeLessThan(JSON.stringify(snapshot).length / 2);
-    // Back to the full document from an empty one: a patch would carry everything, so the snapshot travels.
     h.committer.replace(h.undoStack.current[0]!, { origin: 'restore' });
     h.committer.replace(full, { origin: 'restore' });
     expect(h.transactions.at(-1)!.ops[0]!.op).toBe('document.replace');
-    // The fallback transaction is the current document, whole.
     const recovery = h.committer.replaceTransaction();
     expect(recovery.ops[0]).toMatchObject({ op: 'document.replace', input: { document: full } });
   });
@@ -153,7 +144,7 @@ describe('DocumentCommitter', () => {
     scope.commit(card('a'));
     scope.commit(card('b', 4));
     expect(h.transactions).toHaveLength(0);
-    expect(h.undoStack.current).toHaveLength(0); // the tool takes its own boundary
+    expect(h.undoStack.current).toHaveLength(0);
     scope.end('keep');
     expect(h.transactions).toHaveLength(2);
     expect(h.transactions.every((tx) => tx.origin === 'agent')).toBe(true);
@@ -170,12 +161,10 @@ describe('DocumentCommitter', () => {
     const pending = [...h.transactions];
     const server = compositionToEditorDocument({ projectId: 'p', composition: emptyComposition() }).document;
     const withAgentCard = h.committer.commit(card('agent', 8)).document;
-    // Pretend the server holds only the agent's card; replaying our pending insert must add ours back.
     const serverDocument = { ...server, timeline: withAgentCard.timeline };
     const dropped = h.committer.rebase(serverDocument, pending);
     expect(dropped.dropped).toHaveLength(0);
     expect(h.document.timeline.tracks.flatMap((t) => t.clips.map((c) => c.id))).toEqual(expect.arrayContaining(['agent', 'mine']));
-    // A pending edit whose target the server deleted is skipped, not fatal.
     const stale: DocumentTransaction = { id: 'tx_stale_000000001', origin: 'user', ops: [{ op: 'overlay.patch', input: { updates: [{ clipId: 'gone', startSec: 2 }] } }] };
     expect(h.committer.rebase(h.document, [stale]).dropped).toHaveLength(0);
   });

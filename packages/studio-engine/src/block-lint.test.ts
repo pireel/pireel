@@ -60,13 +60,11 @@ describe('lintBlock(块产物静态检查)', () => {
       expect(HARD_LINT_CODES.has('non-px-length-unit')).toBe(false);
     }
     expect(ok(`<div data-edit="t">文</div><script>alert(1)</script>`).map((i) => i.code)).toContain('script-tag');
-    // 预览能播、导出画不出来的元素:过去只有提示词禁,检查器放行,结果是成片里静默消失
     for (const tag of ['video src="x.mp4"', 'canvas', 'iframe src="x"', 'object', 'embed']) {
       const issues = ok(`<div data-edit="t">文字四个字</div><${tag}></${tag.split(' ')[0]}>`);
       expect(issues.map((i) => i.code), tag).toContain('unsupported-element');
     }
     expect(HARD_LINT_CODES.has('unsupported-element')).toBe(true);
-    // 只有 video/canvas 撑场面的块不再算"有视觉内容",空内容也要报出来
     expect(ok(`<video src="x.mp4"></video>`).map((i) => i.code)).toContain('empty-content');
     expect(ok(`<div data-edit="t">文字四个字</div>`, 'setTimeout(()=>{},100)').map((i) => i.code)).toContain('nondeterministic');
     expect(ok(`<div>这是一段没有句柄的可见文字</div>`).map((i) => i.code)).toContain('no-data-edit');
@@ -129,7 +127,6 @@ describe('editable properties schema', () => {
     accent: { type: 'string', format: 'color', title: '强调色', default: '#ff5a36' },
     badge: { type: 'boolean', title: '角标', default: true },
   });
-  // The schema now arrives as its own slot (the ```json fence); the markup only consumes it.
   const good = `<div class="wrap"><style>#b1 .k{color:var(--p-accent)} #b1[data-p-badge="false"] .badge{display:none}</style><span data-edit="t" class="k">十个以上的可见文字内容</span><i class="badge"></i></div>`;
   const codes = (html: string, propsSchema: string | null = manifest) =>
     lintBlock({ blockId: 'b1', innerHtml: html, timelineBody: '', propsSchema: propsSchema ?? undefined }).map((i) => i.code);
@@ -158,7 +155,6 @@ describe('editable properties schema', () => {
     const noColour = noManifest.replace('color:red', 'width:calc(var(--p-n)*1px)');
     expect(lintBlock({ blockId: 'b1', innerHtml: noColour, timelineBody: '', propsSchema: noColourSchema, requireProps: true }).map((i) => i.code)).toEqual(['props-missing']);
     expect(lintBlock({ blockId: 'b1', innerHtml: good, timelineBody: '', propsSchema: manifest, requireProps: true })).toEqual([]);
-    // text without a data-edit handle stays soft as well: the inspector just shows fewer text fields
     expect(HARD_LINT_CODES.has('no-data-edit')).toBe(false);
   });
 

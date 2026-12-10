@@ -1,13 +1,3 @@
-/**
- * chart — a hand-built chart that IS the fragment (no library).
- *
- * Variants:
- *  - bars     horizontal ranking bars: label · track · value. The default.
- *  - columns  vertical columns rising from a baseline.
- *  - donut    share-of-whole ring with a center headline.
- *
- * The accent lands on one series (`highlight` index; -1 = the max value).
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -48,9 +38,7 @@ export function renderChart(id: string, raw: unknown, ctx: RenderCtx): RenderRes
   const hi = p.highlight >= 0 && p.highlight < series.length ? p.highlight : series.findIndex((r) => r.value === max);
   const onCard = p.surface === 'card';
   const shadow = onCard ? '' : 'text-shadow:var(--sk-ink-shadow, 0 2px 14px rgb(0 0 0 / 0.35));';
-  const panel = surfaceCss(p, s); // background / outline / corners are the component's own props
-  // Charts must stay readable when the full canvas is reduced to a small style sample. Keep a
-  // deliberate three-step hierarchy instead of rendering every row as footnote-sized metadata.
+  const panel = surfaceCss(p, s);
   const titlePx = Math.min(s.head, Math.round(s.label * 1.25));
   const rowPx = Math.max(s.kicker, Math.round(s.label * 0.9));
 
@@ -95,7 +83,6 @@ export function renderChart(id: string, raw: unknown, ctx: RenderCtx): RenderRes
 #${id} .center .cl{font-size:${rowPx}px;color:${inkOn(p, true)};${shadow}}
 </style>`;
     if (title) tl.push(fadeUp(`#${id} .title`, 0.05, { dur: 0.3 }));
-    // Grow each segment by tweening its dash length from 0 (attr tween — GSAP core, no plugins)
     acc = 0;
     series.forEach((r, i) => {
       const frac = r.value / total;

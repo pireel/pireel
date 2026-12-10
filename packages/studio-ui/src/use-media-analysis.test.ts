@@ -62,7 +62,7 @@ describe('media analysis transcript outcomes', () => {
       enabled: true,
       sourceInSec: 0,
       sourceOutSec: 5,
-      properties: { treatment: 'full' },
+      properties: {},
     }];
     const documentRef = { current: initial };
     const committer = committerFor(documentRef);
@@ -109,7 +109,7 @@ describe('media analysis transcript outcomes', () => {
       enabled: true,
       sourceInSec: 0,
       sourceOutSec: 5,
-      properties: { treatment: 'full' },
+      properties: {},
     }];
     const documentRef = { current: initial };
     const committer = committerFor(documentRef);

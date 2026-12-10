@@ -1,14 +1,12 @@
 import { emptyEditorDocumentV2, parseEditorDocumentV2, type EditorDocumentV2 } from './editor-document';
+import { cloneJsonValue } from './structural-equal';
 
-/** One editable deliverable inside a Studio project. The active deliverable stays in the
- * project's top-level document; inactive deliverables are self-contained V2 snapshots. */
 export interface StudioProjectOutputMeta {
   id: string;
   title: string;
   order: number;
   createdAt: number;
   updatedAt: number;
-  /** Scenario skill that created this deliverable (informational; editing is never locked to it). */
   skill?: string;
 }
 
@@ -33,7 +31,6 @@ export interface ActiveProjectOutputState {
 
 export interface ProjectOutputReference {
   id?: string;
-  /** One-based position in the current UI order. Positions are dynamic; ids are durable. */
   position?: number;
 }
 
@@ -42,10 +39,8 @@ const DEFAULT_OUTPUT_ID = 'output-main';
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const finiteNumber = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback);
 
-/** Persistence boundary: detach nested arrays/objects. V2 locators are durable identities;
- * browser-only object URLs live in the runtime resolver and never enter the document. */
 export function storedOutputDocument(document: EditorDocumentV2): EditorDocumentV2 {
-  return JSON.parse(JSON.stringify(document)) as EditorDocumentV2;
+  return cloneJsonValue(document);
 }
 
 export function createProjectOutputs(now = Date.now()): StudioProjectOutputs {
@@ -67,7 +62,6 @@ function normalizeMeta(value: unknown, fallback: StudioProjectOutputMeta): Studi
   };
 }
 
-/** Old projects have no outputs key and become a one-output project without a migration script. */
 export function normalizeProjectOutputs(value: unknown, now = Date.now()): StudioProjectOutputs {
   const empty = createProjectOutputs(now);
   if (!isRecord(value)) return empty;
@@ -109,19 +103,15 @@ export function captureActiveOutput(outputs: StudioProjectOutputs, state: Active
   };
 }
 
-/** Complete ordered list for preview/UI rendering, including a fresh snapshot of the active output. */
 export function listProjectOutputs(outputs: StudioProjectOutputs, state: ActiveProjectOutputState): StudioProjectOutputSnapshot[] {
   return [captureActiveOutput(outputs, state, outputs.active.updatedAt), ...outputs.inactive].sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
 }
 
-/** Current ordinal map for natural-language references such as "the second output". Recompute for
- * every operation: positions may change after deletion, while the mapped ids never do. */
 export function projectOutputPositionMap(outputs: StudioProjectOutputs): ReadonlyMap<number, string> {
   const ordered = [outputs.active, ...outputs.inactive].sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
   return new Map(ordered.map((output, index) => [index + 1, output.id]));
 }
 
-/** Resolve either a durable id or a live one-based position. When both are supplied they must agree. */
 export function resolveProjectOutputId(
   outputs: StudioProjectOutputs,
   reference: ProjectOutputReference,
@@ -159,9 +149,6 @@ export function switchProjectOutput(
 
 const outputId = (now: number) => `output-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
-/** Create and check out an empty deliverable while snapshotting the current one. Canvas format and
- * the reusable project media manifest carry forward; timeline clips, Director artifacts and output
- * presentation do not. An asset registered for output A must remain addressable while building B. */
 export function createBlankProjectOutput(
   outputs: StudioProjectOutputs,
   state: ActiveProjectOutputState,
@@ -185,16 +172,17 @@ export function createBlankProjectOutput(
     fps: state.document.canvas.fps,
     theme: state.document.appearance.theme,
   });
-  const shared = storedOutputDocument(state.document);
+  const sharedAssets = cloneJsonValue(state.document.assets);
+  const sharedTranscripts = cloneJsonValue(state.document.semantics.transcripts);
   const target: StudioProjectOutputSnapshot = {
     ...meta,
     document: {
       ...empty,
       canvas: { ...empty.canvas, configured: state.document.canvas.configured },
-      assets: shared.assets,
+      assets: sharedAssets,
       semantics: {
         ...empty.semantics,
-        transcripts: shared.semantics.transcripts,
+        transcripts: sharedTranscripts,
       },
     },
     videoSig: null,
@@ -204,8 +192,6 @@ export function createBlankProjectOutput(
   return { outputs: { active: meta, inactive: [...outputs.inactive, current] }, target };
 }
 
-/** Copy the active deliverable into a new stable output id and check out the copy. This is
- * intentionally separate from blank creation so callers cannot confuse "new" with "duplicate". */
 export function duplicateActiveProjectOutput(
   outputs: StudioProjectOutputs,
   state: ActiveProjectOutputState,
@@ -237,7 +223,6 @@ export function renameProjectOutput(outputs: StudioProjectOutputs, id: string, t
   return { ...outputs, inactive: outputs.inactive.map((item) => (item.id === id ? { ...item, title: clean, updatedAt: now } : item)) };
 }
 
-/** Delete an inactive output. The active output is deliberately protected; switch first so deletion never silently swaps the canvas. */
 export function deleteInactiveProjectOutput(outputs: StudioProjectOutputs, id: string): StudioProjectOutputs {
   if (id === outputs.active.id) return outputs;
   return { ...outputs, inactive: outputs.inactive.filter((item) => item.id !== id) };

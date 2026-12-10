@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type TimeStretch, needsStretch, resampleLinear, stretchedFrames, tiledStretch } from './time-stretch';
 
-/** Fake stretch: exact length math, sample = source position (so seams can be checked numerically). */
 const positional: TimeStretch = async ({ channels, rate }) => {
   const n = stretchedFrames(channels[0]!.length, rate);
   return channels.map((ch) => {
@@ -53,7 +52,7 @@ describe('tiled stretch', () => {
 
   it('long input: tiles overlap, seams cross-fade, total length matches the whole-span math', async () => {
     const sr = 100;
-    const ch = Float32Array.from({ length: 1000 }, (_, i) => i); // 10 s
+    const ch = Float32Array.from({ length: 1000 }, (_, i) => i);
     const seen: number[] = [];
     const impl: TimeStretch = async (i) => {
       seen.push(i.channels[0]!.length);
@@ -63,9 +62,7 @@ describe('tiled stretch', () => {
     const [out] = await tiledStretch(impl, 3, 0.5)({ channels: [ch], sampleRate: sr, rate });
     expect(out!.length).toBe(stretchedFrames(1000, rate));
     expect(seen.length).toBeGreaterThan(1);
-    // Every output sample is close to its source position — a bad seam would jump by a tile.
     for (let k = 0; k < out!.length; k++) expect(Math.abs(out![k]! - k * rate)).toBeLessThan(3);
-    // Monotonic: the cross-fade never runs time backwards
     for (let k = 1; k < out!.length; k++) expect(out![k]!).toBeGreaterThanOrEqual(out![k - 1]! - 1e-6);
   });
 

@@ -10,7 +10,9 @@ function overlayClip(clip: TimelineClip): clip is OverlayClip {
 }
 
 function duplicateSlots(clip: OverlayClip, newClipId: string): OverlayClip['block']['slots'] {
-  return Object.fromEntries(Object.entries(clip.block.slots).map(([key, value]) => [
+  const slots = clip.block?.slots;
+  if (!slots || typeof slots !== 'object' || Array.isArray(slots)) return {};
+  return Object.fromEntries(Object.entries(slots).map(([key, value]) => [
     key,
     typeof value === 'string'
       ? value
@@ -21,7 +23,6 @@ function duplicateSlots(clip: OverlayClip, newClipId: string): OverlayClip['bloc
   ]));
 }
 
-/** Duplicate an overlay onto a compatible target lane without changing the source clip. */
 export function duplicateOverlayClip(
   document: EditorDocumentV2,
   clipId: string,
@@ -54,13 +55,9 @@ export function duplicateOverlayClip(
 
   const duplicate: OverlayClip = {
     ...clip,
-    // A copy starts unlinked: carrying the original's linkGroupId made every later move of the
-    // copy drag the original along, and nothing in the receipt said so.
     linkGroupId: undefined,
     id: newClipId,
     startFrame,
-    // Custom blocks scope their HTML/CSS/GSAP to the clip id. Keeping the old selector makes the
-    // duplicate look blank or control its source; re-key every string slot with the new identity.
     block: { ...clip.block, slots: duplicateSlots(clip, newClipId) },
     anchor: { ...clip.anchor },
     ...(clip.kind === 'caption' && clip.sourceRef ? { sourceRef: { ...clip.sourceRef } } : {}),

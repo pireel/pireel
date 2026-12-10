@@ -44,7 +44,6 @@ describe('what an edit starts with', () => {
   };
   it('leaves motion graphics and B-roll off until the creator switches them on, whatever the brand uses', () => {
     expect(resolveEditingRunConfig({ brand: styled() }).skills).toEqual(['captions', 'rough-cut', 'sound']);
-    // No creative work asked for by the brand alone: the brand keeps its own settings.
     expect(resolveEditingRunConfig({ brand: styled() }).brand?.skills).toEqual(['graphics', 'rough-cut', 'b-roll', 'sound']);
   });
   it('keeps them once they are switched on', () => {

@@ -1,4 +1,5 @@
 import { useId, type SVGProps } from 'react';
+import { SKILL_ICON_PATHS } from './skill-icon';
 
 export const STUDIO_SKILL_ICON_KEYS = [
   'skill-director',
@@ -76,11 +77,7 @@ export function ScenarioSkillIcon({
     case 'market':
       return (
         <svg {...common}>
-          <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
-          <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
-          <path d="M14 4h5.5a1.5 1.5 0 0 1 1.5 1.5V10M10 20H4.5A1.5 1.5 0 0 1 3 18.5V14" />
-          <path d="m6.75 5.2.5 1.05 1.05.5-1.05.5-.5 1.05-.5-1.05-1.05-.5 1.05-.5z" />
-          <path d="M15.8 17.25h2.9M17.25 15.8v2.9" />
+          {SKILL_ICON_PATHS.map((d) => <path key={d} d={d} />)}
         </svg>
       );
     case 'skill-dialogue':

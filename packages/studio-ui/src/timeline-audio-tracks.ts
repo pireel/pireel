@@ -29,13 +29,6 @@ export function timelineTrackDisplayOrder(
     .map((track) => track.trackId);
 }
 
-/**
- * Resolve one authoritative vertical drop target for preview and commit.
- *
- * Track bodies remain existing-track targets. A new track is requested only inside the narrow
- * boundary band between two rows (or beyond the first/last row), matching conventional NLE
- * timelines. `top` is the ghost row position; `lineTop` is the exact insertion indicator.
- */
 export function timelineTrackDropTarget(
   rows: readonly TimelineTrackDropRow[],
   pointerY: number,
@@ -91,8 +84,6 @@ export function timelineTrackDropTarget(
     };
   }
 
-  // A large custom row gap can sit outside the insertion threshold. Keep it attached to the
-  // nearest physical row instead of silently manufacturing another track.
   const nearest = rows.reduce((best, candidate) => {
     const center = candidate.top + candidate.height / 2;
     const bestCenter = best.top + best.height / 2;
@@ -106,14 +97,6 @@ export function timelineTrackDropTarget(
   };
 }
 
-/**
- * Apply clip-type compatibility after the shared physical hit test.
- *
- * Every clip type can create its own lane at any document boundary. Existing row bodies remain
- * typed. Hovering an incompatible body keeps the ghost under the pointer and selects the nearest
- * adjacent boundary, so release creates a compatible lane without jumping back to the source.
- * Protected rows (the primary narrative track) always insert after themselves.
- */
 export function timelineCompatibleTrackDropTarget(
   rows: readonly TimelineTrackDropRow[],
   pointerY: number,
@@ -143,15 +126,12 @@ export function timelineCompatibleTrackDropTarget(
   };
 }
 
-/** Keep native audio lanes distinct. The single-lane branch exists only for legacy compositions. */
 export function timelineAudioLanes(
   clips: readonly AudioClip[],
   tracks: readonly TimelineAudioTrackIdentity[],
 ): TimelineAudioLaneState[] {
   if (!tracks.length) return clips.length ? [{ trackId: undefined, clips: [...clips] }] : [];
   const byId = new Map(clips.map((clip) => [clip.id, clip] as const));
-  // A reserved native lane is not audible content. Reveal it when its first clip is placed;
-  // keep lanes with known clip ids even while their media is still reconnecting.
   return tracks.filter(track => track.clipIds.length > 0).map((track) => ({
     trackId: track.trackId,
     clips: track.clipIds.flatMap((id) => {

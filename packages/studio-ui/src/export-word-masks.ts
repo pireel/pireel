@@ -3,8 +3,6 @@ import { type Composition, videoTrackShots } from '@pireel/studio-engine/composi
 import type { EditorDocumentV2 } from '@pireel/studio-engine/editor-document/types';
 import { type MaskedAudioRange, maskedAudioRanges } from '@pireel/studio-engine/word-masks';
 
-/** Word-mask spans (source seconds) for every timeline clip whose asset has a transcript, keyed by
- *  clip id — narrative shots, visual-lane videos and audio-lane clips alike. */
 export function clipAudioMasks(document: EditorDocumentV2): Map<string, MaskedAudioRange[]> {
   const byAsset = new Map<string, MaskedAudioRange[]>();
   const out = new Map<string, MaskedAudioRange[]>();
@@ -24,7 +22,6 @@ export function clipAudioMasks(document: EditorDocumentV2): Map<string, MaskedAu
   return out;
 }
 
-/** Narrative spans keyed the way the exporter keys its sources ('main' for the src-less main shot, clip_<shotId> otherwise). */
 export function exportAudioMasks(document: EditorDocumentV2, comp: Composition): Map<string, MaskedAudioRange[]> {
   const byClip = clipAudioMasks(document);
   const out = new Map<string, MaskedAudioRange[]>();
@@ -35,7 +32,6 @@ export function exportAudioMasks(document: EditorDocumentV2, comp: Composition):
   return out;
 }
 
-/** Narrative spans keyed the way the preview engine keys its sources (the shot's src URL). */
 export function previewAudioMasks(document: EditorDocumentV2, comp: Composition): Map<string, MaskedAudioRange[]> {
   const byClip = clipAudioMasks(document);
   const out = new Map<string, MaskedAudioRange[]>();

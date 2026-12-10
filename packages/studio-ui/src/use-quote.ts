@@ -3,22 +3,11 @@ import { editorRequest } from '@pireel/studio-ui/host-request';
 
 import { useEffect, useState } from 'react';
 
-/**
- * useQuote — powers the "estimated credits" shown next to the generate button in the /image and
- * /video studios.
- *
- * Debounce-fetches /api/billing/quote on param changes to get the current credit estimate.
- * Returns null when model_id is missing (button then shows just "generate" with no estimate).
- *
- * Deep-compares args via JSON.stringify — only supports serializable objects, which is enough for the current schema.
- */
 
 export interface UseQuoteArgs {
   toolId: string;
-  /** Required for image-gen / video-gen; optional for other tools. */
   modelId?: string;
   params: Record<string, unknown>;
-  /** Debounce delay (ms). Default 250. */
   debounceMs?: number;
 }
 
@@ -46,7 +35,6 @@ export function useQuote(args: UseQuoteArgs): number | null {
         const j = (await res.json()) as { credits?: number };
         if (!cancelled && typeof j.credits === 'number') setCredits(j.credits);
       } catch {
-        // Silent — a failed estimate shouldn't block the user from submitting
       }
     }, debounceMs);
     return () => {

@@ -8,20 +8,15 @@ import {
 
 export interface NativeProjectSessionMetadata {
   mainTranscript: TranscriptSegment[] | null;
-  /** Runtime UI panels still address inserted sources by their projected URL. The persisted join is assetId. */
   clipTranscripts: Record<string, TranscriptSegment[]>;
-  cloudMedia: { video?: { sig: string; key: string }; clips?: Record<string, { key: string }> };
   localAssets: LocalAssetIndexEntry[];
   plan?: unknown;
 }
 
-/** Read session caches from canonical V2 state. Nothing returned here is a second persisted truth. */
 export function nativeProjectSessionMetadata(
   document: EditorDocumentV2,
   composition?: Composition,
 ): NativeProjectSessionMetadata {
-  // The legacy DTO retains a `mainTranscript` slot, but canonical V2 addresses every transcript
-  // by the source URL/asset behind its narrative clip.
   const mainTranscript = null;
   const primaryTrack = document.timeline.tracks.find(
     (track) => track.id === document.semantics.primaryNarrativeTrackId,
@@ -35,7 +30,6 @@ export function nativeProjectSessionMetadata(
     clipTranscripts[sourceByClipId.get(clip.id) ?? clip.assetId] = segments;
   }
 
-  const cloudClips: Record<string, { key: string }> = {};
   const localAssets: LocalAssetIndexEntry[] = [];
   const referencedAssetIds = new Set(
     document.timeline.tracks.flatMap((track) => track.clips.flatMap((clip) => (
@@ -44,10 +38,6 @@ export function nativeProjectSessionMetadata(
   );
   for (const asset of Object.values(document.assets)) {
     const sig = asset.locator.localSig;
-    const key = asset.locator.cloudKey;
-    if (sig && key) cloudClips[sig] = { key };
-    // A pre-v3 document may not have library metadata on imported footage. If a local source is
-    // still used by this output it belongs to the project media directory regardless.
     if (sig && (asset.library || referencedAssetIds.has(asset.id))) {
       localAssets.push({
         assetId: asset.id,
@@ -66,9 +56,6 @@ export function nativeProjectSessionMetadata(
   return {
     mainTranscript,
     clipTranscripts,
-    cloudMedia: {
-      ...(Object.keys(cloudClips).length ? { clips: cloudClips } : {}),
-    },
     localAssets: localAssets.sort((left, right) => right.createdAt - left.createdAt),
     ...(document.semantics.plan !== undefined ? { plan: document.semantics.plan } : {}),
   };
@@ -78,15 +65,10 @@ export function nativeProjectLocalAssets(document: EditorDocumentV2): LocalAsset
   return nativeProjectSessionMetadata(document).localAssets;
 }
 
-/** Project-level media directory. The root context owns explicit library entries. Local sources
- * that are still referenced by any output are always merged in, so pre-v3 footage cannot vanish
- * merely because its asset record predates library metadata. The next autosave writes the union. */
 export function nativeProjectSharedLocalAssets(
   activeDocument: EditorDocumentV2,
   context?: StudioProjectContext,
 ): LocalAssetIndexEntry[] {
-  // Local drafts created before logical asset ids existed can reach this merge before the server
-  // DTO boundary. Canonicalize here so refresh never leaks a sig-only entry into Chat/UI state.
   const canonicalContext = sanitizeProjectContext(context);
   const documents = [activeDocument, ...(canonicalContext.outputs?.inactive.map((output) => output.document) ?? [])];
   const merged = new Map<string, LocalAssetIndexEntry>(
@@ -97,9 +79,6 @@ export function nativeProjectSharedLocalAssets(
     previous: LocalAssetIndexEntry,
     entry: LocalAssetIndexEntry,
   ) => {
-    // The project-level directory owns logical identity and user edits such as semantic rename.
-    // Output documents may still carry an older asset id/filename until opened and saved; use
-    // them only to fill metadata the directory lacks.
     merged.set(assetId, {
       ...entry,
       ...previous,
@@ -121,16 +100,11 @@ export function nativeProjectSharedLocalAssets(
         (candidate) => candidate.contentSig === entry.contentSig,
       );
       if (sameContent.length === 1) {
-        // One file, two ids: the document key is the id every clip, transcript and receipt already
-        // uses, so the directory adopts it and keeps its own metadata (label, folder). Device
-        // bindings under the old id fall back to the content-signature store.
         const previous = sameContent[0]!;
         merged.delete(previous.assetId);
         mergeMetadata(entry.assetId, previous, entry);
         continue;
       }
-      // When multiple logical entries intentionally share bytes, an old document id cannot tell
-      // us which one it represents. The synced directory is authoritative; do not invent a third.
       if (sameContent.length > 1) continue;
       merged.set(entry.assetId, entry);
     }

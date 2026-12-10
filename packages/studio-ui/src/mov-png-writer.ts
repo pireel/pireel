@@ -1,11 +1,3 @@
-/**
- * A QuickTime movie of PNG frames: the one transparent-video format Premiere Pro, Final Cut Pro and
- * DaVinci Resolve all read, and one the browser can write (canvas → PNG, no codec needed).
- * Used for graphics exported to other editors: each graphic becomes a full-frame clip with alpha.
- *
- * Layout: ftyp, mdat (the PNG frames back to back), moov with one video track whose sample table
- * gives every frame the same duration. 32-bit chunk offsets, so a movie stays under 4 GB.
- */
 
 const enc = new TextEncoder();
 
@@ -39,9 +31,7 @@ function u16(...values: number[]): Uint8Array {
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 const zeros = (length: number) => new Uint8Array(length);
-/** Version (1 byte) + flags (3 bytes). */
 const fullBox = (version = 0, flags = 0) => u32(((version & 0xff) << 24) | (flags & 0xffffff));
-/** The identity transform matrix, 16.16 / 2.30 fixed point. */
 const MATRIX = u32(0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000);
 
 export interface MovPngOptions {
@@ -50,11 +40,9 @@ export interface MovPngOptions {
   fps: number;
 }
 
-/** Build the movie from encoded PNG frames, in order. */
 export function writeMovPng(frames: readonly Uint8Array[], options: MovPngOptions): Uint8Array<ArrayBuffer> {
   const { width, height } = options;
   if (!frames.length) throw new Error('A movie needs at least one frame');
-  // Timescale and frame duration as integers (29.97 → 30000 / 1001).
   const nominal = Math.round(options.fps);
   const ntsc = Math.abs(options.fps - nominal) > 1e-3;
   const timescale = ntsc ? nominal * 1000 : nominal * 100;
@@ -75,16 +63,15 @@ export function writeMovPng(frames: readonly Uint8Array[], options: MovPngOption
   const dref = box('dref', fullBox(), u32(1), box('alis', fullBox(0, 1)));
   const dinf = box('dinf', dref);
 
-  // Sample description: the 'png ' codec at 32-bit depth (colour + alpha).
   const compressor = new Uint8Array(32);
   const label = enc.encode('PNG');
   compressor[0] = label.length;
   compressor.set(label, 1);
   const pngEntry = box('png ',
-    zeros(6), u16(1), // reserved, data reference index
-    u16(0, 0), enc.encode('appl'), u32(0, 512), // version, revision, vendor, temporal, spatial quality
-    u16(width, height), u32(0x00480000, 0x00480000), u32(0), u16(1), // 72 dpi, data size, frame count
-    compressor, u16(32), u16(0xffff), // depth 32 = alpha, default colour table
+    zeros(6), u16(1),
+    u16(0, 0), enc.encode('appl'), u32(0, 512),
+    u16(width, height), u32(0x00480000, 0x00480000), u32(0), u16(1),
+    compressor, u16(32), u16(0xffff),
   );
   const stsd = box('stsd', fullBox(), u32(1), pngEntry);
   const stts = box('stts', fullBox(), u32(1, count, frameDuration));

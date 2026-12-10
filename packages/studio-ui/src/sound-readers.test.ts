@@ -3,7 +3,6 @@ import { monoAtRate, monoResampler } from './audio-decode';
 import { peakReader, peaksOf } from './audio-peaks';
 import { levelMeter, measureBufferLoudnessDb } from './loudness';
 
-/** The part of AudioBuffer the reducers read. */
 function buffer(sampleRate: number, ...channels: Float32Array[]): AudioBuffer {
   return {
     sampleRate, length: channels[0]!.length, duration: channels[0]!.length / sampleRate, numberOfChannels: channels.length,
@@ -11,7 +10,6 @@ function buffer(sampleRate: number, ...channels: Float32Array[]): AudioBuffer {
   } as unknown as AudioBuffer;
 }
 
-/** The same samples cut into uneven pieces, as a decoder hands them over. */
 function* pieces(channels: Float32Array[]): Generator<Float32Array[]> {
   for (let offset = 0, size = 1; offset < channels[0]!.length; offset += size, size = (size * 7) % 4099 + 1) {
     yield channels.map((channel) => channel.subarray(offset, offset + size));
@@ -29,7 +27,6 @@ describe('waveform read in pieces', () => {
     for (const piece of pieces([left, right])) reader.push(piece);
     const whole = peaksOf(buffer(48_000, left, right));
     expect(reader.peaks).toHaveLength(whole.length);
-    // peaksOf samples a bin sparsely once it is long; these bins are 480 samples, a sample apart at most.
     for (let i = 0; i < whole.length; i++) expect(reader.peaks[i]!).toBeGreaterThanOrEqual(whole[i]! - 1e-6);
     for (let i = 0; i < whole.length; i++) expect(reader.peaks[i]!).toBeCloseTo(whole[i]!, 2);
   });
@@ -86,7 +83,6 @@ describe('mono at another rate, piece by piece', () => {
     const whole = monoAtRate(44_100, 48_000)([source]);
     const cut = monoAtRate(44_100, 48_000);
     const joined = join([...pieces([source])].map((piece) => cut(piece)));
-    // 1.5 s at 48 kHz, short of the last fraction of a sample.
     expect(whole.length).toBeGreaterThan(48_000 * 1.5 - 3);
     expect(whole.length).toBeLessThanOrEqual(48_000 * 1.5);
     expect(Math.abs(joined.length - whole.length)).toBeLessThanOrEqual(1);
@@ -125,7 +121,7 @@ describe('mono at another rate for sound that is heard', () => {
     const resampler = monoResampler(48_000, 48_000);
     const piece = Float32Array.of(0.2, 0.4);
     const kept = resampler.push([piece]);
-    piece.set([0.9, -0.9]); // the next piece of the track arrives in the same array
+    piece.set([0.9, -0.9]);
     expect([...kept]).toEqual([Float32Array.of(0.2)[0], Float32Array.of(0.4)[0]]);
     expect([...resampler.push([piece])]).toEqual([Float32Array.of(0.9)[0], Float32Array.of(-0.9)[0]]);
   });
@@ -135,7 +131,7 @@ describe('mono at another rate for sound that is heard', () => {
     expect(Math.abs(out.length - 96_000)).toBeLessThanOrEqual(1);
     let worst = 0;
     for (let i = 200; i < out.length - 200; i++) worst = Math.max(worst, Math.abs(out[i]! - Math.sin((2 * Math.PI * 1000 * i) / 48_000) * 0.5));
-    expect(worst).toBeLessThan(0.001); // 54 dB under the tone: a late or early resampler is off by 0.06
+    expect(worst).toBeLessThan(0.001);
   });
 
   it('keeps a high tone a straight line between samples would dull', () => {
@@ -150,7 +146,7 @@ describe('mono at another rate for sound that is heard', () => {
     const out = through([sine(96_000, 1, 30_000)], 96_000, 48_000);
     let peak = 0;
     for (let i = 2000; i < out.length - 2000; i++) peak = Math.max(peak, Math.abs(out[i]!));
-    expect(peak).toBeLessThan(0.01); // 30 kHz would fold to 18 kHz at full level without the low-pass
+    expect(peak).toBeLessThan(0.01);
     expect(Math.abs(out.length - 48_000)).toBeLessThanOrEqual(1);
   });
 

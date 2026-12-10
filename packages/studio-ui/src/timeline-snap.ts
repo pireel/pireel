@@ -11,14 +11,12 @@ export interface TimelineSnapBlock {
   durationSec: number;
 }
 
-/** Preserve the cursor's grab offset in the interior, but let the playhead land exactly on endpoints. */
 export function draggedPlayheadSecond(pointerSecond: number, grabOffset: number, durationSec: number): number {
   if (pointerSecond <= 0) return 0;
   if (pointerSecond >= durationSec) return durationSec;
   return Math.max(0, Math.min(durationSec, pointerSecond - grabOffset));
 }
 
-/** Every visible edit boundary the playhead and direct-manipulation gestures may snap to. */
 export function timelineSnapPoints(
   durationSec: number,
   scenes: readonly TimelineSnapSpan[],
@@ -46,11 +44,9 @@ export interface SnapTimelineSecondOptions {
   pps: number;
   dynamicPoints?: readonly number[];
   exclude?: readonly number[];
-  /** Keep an already acquired magnet until the pointer crosses the wider release radius. */
   lockedPoint?: number | null;
 }
 
-/** Resolve the nearest boundary inside the fixed pixel magnet radius. */
 export function snapTimelineSecond(
   second: number,
   points: readonly number[],
@@ -66,7 +62,6 @@ export function snapTimelineSecond(
   let hit: number | null = null;
   const targets = [
     ...points.map((point) => ({ point, tolerance })),
-    // Professional editors give the playhead a wider acquisition range than ordinary clip edges.
     ...(options.dynamicPoints ?? []).map((point) => ({ point, tolerance: tolerance * 1.5 })),
   ];
   for (const target of targets) {

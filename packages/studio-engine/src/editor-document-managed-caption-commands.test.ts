@@ -32,7 +32,7 @@ function narrative(overrides: Partial<NarrativeTimelineClip> = {}): NarrativeTim
     enabled: true,
     sourceInSec: 0,
     sourceOutSec: 2,
-    properties: { treatment: 'full' },
+    properties: {},
     ...overrides,
   };
 }
@@ -107,13 +107,12 @@ describe('EditorDocument V2 managed caption command', () => {
     document.assets.voice = {
       id: 'voice', kind: 'audio', locator: { localSig: 'voice-sig' }, metadata: { durationSec: 10 },
     };
-    // Polluted state: the muted montage lane carries a chatter transcript with MORE words than the narration.
     document.semantics.transcripts.broll = [{
       start: 0, end: 8, text: 'one two three four five six seven eight nine ten', words: [],
     }];
     document.semantics.transcripts.voice = [{ start: 0, end: 6, text: 'hello world', words: [] }];
     document.timeline.tracks[0]!.clips = [
-      narrative({ id: 'broll-clip', assetId: 'broll', properties: { treatment: 'full', audioMuted: true } }),
+      narrative({ id: 'broll-clip', assetId: 'broll', properties: { audioMuted: true } }),
     ];
     document.timeline.tracks.push({
       id: 'track-narration', type: 'audio', role: 'narration', muted: false, hidden: false, locked: false,
@@ -130,10 +129,8 @@ describe('EditorDocument V2 managed caption command', () => {
     document.semantics.managedCaptionTrackId = 'managed-captions';
     document.appearance.captionStyle = { on: false, preset: 'ln-clean' };
 
-    // The muted montage lane must not win the dominant-speech vote despite its larger word count.
     expect(dominantTimelineSpeechTrack(document)?.trackId).toBe('track-narration');
 
-    // A bare relay while captions are OFF materializes nothing.
     const relaid = applyEditorCommand(document, { type: 'captions.relay' });
     expect(relaid.ok).toBe(true);
     const lane = (relaid.ok ? relaid.document : document).timeline.tracks.find((track) => track.id === 'managed-captions');
@@ -184,7 +181,7 @@ describe('EditorDocument V2 managed caption command', () => {
       id: 'voice', kind: 'audio', locator: { localSig: 'voice-sig' }, metadata: { durationSec: 10 },
     };
     document.timeline.tracks[0]!.clips = [
-      narrative({ id: 'broll-clip', assetId: 'broll', properties: { treatment: 'full', audioMuted: true } }),
+      narrative({ id: 'broll-clip', assetId: 'broll', properties: { audioMuted: true } }),
     ];
     document.timeline.tracks.push({
       id: 'track-narration', type: 'audio', role: 'narration', muted: false, hidden: false, locked: false,
@@ -195,11 +192,9 @@ describe('EditorDocument V2 managed caption command', () => {
       }],
     });
 
-    // Auto mode: the muted primary-lane video is outside the mix and must not be transcribed.
     expect(timelineTranscriptionTargets(document)).toMatchObject([
       { trackId: 'track-narration', clipId: 'voice-clip', assetId: 'voice' },
     ]);
-    // A pinned narration source resolves to the same single target.
     expect(timelineTranscriptionTargets(document, { mode: 'track', trackId: 'track-narration' })).toMatchObject([
       { trackId: 'track-narration', clipId: 'voice-clip', assetId: 'voice' },
     ]);
@@ -309,8 +304,6 @@ describe('EditorDocument V2 managed caption command', () => {
 
   it('ends a cue where the next one starts: no frame shows two captions', () => {
     const document = documentWithCaptions();
-    // Two sentences that meet at 0.70 s. Start and length rounded apart put the first cue's end on
-    // frame 22 (11 + 11) and the second's start on frame 21.
     document.semantics.transcripts['main-asset'] = [
       { start: 0.35, end: 0.7, text: 'one two.', words: [{ text: 'one', start: 0.35, end: 0.52 }, { text: 'two.', start: 0.52, end: 0.7 }] },
       { start: 0.7, end: 1.4, text: 'three four.', words: [{ text: 'three', start: 0.7, end: 1 }, { text: 'four.', start: 1, end: 1.4 }] },
@@ -429,7 +422,6 @@ describe('managed relay word ownership', () => {
         { text: '张', start: 0.6, end: 1.2 }, { text: '纸。', start: 1.3, end: 1.6 },
       ],
     }];
-    // Split at 1.0 s, inside 张 (0.6–1.2): both clips play a piece of it.
     document.timeline.tracks[0]!.clips = [
       narrative({ id: 'talk-a', startFrame: 0, durationFrames: 30, sourceInSec: 0, sourceOutSec: 1 }),
       narrative({ id: 'talk-b', startFrame: 30, durationFrames: 30, sourceInSec: 1, sourceOutSec: 2 }),
@@ -458,11 +450,10 @@ describe('spoken beats hear only the mix', () => {
       id: 'broll-track', type: 'visual', role: 'broll', muted: false, hidden: false, locked: false, syncLocked: false, stackOrder: 2,
       clips: [{
         id: 'city-clip', kind: 'media', assetId: 'city', startFrame: 0, durationFrames: 60, offsetFrames: 0, enabled: true,
-        sourceInSec: 0, sourceOutSec: 2, fit: 'cover', video: { treatment: 'full', audioMuted: true },
+        sourceInSec: 0, sourceOutSec: 2, fit: 'cover', video: { audioMuted: true },
       } as never],
     });
     expect(spokenTimelineBeats(document, 0, 2)).toEqual([]);
-    // Unmuting the take makes its words audible, and therefore beats.
     (document.timeline.tracks[document.timeline.tracks.length - 1]!.clips[0] as { video: { audioMuted: boolean } }).video.audioMuted = false;
     expect(spokenTimelineBeats(document, 0, 2)).toEqual([{ text: '线条在奔跑', start: 0, end: 2 }]);
     document.timeline.tracks[document.timeline.tracks.length - 1]!.muted = true;

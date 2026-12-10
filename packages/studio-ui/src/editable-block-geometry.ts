@@ -2,13 +2,6 @@
 
 import { compileComponentStyles } from '@pireel/studio-engine/component-styles';
 
-/**
- * Shared geometry preparation for editable overlay components.
- *
- * Every visual insertion surface (asset panel, Studio Chat, external agent) must land the same
- * block shape: content fitted to a real canvas box. A boxless custom block renders, but the editor
- * cannot draw its selection frame or offer move/resize handles.
- */
 
 import { type Block, blockKind, isSentenceCaption } from '@pireel/studio-engine/composition';
 import {
@@ -27,15 +20,12 @@ export interface NormalizableElement {
 
 export const DEFAULT_EDITABLE_ELEMENT_BOX: EditableBlockBox = { x: 0.14, y: 0.3, w: 0.72, h: 0.4 };
 export const DEFAULT_KIT_ELEMENT_BOX: EditableBlockBox = { x: 0.07, y: 0.34, w: 0.86, h: 0.3 };
-/** Code needs a readable viewport rather than the shallow strip used by titles and callouts. */
 export const DEFAULT_CODE_KIT_ELEMENT_BOX: EditableBlockBox = { x: 0.08, y: 0.18, w: 0.84, h: 0.64 };
 
 export function defaultKitElementBox(templateId: string): EditableBlockBox {
   return templateId === 'kit:code' ? DEFAULT_CODE_KIT_ELEMENT_BOX : DEFAULT_KIT_ELEMENT_BOX;
 }
 
-/** A serialized zero/NaN rectangle is as unusable as a missing box: the selection frame collapses
- *  to a point and every drag delta is clamped against a zero-sized component. */
 export function isUsableEditableBlockBox(box: Block['box']): boolean {
   return !!box
     && [box.x, box.y, box.w, box.h].every(Number.isFinite)
@@ -43,11 +33,6 @@ export function isUsableEditableBlockBox(box: Block['box']): boolean {
     && box.h > 0.001;
 }
 
-/**
- * Measure generated HTML offscreen and bind its visible content to a real component container.
- * Text and spacing become container-relative, so later edge/corner drags resize the component
- * instead of stretching glyphs or merely clipping a full-canvas document.
- */
 export function normalizeElementForInsert(
   el: NormalizableElement,
   W: number,
@@ -96,8 +81,6 @@ export function normalizeElementForInsert(
       const nbH = y1 - y0;
       if (nbW < W * 0.03 || nbH < H * 0.02) return fallback;
 
-      // Layout-only full-canvas wrappers are traversed above. A genuinely full-bleed component
-      // keeps the full canvas unless it came from an authored design canvas that must be fluidized.
       const fullBleed = nbW > W * 0.95 && nbH > H * 0.95;
       if (fullBleed && !opts?.fullFluid) return { innerHtml: el.innerHtml, box: { x: 0, y: 0, w: 1, h: 1 } };
       const pad = fullBleed ? 0 : Math.min(W, H) * 0.025;
@@ -121,8 +104,6 @@ export function normalizeElementForInsert(
         const guards: string[] = [];
         const typography: string[] = [];
         return css
-          // Typography belongs to the authored 1080px canvas. Fluidizing it made text shrink with
-          // the element box and made Studio's own post-processed source fail the shared lint.
           .replace(/(?:^|[;{])\s*(?:font-size|--type-[\w-]+)\s*:\s*[^;}]*/gi, (match) => {
             typography.push(match);
             return `@@HFT${typography.length - 1}@@`;
@@ -173,7 +154,6 @@ export function normalizeElementForInsert(
   }
 }
 
-/** Add editable geometry to a malformed visual block while preserving captions/transitions. */
 export function withEditableBlockGeometry(block: Block, canvasW: number, canvasH: number): Block {
   if (isUsableEditableBlockBox(block.box) || isSentenceCaption(block) || blockKind(block) === 'transition') return block;
   if (block.templateId.startsWith('kit:')) return { ...block, box: { ...defaultKitElementBox(block.templateId) } };

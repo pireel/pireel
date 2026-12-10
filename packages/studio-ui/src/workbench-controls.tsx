@@ -1,7 +1,5 @@
 'use client';
 
-/** Small self-contained workbench UI bits: floating-toolbar corner-radius control, transport time readout,
- *  export dialog option rows, and the ][ bracket cut icon. */
 
 import { memo, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Crown, Loader2, Squircle } from 'lucide-react';
@@ -11,8 +9,6 @@ import { t } from './i18n';
 import { usePlayheadT } from './playhead';
 import { mediaDownloads } from './media-downloads';
 
-/** "Corner radius" control on the floating toolbar (shared by layout blocks / media cards). Rotation uses the bottom rotate handle, not here.
- *  Live slider: onRadius previews while dragging (parent directly sets iframe border-radius), commits to Block on release. */
 export function CardShapeControls({ block, onRadius }: { block: Block; onRadius: (v: number) => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
@@ -41,7 +37,7 @@ export function CardShapeControls({ block, onRadius }: { block: Block; onRadius:
         <TooltipContent>{t('workbench.cornerRadius')}</TooltipContent>
       </Tooltip>
       {open && (
-        <div className="border-line bg-panel absolute left-1/2 top-full z-50 mt-1.5 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border px-2.5 py-2 shadow-xl">
+        <div className="border-popup-line bg-panel absolute left-1/2 top-full z-50 mt-1.5 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border px-2.5 py-2 shadow-xl">
           <span className="text-ink-4 w-8 shrink-0 text-[10px]">{t('workbench.cornerRadius')}</span>
           <input type="range" min={0} max={120} step={2} value={radius} onChange={(e) => onRadius(Number(e.target.value))} className="zoom-range w-32" aria-label={t('workbench.cornerRadius')} />
           <span className="text-ink-3 w-9 shrink-0 text-right font-mono text-[10px] tabular-nums">{radius}px</span>
@@ -51,11 +47,7 @@ export function CardShapeControls({ block, onRadius }: { block: Block; onRadius:
   );
 }
 
-/** Over the picture while footage of this project is still coming down to this device: the
- *  picture is blank because of that, and says so, with how far along it is once that is known. */
 export function SourceDownloadNotice({ sigs }: { sigs: ReadonlySet<string> }) {
-  // A figure only for a single download: several at once finish and start at different moments,
-  // and one number for them would jump about.
   const percent = useSyncExternalStore(mediaDownloads.subscribe, () => {
     if (sigs.size !== 1) return -1;
     const [sig] = sigs;
@@ -71,7 +63,6 @@ export function SourceDownloadNotice({ sigs }: { sigs: ReadonlySet<string> }) {
   );
 }
 
-/** Fit to width: the timeline's two ends pushed out to the edges of the view. Same line weight as the cut brackets beside it. */
 export function FitWidthIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -84,13 +75,10 @@ export function FitWidthIcon() {
   );
 }
 
-/** Renders what depends on where the playhead is: only this re-renders while it moves, and what
- *  it returns re-renders only when the answer changes (give it memoized children). */
 export function AtPlayhead({ children }: { children: (seconds: number) => ReactNode }) {
   return <>{children(usePlayheadT())}</>;
 }
 
-/** Trim to the playhead, each side enabled only when there is something on that side to cut. */
 export const TrimButtons = memo(function TrimButtons({ left, right, onTrim, leftLabel, rightLabel }: {
   left: boolean;
   right: boolean;
@@ -120,7 +108,6 @@ export const TrimButtons = memo(function TrimButtons({ left, right, onTrim, left
   );
 });
 
-/** Transport time readout: subscribes to the playhead store, so during playback only this small component re-renders each frame. */
 export function TimeReadout({ duration }: { duration: number }) {
   const t = usePlayheadT();
   return (
@@ -130,8 +117,6 @@ export function TimeReadout({ duration }: { duration: number }) {
   );
 }
 
-/** One option row in the export dialog: label + single-select chips. A `locked` option (above the
- *  account's plan) carries a crown and calls `onLocked` instead of being picked. */
 export function ExportOptRow<T extends string | number>({
   label,
   value,
@@ -170,10 +155,7 @@ export function ExportOptRow<T extends string | number>({
   );
 }
 
-/** Edit icon ][: two bracket halves flank the playhead; dashed specifies which half is dashed = the side being trimmed (split isn't dashed).
- *  The dashed half is drawn as three separate strokes: a single stroke would let the lower arm's dash phase continue from the vertical line, making the arms asymmetric. */
 export function BracketCutIcon({ dashed }: { dashed?: 'left' | 'right' }) {
-  // outer = the arm's outer-end x, bar = the vertical line x. Arms are all drawn from the outer end toward the vertical line, so the phase is consistent; the 9px vertical line divides evenly by the 1.8 period, keeping both ends symmetric
   const half = (outer: number, bar: number, isDashed: boolean) =>
     isDashed ? (
       <g strokeDasharray="1.8 1.8">

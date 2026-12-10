@@ -18,7 +18,7 @@ describe('semantic V2 narration edit', () => {
     const composition = {
       ...emptyComposition(),
       video: { url: 'blob:runtime-main', durationSec: 4 },
-      shots: [{ id: 'main', srcStart: 0, srcEnd: 4, treatment: 'full' as const }],
+      shots: [{ id: 'main', srcStart: 0, srcEnd: 4 }],
       blocks: [{ id: 'old-caption', templateId: 'caption', slots: {}, startSec: 0, durationSec: 3, trackIndex: 1 }],
     };
     const document = compositionToEditorDocument({ projectId: 'test', composition, videoSig: 'main-sig' }).document;
@@ -45,8 +45,8 @@ describe('semantic V2 narration edit', () => {
       ...emptyComposition(),
       video: { url: 'blob:runtime-main', durationSec: 2 },
       shots: [
-        { id: 'main', srcStart: 0, srcEnd: 2, treatment: 'full' as const },
-        { id: 'insert', src: 'https://cdn.test/insert.mp4', srcStart: 0, srcEnd: 2, treatment: 'full' as const },
+        { id: 'main', srcStart: 0, srcEnd: 2 },
+        { id: 'insert', src: 'https://cdn.test/insert.mp4', srcStart: 0, srcEnd: 2 },
       ],
       blocks: [{
         id: 'old-caption', templateId: 'caption', slots: {}, startSec: 0, durationSec: 4, trackIndex: 1,
@@ -83,7 +83,7 @@ describe('semantic V2 narration edit', () => {
     const composition = {
       ...emptyComposition(),
       video: { url: 'blob:runtime-main', durationSec: 2 },
-      shots: [{ id: 'only', srcStart: 0, srcEnd: 2, treatment: 'full' as const }],
+      shots: [{ id: 'only', srcStart: 0, srcEnd: 2 }],
       blocks: [
         { id: 'caption', templateId: 'caption', slots: {}, startSec: 0, durationSec: 2, trackIndex: 3 },
         { id: 'independent', templateId: 'custom', slots: {}, startSec: 4, durationSec: 2, trackIndex: 5 },
@@ -122,7 +122,7 @@ describe('semantic V2 narration edit', () => {
     const transcript: AsrSegment[] = [{ start: 0, end: 2, text: 'insert only' }];
     const composition = {
       ...emptyComposition(),
-      shots: [{ id: 'insert-only', src: source, srcStart: 0, srcEnd: 2, treatment: 'full' as const }],
+      shots: [{ id: 'insert-only', src: source, srcStart: 0, srcEnd: 2 }],
       blocks: [{
         id: 'insert-caption', templateId: 'caption',
         slots: { ref: { src: source, seg: 0, w0: 0, w1: 1 } },

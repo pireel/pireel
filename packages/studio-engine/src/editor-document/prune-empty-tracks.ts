@@ -1,7 +1,6 @@
 import type { EditorDocumentV2 } from './types';
 
 export interface PruneEmptyNonPrimaryTracksOptions {
-  /** Managed captions are derived from transcript state and may be empty in persistence snapshots. */
   preserveManagedCaptions?: boolean;
 }
 
@@ -10,11 +9,6 @@ export interface PruneEmptyNonPrimaryTracksResult {
   removedTrackIds: string[];
 }
 
-/**
- * Remove published lanes that no longer own content. The primary narrative lane is the document's
- * structural anchor and always survives; managed captions can remain as a non-visible derivation
- * anchor while their generated clips are stripped from persistence.
- */
 export function pruneEmptyNonPrimaryTracks(
   document: EditorDocumentV2,
   options: PruneEmptyNonPrimaryTracksOptions = {},

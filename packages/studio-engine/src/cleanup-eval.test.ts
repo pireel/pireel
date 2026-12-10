@@ -25,7 +25,7 @@ describe('scoreCleanup(剪辑判断评测的打分数学——免费层)', () =>
 
   it('边界抖动在容差内不罚:mustCut 外扩 0.2s 剪切仍是满 precision', () => {
     const s = scoreCleanup(fx('head-tail'), [
-      { from: 0, to: 4.2 }, // 4.0 结束的金标多剪 0.2
+      { from: 0, to: 4.2 },
       { from: 20.8, to: 26.5 },
     ]);
     expect(s.precision).toBe(1);
@@ -47,8 +47,8 @@ describe('scoreCleanup(剪辑判断评测的打分数学——免费层)', () =>
 
   it('过删正片(不在允许区)拉低 precision;半吞 mustCut 记未命中', () => {
     const s = scoreCleanup(fx('retake'), [
-      { from: 0, to: 1.0 }, // 只盖 mustCut 的 29% → 未命中
-      { from: 5.0, to: 7.0 }, // 剪进成功那条 → 过删 + violation
+      { from: 0, to: 1.0 },
+      { from: 5.0, to: 7.0 },
     ]);
     expect(s.recall).toBe(0);
     expect(s.precision).toBeLessThan(0.6);
@@ -58,9 +58,9 @@ describe('scoreCleanup(剪辑判断评测的打分数学——免费层)', () =>
   it('乱序/越界/重叠区间被归一化;空剪切 precision=1 recall=0', () => {
     const f = fx('head-tail');
     const messy = scoreCleanup(f, [
-      { from: 2.2, to: 0 }, // 反向
-      { from: 1.0, to: 3.0 }, // 与上重叠
-      { from: 25.0, to: 99 }, // 越界
+      { from: 2.2, to: 0 },
+      { from: 1.0, to: 3.0 },
+      { from: 25.0, to: 99 },
     ]);
     expect(messy.cutSeconds).toBeCloseTo(3 + 1.5, 1);
     const empty = scoreCleanup(f, []);
@@ -76,9 +76,9 @@ describe('scoreCleanup(剪辑判断评测的打分数学——免费层)', () =>
 
   it('tightenCutRanges:对称收缩、过小区间整个丢弃、keepGapSec 收进 0–1.5', () => {
     expect(tightenCutRanges([{ from: 3.0, to: 5.5 }], 0.35)).toEqual([{ from: 3.175, to: 5.325 }]);
-    expect(tightenCutRanges([{ from: 3.0, to: 3.4 }], 0.35)).toEqual([]); // 收完只剩 0.05 → 本来就够紧,不剪
-    expect(tightenCutRanges([{ from: 1, to: 2 }], -1)).toEqual([{ from: 1, to: 2 }]); // 负值当 0
-    expect(tightenCutRanges([{ from: 0, to: 10 }], 99)[0]).toEqual({ from: 0.75, to: 9.25 }); // 封顶 1.5
+    expect(tightenCutRanges([{ from: 3.0, to: 3.4 }], 0.35)).toEqual([]);
+    expect(tightenCutRanges([{ from: 1, to: 2 }], -1)).toEqual([{ from: 1, to: 2 }]);
+    expect(tightenCutRanges([{ from: 0, to: 10 }], 99)[0]).toEqual({ from: 0.75, to: 9.25 });
   });
 
   it('停顿收紧 fixture:传满 gap + keepGapSec(工具语义)→ 命中核心区、零 violation;修辞停顿被剪=红', () => {

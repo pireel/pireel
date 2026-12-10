@@ -1,23 +1,22 @@
-/**
- * Agent surface v3 — state shape and mutation deltas, computed from EditorDocumentV2.
- *
- * `renderV3State` is what get_state returns: tracks with roles, clips as `frames:[start,end)` with
- * source seconds and non-default properties only, linked audio folded into its visual clip, the
- * managed caption track as one object. `documentDelta` diffs two documents into the receipt contract:
- * touched/created clips (capped), uniform shifts compressed to rules, removed ids, created tracks,
- * caption changes, and notes telling the agent exactly when to re-read. Pure; no I/O.
- */
-import { webFontCatalog } from '@pireel/studio-engine/font-library';
+import { userFontFontId, userFonts, webFontCatalog } from '@pireel/studio-engine/font-library';
+import { captionTemplateView } from '@pireel/studio-engine/caption-template';
 import { captionAnimationId } from '@pireel/studio-engine/caption-animations';
 import { documentCaptionStyle } from '@pireel/studio-engine/editor-document/caption-state';
 import { componentSchemaOf, componentValuesView, type ComponentValueType } from '@pireel/studio-engine/component-schema';
 import type { DocumentLook } from '@pireel/studio-engine/look';
 import { editingSkillsOf } from '@pireel/studio-engine/editing-skills';
 import { dataEditFields } from '@pireel/studio-engine/component-props';
-import { pipLayerOwner } from '@pireel/studio-engine/pip-layout';
+import { isUnderTalk } from '@pireel/studio-engine/track-stack';
+import { cutawayLayout } from '@pireel/studio-engine/pip-layout';
+import { describeCameraMove } from '@pireel/studio-engine/camera-move';
+import { timelineClipMotion, type ClipMotionKind } from '@pireel/studio-engine/clip-motion';
+import type { PlacementKey } from '@pireel/studio-engine/placement';
+import type { ObjectMatte, ShotCutout } from '@pireel/studio-engine/object-matte';
 import { clipPropertyDefaults, effectiveAudioClipProperties } from '@pireel/studio-engine/agent-surface-v3/clip-properties';
+import { defineOwnProperty, structuralEqual, structuralEqualExcept } from '../structural-equal';
 
 import type {
+  ClipPipLayout,
   EditorDocumentV2,
   EditorTrack,
   TimelineClip,
@@ -38,7 +37,10 @@ export interface V3ClipView {
   audio?: { clipId: string; volumeDb?: number; mute?: boolean };
   linkGroupId?: string;
   enabled?: false;
-  component?: { componentId?: string; box?: unknown; props?: Array<{ key: string; type: ComponentValueType; value: unknown }>; texts?: Array<{ key: string; text: string }>; motion?: { speed?: number; delaySec?: number } };
+  component?: { componentId?: string; box?: unknown; props?: Array<{ key: string; type: ComponentValueType; value: unknown }>; texts?: Array<{ key: string; text: string }>; motion?: { speed?: number; delaySec?: number; off?: true } };
+  cutout?: true | { people: boolean; objects: Array<{ prompts: number }>; tracked: [number, number] };
+  layout?: ClipPipLayout['layout'];
+  motion?: ClipMotionKind[];
   [property: string]: unknown;
 }
 
@@ -48,6 +50,7 @@ export interface V3TrackView {
   role?: EditorTrack['role'];
   name?: string;
   order: number;
+  underTalk?: true;
   muted?: true;
   hidden?: true;
   locked?: true;
@@ -57,8 +60,6 @@ export interface V3TrackView {
   captions?: V3CaptionsView;
   linkedClips?: number;
   totalClips?: number;
-  /** Layout layers: the pictures whose pip layout derives this lane. */
-  derivedFrom?: string[];
 }
 
 export interface V3CaptionsView {
@@ -66,27 +67,21 @@ export interface V3CaptionsView {
   cueCount: number;
   source?: unknown;
   preview?: string;
-  /** The current look in set_captions vocabulary (read back what you would write). */
   style: { preset: string; animation: string; highlightColor?: string; yPct: number; scale: number; font?: string };
+  template?: { id: string; label: string; layout: string; props: Record<string, string | number | boolean> };
 }
 
 export interface V3StateView {
   canvas: { width: number; height: number; fps: number };
   durationFrames: number;
-  /** Whole-mix loudness: the export measures the mix it encodes and gains it to targetLufs (then a
-   *  limiter); gainDb is the gain the preview plays, measured when loudness was last set. */
   loudness?: { targetLufs: number; gainDb: number };
   tracks: V3TrackView[];
-  /** The transition lane: effects placed by time, independent of cuts (add_transition vocabulary). */
   transitions?: V3TransitionView[];
-  /** `library: true` marks project-library media not yet placed on any track — the footage to start from. */
   assets: Array<{ id: string; kind: string; label?: string; durationSec?: number; hasAudio?: boolean; library?: true }>;
+  luts?: Array<{ ref: string; label: string; size: number }>;
   semantics: { primaryTrackId: string; sceneIds: string[] };
-  /** set_confirm_list items with the creator's answers (status confirmed / changed + answer). */
   confirmList?: Array<{ id: string; kind: string; text: string; status: string; answer?: string }>;
-  /** Editing skills the creator switched on: apply them when building or reworking the video as a whole. */
   editingSkills?: Array<{ id: string; instruction: string }>;
-  /** Library fonts every text surface accepts (set_texts/set_captions font ids, compose_component fontFamily); sans/serif/mono/local:<family> need no catalog. */
   fonts: Array<{ id: string; zh: string; en: string }>;
 }
 
@@ -105,14 +100,10 @@ export interface V3Delta {
   clips?: V3ClipView[];
   shifted?: Array<{ trackId: string; fromFrame: number; byFrames: number; count: number }>;
   removedClipIds?: string[];
-  /** Source spans that left the timeline (removed or trimmed clips). Re-insert one forward with
-   *  insert_clips/add_clips + source instead of undoing. */
   removedSource?: Array<{ clipId: string; assetId: string; source: [number, number]; fromFrame: number }>;
   createdTracks?: Array<{ id: string; type: string; role?: string; order: number }>;
   removedTrackIds?: string[];
   captions?: { cueCount: number; change: 'relaid' | 'shifted' | 'removed' | 'restyled' };
-  /** The transition lane after the edit, when any transition was added, moved, shortened or removed
-   *  (ripple edits carry the lane along). Same shape as get_state transitions. */
   transitions?: V3TransitionView[];
   durationFrames?: [number, number];
   canvas?: { from: [number, number]; to: [number, number] };
@@ -121,42 +112,65 @@ export interface V3Delta {
 
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 
+function assignOwn(target: Record<string, unknown>, source: Record<string, unknown>): void {
+  for (const key in source) {
+    if (Object.hasOwn(source, key)) defineOwnProperty(target, key, source[key]);
+  }
+}
+
 function stripDefaults(value: Record<string, unknown> | undefined, defaults: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (!value) return out;
-  for (const [key, raw] of Object.entries(value)) {
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    const raw = value[key];
     if (raw === undefined || raw === null) continue;
-    if (key in defaults && JSON.stringify(defaults[key]) === JSON.stringify(raw)) continue;
-    out[key] = raw;
+    if (Object.hasOwn(defaults, key) && structuralEqual(defaults[key], raw)) continue;
+    defineOwnProperty(out, key, raw);
   }
   return out;
 }
 
-// Read-back defaults come from the clip capability table, the one declaration of what each kind carries.
 const NARRATIVE_DEFAULTS = clipPropertyDefaults('narrative');
 const MEDIA_DEFAULTS = clipPropertyDefaults('media');
 
-const isZero = (value: unknown) => value === undefined || value === 0;
-/** Identity layer geometry (no crop, no rounding, unit transform) is the default and stays out of receipts. */
-function isIdentityFraming(framing: unknown): boolean {
-  const f = framing as { crop?: Record<string, unknown>; rounding?: unknown; transform?: Record<string, unknown> } | undefined;
-  if (!f) return true;
-  const crop = f.crop ?? {};
-  const transform = f.transform ?? {};
-  return isZero(f.rounding)
-    && ['top', 'left', 'right', 'bottom'].every((side) => isZero(crop[side]))
-    && (transform.scale === undefined || transform.scale === 1) && isZero(transform.offsetX) && isZero(transform.offsetY);
+function withLayout(view: V3ClipView, document: EditorDocumentV2, clip: TimelineClip): V3ClipView {
+  const layout = clip.kind === 'media' ? cutawayLayout(document, clip.id) : null;
+  if (layout) view.layout = layout.layout;
+  if ((clip.kind === 'narrative' || clip.kind === 'media') && clip.keyframes?.placement?.length) {
+    const metadata = document.assets[clip.assetId]?.metadata;
+    const source = metadata?.width && metadata.height ? { width: metadata.width, height: metadata.height } : { width: document.canvas.width, height: document.canvas.height };
+    const move = describeCameraMove(clip.keyframes.placement, { ...(clip.box ? { box: clip.box } : {}), ...(clip.crop ? { crop: clip.crop } : {}) }, source, document.canvas, document.canvas.fps, clip.durationFrames);
+    if (move) {
+      view.zoom = {
+        preset: move.preset,
+        atFrame: clip.startFrame + Math.round(move.atFrame),
+        ...(move.durationFrames != null ? { durationFrames: Math.round(move.durationFrames) } : {}),
+        scale: move.scale,
+        ...(move.anchorX != null && move.anchorX !== 0.5 ? { anchorX: move.anchorX } : {}),
+        ...(move.anchorY != null && move.anchorY !== 0.5 ? { anchorY: move.anchorY } : {}),
+      };
+    }
+  }
+  return view;
 }
-/** Subject framing at unit scale centred on the source is the default. */
-function isIdentityPreciseFraming(value: unknown): boolean {
-  const p = value as { scale?: unknown; anchorX?: unknown; anchorY?: unknown } | undefined;
-  if (!p) return true;
-  return (p.scale === undefined || p.scale === 1) && (p.anchorX === undefined || p.anchorX === 0.5) && (p.anchorY === undefined || p.anchorY === 0.5);
+
+const rectView = (rect: { x: number; y: number; w: number; h: number }) => ({ x: round3(rect.x), y: round3(rect.y), w: round3(rect.w), h: round3(rect.h) });
+
+function placementKeysView(keys: readonly PlacementKey[] | undefined): Array<Record<string, unknown>> | undefined {
+  if (!keys?.length) return undefined;
+  return keys.map((key) => ({
+    frame: round3(key.frame),
+    ...(key.box ? { box: rectView(key.box) } : {}),
+    ...(key.crop ? { crop: rectView(key.crop) } : {}),
+    ...(key.ease ? { ease: key.ease } : {}),
+  }));
 }
-function stripIdentityGeometry(view: V3ClipView, mediaFraming: unknown): void {
-  if (mediaFraming && !isIdentityFraming(mediaFraming)) view.framing = mediaFraming;
-  const props = view as unknown as Record<string, unknown>;
-  if ('preciseFraming' in props && isIdentityPreciseFraming(props.preciseFraming)) delete props.preciseFraming;
+
+function placementView(view: V3ClipView, clip: { box?: unknown; crop?: unknown; radius?: number }): void {
+  if (clip.box) view.box = clip.box as V3ClipView['box'];
+  if (clip.crop) view.crop = clip.crop;
+  if (clip.radius) view.radius = clip.radius;
 }
 const AUDIO_DEFAULTS = clipPropertyDefaults('audio', 'audio');
 
@@ -164,12 +178,17 @@ function isManagedCaptionTrack(document: EditorDocumentV2, track: EditorTrack): 
   return track.id === document.semantics.managedCaptionTrackId || track.role === 'managedCaptions';
 }
 
-/** The sound fields in the vocabulary set_clip_properties writes them: `mute` and `fades {in, out}`
- * in frames, never the storage names (`audioMuted` / `muted`, `audioFadeInSec` / `fadeInSec`), so a
- * value an agent wrote reads back under the name it wrote. */
+function filterView(filter: Record<string, unknown>): Record<string, unknown> {
+  const { portrait, effects, ...grade } = filter;
+  return { ...(Object.keys(grade).length ? { color: grade } : {}), ...(portrait ? { portrait } : {}), ...(effects ? { effects } : {}) };
+}
+
 function soundView(properties: Record<string, unknown>, fps: number): Record<string, unknown> {
-  const { audioMuted, muted, audioFadeInSec, fadeInSec, audioFadeOutSec, fadeOutSec, ...rest } = properties;
+  const { audioMuted, muted, audioFadeInSec, fadeInSec, audioFadeOutSec, fadeOutSec, filter, ...rest } = properties;
   const out: Record<string, unknown> = rest;
+  if (filter && typeof filter === 'object') {
+    Object.assign(out, filterView(filter as Record<string, unknown>));
+  }
   if (audioMuted === true || muted === true) out.mute = true;
   const inSec = Number(audioFadeInSec ?? fadeInSec ?? 0);
   const outSec = Number(audioFadeOutSec ?? fadeOutSec ?? 0);
@@ -177,22 +196,12 @@ function soundView(properties: Record<string, unknown>, fps: number): Record<str
   return out;
 }
 
-/** An animated push-in as set_clip_framing wrote it: timeline frame in, frames long. */
-function zoomView(zoom: unknown, clipStartFrame: number, fps: number): Record<string, unknown> | undefined {
-  const z = zoom as { preset?: string; atSec?: number; durationSec?: number; scale?: number; anchorX?: number; anchorY?: number } | undefined;
-  if (!z || !z.preset) return undefined;
-  return {
-    preset: z.preset,
-    atFrame: clipStartFrame + Math.round((z.atSec ?? 0) * fps),
-    ...(z.durationSec != null ? { durationFrames: Math.round(z.durationSec * fps) } : {}),
-    scale: z.scale,
-    ...(z.anchorX != null ? { anchorX: z.anchorX } : {}),
-    ...(z.anchorY != null ? { anchorY: z.anchorY } : {}),
-  };
+function cutoutView(cutout: ShotCutout | undefined): V3ClipView['cutout'] {
+  if (!cutout || (!cutout.people && !cutout.objects)) return undefined;
+  if (!cutout.objects) return true;
+  return { people: cutout.people, objects: cutout.objects.objects.map((object) => ({ prompts: object.prompts.length })), tracked: [round3(cutout.objects.from), round3(cutout.objects.to)] };
 }
 
-
-/** Render one clip in the v3 shape. Linked audio partners are folded by the caller. */
 export function renderV3Clip(clip: TimelineClip, trackId: string, trackRole?: string, fps = 30, look?: DocumentLook): V3ClipView {
   const view: V3ClipView = { id: clip.id, kind: clip.kind, trackId, frames: [clip.startFrame, clip.startFrame + clip.durationFrames] };
   if (!clip.enabled) view.enabled = false;
@@ -201,29 +210,30 @@ export function renderV3Clip(clip: TimelineClip, trackId: string, trackRole?: st
     case 'narrative': {
       view.assetId = clip.assetId;
       view.source = [round3(clip.sourceInSec), round3(clip.sourceOutSec)];
-      if (clip.box) view.box = clip.box;
-      const { transIn: _legacyTransition, zoom, ...rest } = (clip.properties ?? {}) as Record<string, unknown>;
-      Object.assign(view, soundView(stripDefaults(rest, NARRATIVE_DEFAULTS), fps));
-      const zoomed = zoomView(zoom, clip.startFrame, fps);
-      if (zoomed) view.zoom = zoomed;
-      stripIdentityGeometry(view, clip.mediaFraming);
+      placementView(view, clip);
+      const { transIn: _legacyTransition, ...rest } = (clip.properties ?? {}) as Record<string, unknown>;
+      assignOwn(view, soundView(stripDefaults(rest, NARRATIVE_DEFAULTS), fps));
+      const placement = placementKeysView(clip.keyframes?.placement);
+      if (placement) view.keyframes = { placement };
       break;
     }
     case 'media': {
       view.assetId = clip.assetId;
       view.source = [round3(clip.sourceInSec), round3(clip.sourceOutSec)];
-      if (clip.box) view.box = clip.box;
-      Object.assign(view, stripDefaults({ fit: clip.fit, opacity: clip.opacity, anchorX: clip.anchorX, anchorY: clip.anchorY }, MEDIA_DEFAULTS));
+      placementView(view, clip);
+      assignOwn(view, stripDefaults({ opacity: clip.opacity }, MEDIA_DEFAULTS));
       if (clip.video) {
-        const { zoom, ...video } = clip.video as Record<string, unknown>;
-        Object.assign(view, soundView(stripDefaults(video, MEDIA_DEFAULTS), fps));
-        const zoomed = zoomView(zoom, clip.startFrame, fps);
-        if (zoomed) view.zoom = zoomed;
+        const { personMatte, objectMatte, ...video } = clip.video as Record<string, unknown>;
+        assignOwn(view, soundView(stripDefaults(video, MEDIA_DEFAULTS), fps));
+        const keep = cutoutView(personMatte || objectMatte ? { people: !!personMatte, ...(objectMatte ? { objects: objectMatte as ObjectMatte } : {}) } : undefined);
+        if (keep) view.cutout = keep;
       }
-      stripIdentityGeometry(view, clip.mediaFraming);
-      // A layout derives the picture's motion; reporting its keyframes would invite hand edits that drop it.
-      if (clip.pipLayout) view.pip = clip.pipLayout;
-      else if (clip.keyframes && (clip.keyframes.box?.length || clip.keyframes.opacity?.length)) view.keyframes = clip.keyframes;
+      if (clip.filter) Object.assign(view, filterView(clip.filter as Record<string, unknown>));
+      if (clip.keyframes && (clip.keyframes.placement?.length || clip.keyframes.opacity?.length || clip.keyframes.follow)) {
+        const { follow, placement, ...rows } = clip.keyframes;
+        const keys = placementKeysView(placement);
+        view.keyframes = { ...(keys ? { placement: keys } : {}), ...rows, ...(follow ? { follow: { assetId: follow.assetId, ...(follow.point ? { point: follow.point } : {}), from: follow.track[0], to: follow.track[follow.track.length - 3], rows: follow.track.length / 3, ...(follow.offset ? { offset: follow.offset } : {}) } } : {}) };
+      }
       break;
     }
     case 'graphic': {
@@ -231,15 +241,14 @@ export function renderV3Clip(clip: TimelineClip, trackId: string, trackRole?: st
       view.anchor = clip.anchor;
       const block = clip.block as unknown as { templateId?: string; box?: unknown; slots?: { innerHtml?: unknown; props?: unknown } };
       view.component = { ...(block.templateId ? { componentId: block.templateId } : {}), ...(block.box ? { box: block.box } : {}) };
-      // Editable properties (registered and bespoke alike): keys, types and effective values, so
-      // set_clip_properties.props needs no other lookup.
       const editable = block.templateId ? componentSchemaOf({ templateId: block.templateId, slots: (block.slots ?? {}) as Record<string, unknown> }, look) : null;
       if (editable) view.component.props = componentValuesView(editable);
-      // On-screen wording of a bespoke component, by key: set_clip_properties.texts rewrites it in place.
       const texts = block.templateId === 'custom' && typeof block.slots?.innerHtml === 'string' ? dataEditFields(block.slots.innerHtml) : [];
-      const motion = (block as { motion?: { speed?: number; delaySec?: number } }).motion;
-      if (motion && (motion.speed || motion.delaySec)) view.component.motion = motion;
+      const motion = (block as { motion?: { speed?: number; delaySec?: number; off?: true } }).motion;
+      if (motion && (motion.speed || motion.delaySec || motion.off)) view.component.motion = motion;
       if (texts.length) view.component.texts = texts.slice(0, 24).map((field) => ({ key: field.key, text: field.text.length > 120 ? `${field.text.slice(0, 120)}…` : field.text }));
+      const moving = timelineClipMotion(clip).map((item) => item.kind);
+      if (moving.length) view.motion = moving;
       break;
     }
     case 'caption': {
@@ -252,9 +261,8 @@ export function renderV3Clip(clip: TimelineClip, trackId: string, trackRole?: st
       if (clip.sourceOutSec !== undefined) view.source = [round3(clip.sourceInSec), round3(clip.sourceOutSec)];
       else if (clip.sourceInSec) view.sourceInSec = round3(clip.sourceInSec);
       view.anchor = clip.anchor;
-      // Effective values (lane fade defaults applied), then only what differs from the audio defaults.
       const effective = effectiveAudioClipProperties((clip.properties ?? {}) as Record<string, unknown>, trackRole);
-      Object.assign(view, soundView(stripDefaults(effective.properties, AUDIO_DEFAULTS), fps));
+      assignOwn(view, soundView(stripDefaults(effective.properties, AUDIO_DEFAULTS), fps));
       break;
     }
   }
@@ -284,6 +292,7 @@ function captionsView(document: EditorDocumentV2, track: EditorTrack): V3Caption
     .filter(Boolean)
     .join(' … ');
   const style = documentCaptionStyle(document);
+  const template = captionTemplateView(document.appearance.captionStyle);
   return {
     on: cues.length > 0,
     cueCount: cues.length,
@@ -297,6 +306,7 @@ function captionsView(document: EditorDocumentV2, track: EditorTrack): V3Caption
       scale: style.scale,
       ...(style.font ? { font: style.font } : {}),
     },
+    ...(template ? { template } : {}),
   };
 }
 
@@ -306,10 +316,8 @@ export function documentDurationFrames(document: EditorDocumentV2): number {
   return end;
 }
 
-/** The get_state shape. `window` narrows tracks and frames; truncated tracks report totalClips. */
 export function renderV3State(
   document: EditorDocumentV2,
-  /** `tools`: what the caller's surface attaches, so editing-switch notes never name a missing tool. */
   options: { window?: { tracks?: string[]; fromFrame?: number; toFrame?: number }; tools?: ReadonlySet<string> } = {},
 ): V3StateView {
   const window = options.window;
@@ -319,11 +327,22 @@ export function renderV3State(
     if (window?.toFrame !== undefined && clip.startFrame >= window.toFrame) return false;
     return true;
   };
-  // linked audio: an audio clip sharing a link group with exactly one visual clip folds into it
   const audioByGroup = new Map<string, TimelineClip[]>();
+  const visualCountByGroup = new Map<string, number>();
   for (const track of document.timeline.tracks) {
-    if (track.type !== 'audio') continue;
-    for (const clip of track.clips) if (clip.linkGroupId) audioByGroup.set(clip.linkGroupId, [...(audioByGroup.get(clip.linkGroupId) ?? []), clip]);
+    if (track.type === 'audio') {
+      for (const clip of track.clips) {
+        if (!clip.linkGroupId) continue;
+        const list = audioByGroup.get(clip.linkGroupId);
+        if (list) list.push(clip);
+        else audioByGroup.set(clip.linkGroupId, [clip]);
+      }
+    } else {
+      for (const clip of track.clips) {
+        if (!clip.linkGroupId) continue;
+        visualCountByGroup.set(clip.linkGroupId, (visualCountByGroup.get(clip.linkGroupId) ?? 0) + 1);
+      }
+    }
   }
   const folded = new Set<string>();
   const tracks: V3TrackView[] = [];
@@ -332,6 +351,7 @@ export function renderV3State(
     const view: V3TrackView = { id: track.id, type: track.type, order: track.stackOrder };
     if (track.role) view.role = track.role;
     if (track.name) view.name = track.name;
+    if (isUnderTalk(document, track)) view.underTalk = true;
     if (track.muted) view.muted = true;
     if (track.hidden) view.hidden = true;
     if (track.locked) view.locked = true;
@@ -341,23 +361,17 @@ export function renderV3State(
       tracks.push(view);
       continue;
     }
-    // Layout layers (speaker seat, backdrop) are rebuilt from their pictures' pip on every edit.
-    if (track.role === 'pipLayer') {
-      view.derivedFrom = [...new Set(track.clips.map((clip) => pipLayerOwner(document, clip.id)).filter((id): id is string => !!id))];
-      tracks.push(view);
-      continue;
-    }
     const gaps = gapsOf(track);
     if (gaps.length) view.gaps = gaps;
     const clips: V3ClipView[] = [];
     for (const clip of track.clips) {
       if (track.type === 'audio' && clip.linkGroupId) {
-        const partners = audioByGroup.get(clip.linkGroupId) ?? [];
-        const visual = document.timeline.tracks.flatMap((t) => t.type !== 'audio' ? t.clips : []).filter((c) => c.linkGroupId === clip.linkGroupId);
-        if (partners.length === 1 && visual.length === 1) { folded.add(clip.id); continue; }
+        const partners = audioByGroup.get(clip.linkGroupId);
+        const visualCount = visualCountByGroup.get(clip.linkGroupId) ?? 0;
+        if (partners?.length === 1 && visualCount === 1) { folded.add(clip.id); continue; }
       }
       if (!inWindow(clip)) continue;
-      const rendered = renderV3Clip(clip, track.id, track.role, document.canvas.fps, document.appearance.look);
+      const rendered = withLayout(renderV3Clip(clip, track.id, track.role, document.canvas.fps, document.appearance.look), document, clip);
       if (clip.kind !== 'audio' && clip.linkGroupId) {
         const partner = (audioByGroup.get(clip.linkGroupId) ?? [])[0];
         if (partner && partner.kind === 'audio') {
@@ -395,15 +409,16 @@ export function renderV3State(
       ...(asset.metadata.hasAudio !== undefined ? { hasAudio: asset.metadata.hasAudio } : {}),
       ...(!placedAssetIds.has(asset.id) ? { library: true as const } : {}),
     })),
+    ...(Object.keys(document.luts ?? {}).length ? { luts: Object.values(document.luts!).map((lut) => ({ ref: `lut:${lut.id}`, label: lut.label, size: lut.size })) } : {}),
     semantics: { primaryTrackId: document.semantics.primaryNarrativeTrackId, sceneIds: document.semantics.scenes.map((scene) => scene.id) },
     ...(document.semantics.handoff?.length ? { confirmList: document.semantics.handoff.map(({ id, kind, text, status, answer }) => ({ id, kind, text, status, ...(answer ? { answer } : {}) })) } : {}),
     ...(document.semantics.editingSkills?.length ? { editingSkills: editingSkillsOf(document.semantics.editingSkills, options.tools) } : {}),
-    fonts: webFontCatalog(),
+    fonts: [...userFonts().map((font) => ({ id: userFontFontId(font.id), zh: font.label, en: font.label })), ...webFontCatalog()],
   };
 }
 
-/** Diff two documents into the v3 receipt delta; null when nothing observable changed. */
 export function documentDelta(before: EditorDocumentV2, after: EditorDocumentV2): V3Delta | null {
+  if (before === after) return null;
   const delta: V3Delta = {};
   const notes: string[] = [];
 
@@ -426,7 +441,6 @@ export function documentDelta(before: EditorDocumentV2, after: EditorDocumentV2)
   for (const track of before.timeline.tracks) for (const clip of track.clips) beforeClips.set(clip.id, { clip, trackId: track.id, trackRole: track.role, caption: isManagedCaptionTrack(before, track) });
   for (const track of after.timeline.tracks) for (const clip of track.clips) afterClips.set(clip.id, { clip, trackId: track.id, trackRole: track.role, caption: isManagedCaptionTrack(after, track) });
 
-  // captions: one aggregate, never enumerated cues
   const caps0 = [...beforeClips.values()].filter((entry) => entry.caption).map((entry) => entry.clip);
   const caps1 = [...afterClips.values()].filter((entry) => entry.caption).map((entry) => entry.clip);
   if (caps0.length && !caps1.length) delta.captions = { cueCount: 0, change: 'removed' };
@@ -434,7 +448,7 @@ export function documentDelta(before: EditorDocumentV2, after: EditorDocumentV2)
     const sameIds = caps0.length === caps1.length && caps0.every((clip, index) => caps1[index]!.id === clip.id);
     if (!sameIds) delta.captions = { cueCount: caps1.length, change: 'relaid' };
     else if (caps0.some((clip, index) => caps1[index]!.startFrame !== clip.startFrame || caps1[index]!.durationFrames !== clip.durationFrames)) delta.captions = { cueCount: caps1.length, change: 'shifted' };
-    else if (JSON.stringify(caps0.map((c) => (c as { block?: unknown }).block)) !== JSON.stringify(caps1.map((c) => (c as { block?: unknown }).block))) delta.captions = { cueCount: caps1.length, change: 'restyled' };
+    else if (caps0.some((clip, index) => !structuralEqual((clip as { block?: unknown }).block, (caps1[index] as { block?: unknown }).block))) delta.captions = { cueCount: caps1.length, change: 'restyled' };
   }
 
   const touched: V3ClipView[] = [];
@@ -455,38 +469,36 @@ export function documentDelta(before: EditorDocumentV2, after: EditorDocumentV2)
       if (src) removedSource.push({ clipId: id, assetId: src[0], source: [src[1], src[2]], fromFrame: entry.clip.startFrame });
       continue;
     }
-    const { startFrame: s0, ...rest0 } = entry.clip as unknown as Record<string, unknown>;
-    const { startFrame: s1, ...rest1 } = next.clip as unknown as Record<string, unknown>;
-    const contentChanged = entry.trackId !== next.trackId || JSON.stringify(rest0) !== JSON.stringify(rest1);
+    if (entry.trackId === next.trackId && entry.clip === next.clip) continue;
+    const contentChanged = entry.trackId !== next.trackId || !structuralEqualExcept(entry.clip, next.clip, 'startFrame');
     if (contentChanged) {
-      touched.push(renderV3Clip(next.clip, next.trackId, next.trackRole, after.canvas.fps, after.appearance.look));
+      touched.push(withLayout(renderV3Clip(next.clip, next.trackId, next.trackRole, after.canvas.fps, after.appearance.look), after, next.clip));
       const was = sourceOf(entry.clip);
       const now = sourceOf(next.clip);
-      // A trimmed clip lost part of its source: report the span that left so it can be re-inserted forward.
       if (was && now && (now[1] > was[1] || now[2] < was[2])) {
         if (now[1] > was[1]) removedSource.push({ clipId: id, assetId: was[0], source: [was[1], now[1]], fromFrame: entry.clip.startFrame });
         if (now[2] < was[2]) removedSource.push({ clipId: id, assetId: was[0], source: [now[2], was[2]], fromFrame: next.clip.startFrame + next.clip.durationFrames });
       }
       continue;
     }
-    const by = (s1 as number) - (s0 as number);
+    const by = next.clip.startFrame - entry.clip.startFrame;
     if (by !== 0) {
       const key = `${next.trackId}:${by}`;
       const group = shiftGroups.get(key) ?? { trackId: next.trackId, byFrames: by, fromFrame: Number.POSITIVE_INFINITY, count: 0, ids: [] };
       group.count += 1;
-      group.fromFrame = Math.min(group.fromFrame, s0 as number);
+      group.fromFrame = Math.min(group.fromFrame, entry.clip.startFrame);
       group.ids.push(id);
       shiftGroups.set(key, group);
     }
   }
   for (const [id, entry] of afterClips) {
     if (entry.caption || beforeClips.has(id)) continue;
-    touched.push(renderV3Clip(entry.clip, entry.trackId, entry.trackRole, after.canvas.fps, after.appearance.look));
+    touched.push(withLayout(renderV3Clip(entry.clip, entry.trackId, entry.trackRole, after.canvas.fps, after.appearance.look), after, entry.clip));
   }
   const shifted: V3Delta['shifted'] = [];
   for (const group of shiftGroups.values()) {
     if (group.count >= V3_SHIFT_RULE_MIN) shifted.push({ trackId: group.trackId, fromFrame: group.fromFrame, byFrames: group.byFrames, count: group.count });
-    else for (const id of group.ids) { const entry = afterClips.get(id)!; touched.push(renderV3Clip(entry.clip, entry.trackId, entry.trackRole, after.canvas.fps, after.appearance.look)); }
+    else for (const id of group.ids) { const entry = afterClips.get(id)!; touched.push(withLayout(renderV3Clip(entry.clip, entry.trackId, entry.trackRole, after.canvas.fps, after.appearance.look), after, entry.clip)); }
   }
   touched.sort((left, right) => left.frames[0] - right.frames[0]);
   if (touched.length) {
@@ -495,14 +507,33 @@ export function documentDelta(before: EditorDocumentV2, after: EditorDocumentV2)
   }
   if (shifted.length) delta.shifted = shifted.sort((left, right) => left.fromFrame - right.fromFrame);
   if (removedClipIds.length) delta.removedClipIds = removedClipIds;
-  // A cut inside a clip splits it: the span after the cut lives on in the new piece, so what the
-  // clip itself or a piece split from it in this edit still plays has not left the timeline.
+  let addedByTrackAsset: Map<string, Array<{ in: number; out: number; from: number; to: number }>> | null = null;
+  if (removedSource.length) {
+    addedByTrackAsset = new Map();
+    for (const [otherId, other] of afterClips) {
+      if (beforeClips.has(otherId)) continue;
+      const src = sourceOf(other.clip);
+      if (!src) continue;
+      const bucketKey = `${other.trackId}\0${src[0]}`;
+      const piece = { in: src[1], out: src[2], from: other.clip.startFrame, to: other.clip.startFrame + other.clip.durationFrames };
+      const list = addedByTrackAsset.get(bucketKey);
+      if (list) list.push(piece);
+      else addedByTrackAsset.set(bucketKey, [piece]);
+    }
+  }
   const leftTimeline = removedSource.flatMap((entry) => {
     const trackId = beforeClips.get(entry.clipId)?.trackId;
-    const kept = [...afterClips.entries()].flatMap(([otherId, other]) => {
-      const src = other.trackId === trackId && (otherId === entry.clipId || !beforeClips.has(otherId)) ? sourceOf(other.clip) : null;
-      return src && src[0] === entry.assetId ? [{ in: src[1], out: src[2], from: other.clip.startFrame, to: other.clip.startFrame + other.clip.durationFrames }] : [];
-    }).sort((a, b) => a.in - b.in);
+    const kept: Array<{ in: number; out: number; from: number; to: number }> = [
+      ...(addedByTrackAsset?.get(`${trackId}\0${entry.assetId}`) ?? []),
+    ];
+    const selfAfter = afterClips.get(entry.clipId);
+    if (selfAfter && selfAfter.trackId === trackId) {
+      const selfSrc = sourceOf(selfAfter.clip);
+      if (selfSrc && selfSrc[0] === entry.assetId) {
+        kept.push({ in: selfSrc[1], out: selfSrc[2], from: selfAfter.clip.startFrame, to: selfAfter.clip.startFrame + selfAfter.clip.durationFrames });
+      }
+    }
+    kept.sort((a, b) => a.in - b.in);
     let pieces: Array<[number, number]> = [entry.source];
     for (const { in: keptIn, out: keptOut } of kept) {
       pieces = pieces.flatMap(([a, b]) => keptOut <= a || keptIn >= b ? [[a, b] as [number, number]] : [
@@ -510,8 +541,6 @@ export function documentDelta(before: EditorDocumentV2, after: EditorDocumentV2)
         ...(keptOut < b ? [[keptOut, b] as [number, number]] : []),
       ]);
     }
-    // Each span left at its own place: right after the kept piece it followed, else right before
-    // the kept piece that follows it, so re-inserting it at fromFrame puts it back where it was.
     const near = (x: number, y: number) => Math.abs(x - y) < 0.002;
     return pieces.filter(([a, b]) => (b - a) * before.canvas.fps >= 1).map((source) => ({
       ...entry,
@@ -523,8 +552,10 @@ export function documentDelta(before: EditorDocumentV2, after: EditorDocumentV2)
   if (removedTracks.length || createdTracks.length) notes.push('Track set changed — track order values may have moved; re-read get_state only before a manage_tracks order call, not for clip edits.');
   if (delta.captions && delta.captions.change !== 'restyled') notes.push('Caption cues were re-derived; never address individual cues.');
   if (notes.length) delta.notes = notes;
-  const lane0 = JSON.stringify(transitionsView(before));
-  const lane1 = transitionsView(after);
-  if (JSON.stringify(lane1) !== lane0) delta.transitions = lane1;
+  if ((before.timeline.transitions?.length || after.timeline.transitions?.length) && before.timeline.transitions !== after.timeline.transitions) {
+    const lane0 = transitionsView(before);
+    const lane1 = transitionsView(after);
+    if (!structuralEqual(lane0, lane1)) delta.transitions = lane1;
+  }
   return Object.keys(delta).length ? delta : null;
 }

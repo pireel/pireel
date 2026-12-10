@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { directorPlanFromSeconds } from './director-plan';
 import { emptyEditorDocumentV2 } from './editor-document';
 import {
-  sceneDesignCollectionFromInput,
   sceneDesignsFromDocument,
   sceneDesignsFromMarkdown,
-  sceneDesignsMarkdownFromDocument,
   sceneDesignsToMarkdown,
+  validateSceneDesignCollection,
   withSceneDesignsInSemantics,
 } from './scene-design';
 
@@ -44,11 +43,10 @@ describe('progressive Scene design artifact', () => {
   });
 
   it('validates exact Director Scene identity and merges later revisions', () => {
-    expect(sceneDesignCollectionFromInput({ scenes: [{ ...design, sceneId: 'missing' }] }, plan).issues[0]?.path).toBe('scenes[0].sceneId');
+    expect(validateSceneDesignCollection({ scenes: [{ ...design, sceneId: 'missing' }] }, plan)[0]?.path).toBe('scenes[0].sceneId');
     const document = emptyEditorDocumentV2();
     document.semantics = withSceneDesignsInSemantics(document.semantics, { scenes: [design] });
     document.semantics = withSceneDesignsInSemantics(document.semantics, { scenes: [{ ...design, choreography: 'Revised temporal design.' }] });
     expect(sceneDesignsFromDocument(document)?.scenes).toEqual([{ ...design, choreography: 'Revised temporal design.' }]);
-    expect(sceneDesignsMarkdownFromDocument(document)).toContain('Revised temporal design.');
   });
 });

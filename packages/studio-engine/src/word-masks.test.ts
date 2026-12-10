@@ -42,15 +42,12 @@ describe('word masks', () => {
     const ranges = maskedAudioRanges(segs);
     expect(ranges).toHaveLength(1);
     expect(ranges[0]!.audio).toBe('beep');
-    // 'damn good' spans 0.6–1.2: the mask starts a little before and ends a little after
     expect(ranges[0]!.start).toBeCloseTo(0.6 - MASK_LEAD_SEC, 6);
     expect(ranges[0]!.end).toBeCloseTo(1.2 + MASK_TAIL_SEC, 6);
     expect(maskedAudioAt(ranges, 0.7)).toBe('beep');
     expect(maskedAudioAt(ranges, 0.5)).toBeNull();
-    // A different kind next to it keeps its own span
     const mixed = applyWordMasks(segs, [{ sentenceIndex: 0, wordIndex: 4 }], { audio: 'mute' });
     expect(maskedAudioRanges(mixed).map((r) => r.audio)).toEqual(['beep', 'mute']);
-    // Two beeped words with a short gap between them overlap through the margins and merge
     const apart = applyWordMasks([sentence()], [{ sentenceIndex: 0, wordIndex: 1 }, { sentenceIndex: 0, wordIndex: 3 }], { audio: 'beep' });
     expect(maskedAudioRanges(apart)).toHaveLength(1);
   });

@@ -1,31 +1,19 @@
-/**
- * Local similarity gate for paid rendered-frame review.
- *
- * The fingerprint is computed from the final composed frame before the harness timecode is drawn.
- * It combines coarse colour structure with an average perceptual hash: tiny talking-head motion can
- * collapse to one representative, while a changed layout/scene stays eligible for cloud review.
- */
 
 const COLOR_GRID = 16;
 const HASH_GRID = 8;
 
 export interface ReviewFrameFingerprint {
-  /** RGB cell averages normalized to 0..1, row-major. */
   colors: Float32Array;
-  /** 8×8 average-hash bits. */
   hash: Uint8Array;
 }
 
 export interface ReviewFrameSimilarity {
-  /** Mean absolute RGB-cell difference, normalized to 0..1. */
   colorDistance: number;
-  /** Perceptual-hash Hamming distance, normalized to 0..1. */
   hashDistance: number;
 }
 
 export interface ReviewFrameCandidate {
   atSec: number;
-  /** Visible overlay/caption signature. Different expected content is never deduplicated. */
   expected: string;
   fingerprint?: ReviewFrameFingerprint;
 }
@@ -37,7 +25,6 @@ export interface ReviewFrameGroup<T extends ReviewFrameCandidate> {
 
 const luma = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
-/** Build a compact local fingerprint from RGBA pixels. No model/network dependency. */
 export function fingerprintReviewPixels(
   rgba: Uint8ClampedArray,
   width: number,
@@ -113,7 +100,6 @@ export function compareReviewFingerprints(
   return { colorDistance: color / a.colors.length, hashDistance: hash / a.hash.length };
 }
 
-/** Conservative threshold: both colour structure and perceptual layout must agree. */
 export function areReviewFramesSimilar(
   a: ReviewFrameFingerprint,
   b: ReviewFrameFingerprint,
@@ -122,7 +108,6 @@ export function areReviewFramesSimilar(
   return distance.colorDistance <= 0.055 && distance.hashDistance <= 0.16;
 }
 
-/** First representative wins. Missing fingerprints remain distinct (paid review is the safe fallback). */
 export function groupSimilarReviewFrames<T extends ReviewFrameCandidate>(
   frames: T[],
   options: { forceCloudAll?: boolean } = {},

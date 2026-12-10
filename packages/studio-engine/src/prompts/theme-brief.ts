@@ -1,4 +1,3 @@
-/** The general theme's structural design brief for the LLM (colors derived from the footage, structure fixed). */
 
 export const THEME_GENERAL_BRIEF = `# General — STRUCTURAL design system (colors come from the footage, structure is fixed)
 

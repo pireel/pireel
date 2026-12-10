@@ -9,7 +9,6 @@ type Handler = (
   command: EditorCommand,
 ) => EditorCommandResult;
 const handlers = new Map<string, Handler>();
-/** Hosts may implement optional metadata operations without adding product policy to the editor. */
 export function registerEditorCommandExtension(type: string, handler: Handler) {
   handlers.set(type, handler);
 }

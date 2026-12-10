@@ -26,9 +26,7 @@ describe('export file sink', () => {
   });
 
   it('reserves index room above what a track of that length holds', () => {
-    // One packet a frame for the picture.
     expect(exportVideoPacketLimit(81_000)).toBeGreaterThan(81_000);
-    // Measured in Chrome: 60 s of 48 kHz AAC is 2816 packets, 120 s is 5628.
     expect(exportAudioPacketLimit(60)).toBeGreaterThan(2816);
     expect(exportAudioPacketLimit(120)).toBeGreaterThan(5628);
     expect(exportAudioPacketLimit(0)).toBeGreaterThan(0);

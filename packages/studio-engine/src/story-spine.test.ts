@@ -29,8 +29,8 @@ describe('story spine', () => {
   it('packs gaps and overlaps from frame 0 in start order, moving linked partners along', () => {
     const base = project();
     const broken = withSpine(base, (clips) => {
-      clips[1]!.startFrame = 90; // a gap of 30 before s2
-      clips[2]!.startFrame = 100; // s3 overlaps s2
+      clips[1]!.startFrame = 90;
+      clips[2]!.startFrame = 100;
       clips[1]!.linkGroupId = 'g';
     });
     const voice = broken.timeline.tracks.find((track) => track.role === 'narration')!.clips[0]!;

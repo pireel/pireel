@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { isSourceSplit, transitionHandleTime } from './composition-core';
 
 describe('transition handles', () => {
-  // A long recording split at a camera change: A shows 229.625–238.833, B goes on from 238.833.
   const A = { srcStart: 229.625, srcEnd: 238.833 };
   const B = { srcStart: 238.833, srcEnd: 240.917 };
 

@@ -13,15 +13,14 @@ function project() {
     video: null,
     blocks: [],
     shots: [
-      { id: 'main-shot', srcStart: 0, srcEnd: 4, treatment: 'full' },
-      { id: 'insert-shot', src: 'https://media.example/insert.mp4', srcStart: 0, srcEnd: 3, treatment: 'full' },
+      { id: 'main-shot', srcStart: 0, srcEnd: 4 },
+      { id: 'insert-shot', src: 'https://media.example/insert.mp4', srcStart: 0, srcEnd: 3 },
     ],
   };
   const document = compositionToEditorDocument({ projectId: 'p', composition }).document;
   const clips = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId)!.clips;
   const mainAssetId = (clips[0] as { assetId: string }).assetId;
   const insertAssetId = (clips[1] as { assetId: string }).assetId;
-  // The runtime composition: the main shot has no src, inserted sources keep their session URL.
   expect(clips.map((clip) => clip.id)).toEqual(['main-shot', 'insert-shot']);
   return { document, composition, mainAssetId, insertAssetId };
 }
@@ -53,7 +52,6 @@ describe('runtimeTranscriptsFollowingDocument', () => {
     p.document.semantics.transcripts = { [p.mainAssetId]: main, [p.insertAssetId]: insert };
     const same = runtimeTranscriptsFollowingDocument(p.document, p.composition, {
       main: [{ text: 'main line', end: 2, start: 0 }],
-      // A src-less narrative clip is seeded under its asset id, as the session metadata keys it.
       clips: { [src]: [{ end: 3, text: 'inserted line', start: 0 }], [p.mainAssetId]: main },
     });
     expect(same).toBeNull();

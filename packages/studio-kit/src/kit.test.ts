@@ -10,9 +10,6 @@ const CTXS = {
   cjk: { box: { w: 900, h: 620 }, canvas: { w: 1080, h: 1920 }, lang: 'zh' },
 } satisfies Record<string, RenderCtx>;
 
-/** Design axes (variant × motion × …) fully crossed, with the SURFACE axes — which are orthogonal
- *  to layout and shared verbatim by every component — sampled instead. Crossing all of them too
- *  multiplied every component's cases by 24 for no extra coverage. */
 const SURFACE_AXES = ['surface', 'border', 'radius'];
 const SURFACE_SAMPLES: Record<string, string>[] = [
   {},
@@ -76,13 +73,11 @@ describe.each(Object.keys(components) as ComponentId[])('component %s', (cid) =>
     for (const ctx of Object.values(CTXS)) {
       const { html, timeline } = render(cid, 'b2', combo, ctx);
       expect(html).not.toMatch(/<script/i);
-      // every CSS selector in the style block is scoped under #b2
       const css = html.match(/<style>([\s\S]*)<\/style>/)?.[1] ?? '';
       for (const line of css.split('}')) {
         const sel = line.split('{')[0]?.trim();
         if (sel) expect(sel.startsWith('#b2'), `unscoped selector: ${sel}`).toBe(true);
       }
-      // timeline only targets this block
       for (const m of timeline.matchAll(/querySelector\('([^']+)'\)|tl\.(?:from|to)\('([^']+)'/g)) {
         expect((m[1] ?? m[2] ?? '').startsWith('#b2')).toBe(true);
       }
@@ -90,9 +85,6 @@ describe.each(Object.keys(components) as ComponentId[])('component %s', (cid) =>
   });
 
   it('never tweens className', () => {
-    // GSAP's className plugin caches and rewrites the element's whole inline style, clobbering any
-    // autoAlpha/transform the same element is mid-tween on — it froze steps' items invisible once.
-    // Emphasis must set the one property it means to change.
     for (const combo of combos) {
       const { timeline } = render(cid, 'b7', combo, CTXS.portraitCard);
       expect(timeline).not.toContain('className');
@@ -100,8 +92,6 @@ describe.each(Object.keys(components) as ComponentId[])('component %s', (cid) =>
   });
 
   it('never stacks two from() tweens on one selector', () => {
-    // Two from()s on the same element make the second capture the first's mid-entrance hidden state
-    // as its END value, freezing it invisible (hit once in comparison's winner emphasis).
     for (const combo of combos) {
       const { timeline } = render(cid, 'b8', combo, CTXS.portraitCard);
       const seen = new Set<string>();
@@ -114,13 +104,11 @@ describe.each(Object.keys(components) as ComponentId[])('component %s', (cid) =>
   });
 
   it('flips ink light on a dark surface', () => {
-    // A component that owns its background owns legibility on it: dark panel, light type, with no
-    // second setting to remember. Skips components without a surface (their ink follows the theme).
     if (!('surfaceColor' in (def.jsonSchema as { properties: Record<string, unknown> }).properties)) return;
     const dark = render(cid, 'b9', { surface: 'card', surfaceColor: '#2E2C2B' }, CTXS.portraitCard).html;
     const wrap = dark.match(/\.wrap\{[^}]*\}/)?.[0] ?? '';
     const ink = wrap.match(/color:([^;]+);/)?.[1] ?? '';
-    expect(ink).not.toContain('--sk-fg'); // the theme's dark ink would vanish on this panel
+    expect(ink).not.toContain('--sk-fg');
   });
 
   it('is deterministic', () => {
@@ -135,7 +123,6 @@ describe.each(Object.keys(components) as ComponentId[])('component %s', (cid) =>
     const hostile: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(props)) {
       if (v.type === 'string' && !v.enum) hostile[k] = HOSTILE;
-      // rows: one hostile row covering every string field of the row schema
       if (v.type === 'array' && v.items?.properties) {
         hostile[k] = [
           Object.fromEntries(

@@ -1,13 +1,3 @@
-/**
- * Caption re-lay / narration beats — parameterized pure functions (extracted from
- * the workbench component: the original closed over clipAsrRef/compRef, so using
- * them on both ends means passing the data as params).
- *
- * Consumers: workbench (thin wrapper feeding refs) + server-executor (offline MCP:
- * when the tab is closed, remove_words/set_captions run server-side, data from
- * studio_projects.context). Pure-module discipline: zero react/browser deps (same
- * tier as build-blocks).
- */
 
 import { PUNCT_END, alnumCount, segmentTokens, wordsFromText } from './caption-fx';
 import { getCaptionPreset } from './caption-presets';
@@ -19,39 +9,25 @@ import { maskCueText, maskedWordText } from './word-masks';
 import { joinWords, loneHan } from './caption-fx';
 import { captionLineSegments } from './caption-layout-metrics';
 
-/** Source-domain predicate: the narration/transcript timeline belongs to the narration source (segments without a src field). */
 export const inNarrationSource = (c: VideoShot): boolean => !c.src;
 
-/** Intermediate derived shape: an edited-timeline sentence fragment with si-stamped words + source pointer. */
 export type MappedSeg = Omit<AsrSegment, 'words'> & { words: CueWord[]; ref: CueRef };
 
-/** Floor width for a provider word stamp; below the cut threshold a mistimed word would read as cut. */
 const MIN_WORD_SEC = 0.06;
-/** A word whose mapped span is this short or shorter was removed by the edit. */
 const CUT_WORD_MAX_SEC = 0.03;
 
-/** Where one spoken word lands on the edited timeline, or null when the edit removed it. */
 export type WordPlacement = (word: { start: number; end: number }) => { start: number; end: number } | null;
 
-/** A word's floor-width source span: providers stamp short syllables as points. */
 function wordSourceSpan(word: { start: number; end: number }): { start: number; end: number } {
   return { start: word.start, end: Math.max(word.end, word.start + MIN_WORD_SEC) };
 }
 
-/**
- * One piece of media owns each word. A cut that lands inside a word leaves both sides playing a
- * piece of it; the caption must not show the word twice, nor drop it because a remainder was
- * short. The owner is the range playing the word's midpoint, else the one playing most of it
- * (over a third of the word, more than a cut sliver); nobody when the whole word was removed.
- */
 export function chooseWordOwner<T extends { start: number; end: number }>(ranges: readonly T[], word: { start: number; end: number }): T | null {
   const span = wordSourceSpan(word);
   const mid = (span.start + span.end) / 2;
   const byMid = ranges.find((range) => mid >= range.start && mid < range.end);
   if (byMid) return byMid;
   let best: T | null = null;
-  // The midpoint was cut away: a remainder counts only when it is a real share of the word, not the
-  // sliver a cut near the word's edge leaves (that sliver would show a word nobody hears).
   let bestOverlap = Math.max(CUT_WORD_MAX_SEC, (span.end - span.start) * 0.34);
   for (const range of ranges) {
     const overlap = Math.min(span.end, range.end) - Math.max(span.start, range.start);
@@ -60,21 +36,16 @@ export function chooseWordOwner<T extends { start: number; end: number }>(ranges
   return best;
 }
 
-/** Placement through a monotone source→edited function (one media range, e.g. a single clip). */
 function loosePlacement(mapSourceSec: (sourceSec: number) => number): WordPlacement {
   return (word) => {
     const span = wordSourceSpan(word);
     const start = mapSourceSec(span.start);
     const end = mapSourceSec(span.end);
-    // Word width only shrinks, never grows: when a cut / insert lands mid-word,
-    // the loose mapping would swallow the whole inserted duration into the word.
     const placed = { start, end: Math.min(end, start + (span.end - span.start) + 0.05) };
-    // A span that collapsed was cut away (the loose mapping folds a removed range onto one instant).
     return placed.end - placed.start > CUT_WORD_MAX_SEC ? placed : null;
   };
 }
 
-/** Placement across one source's shots on the edited timeline: the owning shot plays the word. */
 function ownerPlacement(shots: VideoShot[], inSrc: (c: VideoShot) => boolean): WordPlacement {
   const ranges = clipSpans(shots)
     .filter((span) => inSrc(span.clip))
@@ -89,7 +60,6 @@ function ownerPlacement(shots: VideoShot[], inSrc: (c: VideoShot) => boolean): W
   };
 }
 
-/** Map one transcript source through an arbitrary source-time → edited-time function. */
 export function mapTranscriptSegsToEdited(
   segs: AsrSegment[],
   mapSourceSec: (sourceSec: number) => number,
@@ -105,7 +75,6 @@ function mapTranscriptSegsToEditedWith(segs: AsrSegment[], place: WordPlacement,
       .flatMap((w, wi) => {
         const placed = place(w);
         if (!placed) return [];
-        // A text mask swaps the caption copy only; timing stays the spoken word's.
         const sourceIndex = (w as CueWord).si ?? wi;
         return [{ ...w, text: maskedWordText(s, sourceIndex, w.text), si: sourceIndex, start: placed.start, end: placed.end,
           ...(s.wordDecorations?.[sourceIndex] ? { decoration: s.wordDecorations[sourceIndex] } : {}) }];
@@ -132,15 +101,10 @@ function mapTranscriptSegsToEditedWith(segs: AsrSegment[], place: WordPlacement,
   return out;
 }
 
-/** Map a source's transcript word times (that source's coords) onto the edited
- *  timeline (final coords) and drop words fully cut away — used when laying/re-
- *  laying captions: caption blocks live on the edited timeline, so after cutting
- *  you can't lay them by source time directly. */
 export function mapSegsToEdited(segs: AsrSegment[], shots: VideoShot[], inSrc: (c: VideoShot) => boolean = inNarrationSource, srcKey: string | null = null): MappedSeg[] {
   return mapTranscriptSegsToEditedWith(segs, ownerPlacement(shots, inSrc), srcKey);
 }
 
-/** All-source transcript → edited-timeline caption data: narration source + each inserted source mapped by its own predicate, sorted by edited time. */
 export function mappedCaptionSegs(shots: VideoShot[], narr: AsrSegment[] | null, clipAsr: Record<string, AsrSegment[]>): MappedSeg[] {
   return [
     ...(narr?.length ? mapSegsToEdited(narr, shots) : []),
@@ -148,15 +112,20 @@ export function mappedCaptionSegs(shots: VideoShot[], narr: AsrSegment[] | null,
   ].sort((a, b) => a.start - b.start);
 }
 
-/** Split a sentence/fragment translation into per-cue pieces, proportional to each cue's share of
- *  the source text, on the translation's own word boundaries (same tokenizer as captions). A break
- *  close to the proportional point prefers to follow punctuation, and every cue gets at least one
- *  word when there are enough. Approximate by nature (word order diverges across languages); the
- *  translation itself is made per sentence upstream. */
 export function distributeSub(sub: string, weights: number[]): string[] {
   const tokens = segmentTokens(sub);
-  const total = weights.reduce((a, b) => a + Math.max(0, b), 0);
   if (!weights.length) return [];
+  let maxWeight = 0;
+  const clean = weights.map((raw) => {
+    const value = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    if (value > maxWeight) maxWeight = value;
+    return value;
+  });
+  let total = clean.reduce((a, b) => a + b, 0);
+  if (!Number.isFinite(total) && maxWeight > 0) {
+    for (let i = 0; i < clean.length; i++) clean[i] = clean[i]! / maxWeight;
+    total = clean.reduce((a, b) => a + b, 0);
+  }
   if (!tokens.length || !total) return weights.map(() => '');
   if (weights.length === 1) return [joinWords(tokens)];
   const size = tokens.map((token) => Math.max(1, alnumCount(token)));
@@ -169,9 +138,8 @@ export function distributeSub(sub: string, weights: number[]): string[] {
   let from = 0;
   let acc = 0;
   for (let i = 0; i < weights.length - 1; i++) {
-    acc += Math.max(0, weights[i]!);
+    acc += clean[i]!;
     const target = (acc / total) * sizeTotal;
-    // Short of words, the leading cues take one each and the trailing cues stay empty.
     const lowest = from + (minEach || (from < tokens.length ? 1 : 0));
     const highest = Math.max(lowest, tokens.length - minEach * (weights.length - 1 - i));
     let best = Math.max(lowest, Math.min(highest, from));
@@ -189,7 +157,6 @@ export function distributeSub(sub: string, weights: number[]): string[] {
   return out;
 }
 
-/** A cue's share of its sentence: letters and digits it shows (punctuation weighs nothing). */
 function cueWeight(words: readonly { text: string }[]): number {
   return Math.max(1, words.reduce((total, word) => total + alnumCount(word.text), 0));
 }
@@ -212,8 +179,6 @@ function lockedCueRanges(words: readonly CueWord[], keys: readonly string[] | un
     const startPos = positionBySourceIndex.get(sourceStart);
     const endPos = positionBySourceIndex.get(sourceEnd);
     if (startPos == null || endPos == null || endPos < startPos) continue;
-    // A cut through the middle of an edited cue invalidates that layout lock for this fragment. Do
-    // not stretch the user's copy over non-contiguous surviving words.
     let contiguous = endPos - startPos === sourceEnd - sourceStart;
     for (let position = startPos; contiguous && position <= endPos; position += 1) {
       contiguous = (words[position]!.si ?? position) === sourceStart + position - startPos;
@@ -223,7 +188,6 @@ function lockedCueRanges(words: readonly CueWord[], keys: readonly string[] | un
   return ranges.sort((left, right) => left.startPos - right.startPos || left.endPos - right.endPos);
 }
 
-/** Automatic cueing fills untouched gaps; manually edited cue ranges remain indivisible. */
 function cueChunksRespectingLocks(
   words: CueWord[],
   layoutKeys: readonly string[] | undefined,
@@ -243,14 +207,13 @@ function cueChunksRespectingLocks(
   return chunks;
 }
 
-/** Reading phrases stay within a speech turn; layout only breaks them further when necessary. */
 export function speechPhraseChunks<W extends { text: string; start: number; end: number }>(words: W[]): W[][] {
   const result: W[][] = [];
   const text = joinWords(words.map((word) => word.text));
   const sentenceEnds = new Set<number>();
   try {
     for (const part of new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(text)) sentenceEnds.add(part.index + part.segment.trimEnd().length);
-  } catch { /* Timed pause and width limits remain available without ICU sentence segmentation. */ }
+  } catch {}
   let current: W[] = [];
   let offset = 0;
   words.forEach((word, index) => {
@@ -259,12 +222,10 @@ export function speechPhraseChunks<W extends { text: string; start: number; end:
     offset += word.text.length;
     const sentenceEnd = sentenceEnds.has(offset);
     if (next) offset += joinWords([word.text, next.text]).length - word.text.length - next.text.length;
-    // The length cap waits up to one more second rather than split two lone Han characters (口|播).
     const span = next ? next.end - current[0]!.start : 0;
     const overLong = span > 6 && !(span <= 7 && loneHan(word.text) && loneHan(next!.text));
     const paused = !!next && next.start - word.end >= 0.5;
     if (overLong && !sentenceEnd && !paused) {
-      // Too long to read as one phrase: end it at its last clause, not in the middle of one (搞|一个).
       const clauseEnd = current.findLastIndex((item, at) => at < current.length - 1 && PUNCT_END.test(item.text));
       if (clauseEnd >= 0) { result.push(current.slice(0, clauseEnd + 1)); current = current.slice(clauseEnd + 1); return; }
     }
@@ -278,21 +239,9 @@ export function speechPhraseChunks<W extends { text: string; start: number; end:
 export interface DisplayCueOptions {
   subLang?: string;
   canvasW?: number;
-  /** Sparse persisted caption style; defaults are applied here to match rendering. */
   style?: Partial<CaptionStyle>;
 }
 
-/** DISPLAY CUES — the single derivation both the caption blocks and the panel's line list consume,
- *  so "one row = one on-screen line" holds by construction. Per source sentence: take the words that
- *  survive the edit (mapSegsToEdited), then split by the renderer's real font metrics. cueLayout
- *  ranges are indivisible locks: editing wording never moves that cue's boundary. Each cue carries
- *  ref {src, seg, w0, w1} pointing back into the source sentence for edit/translation write-back.
- *  Cue translation: the group's stored sub (fragment-range key cueSubs["gw0:gw1"], else the
- *  whole-sentence sub) is DISTRIBUTED across the group's cues by word share — the second line
- *  follows the cue segmentation; exact per-cue keys (manual line edits / BYO word-sync) override
- *  their own piece. No cut-staleness checks: whatever is stored gets shown (user-locked).
- *  opts.subLang = the CURRENT bilingual target: translations stamped with a DIFFERENT known language
- *  are stale (left over from a language switch) and are hidden; unstamped ones (legacy/BYO) show. */
 export function displayCuesFromMappedSegs(
   mapped: MappedSeg[],
   sourceSegment: (ref: CueRef) => AsrSegment | undefined,
@@ -309,33 +258,28 @@ export function displayCuesFromMappedSegs(
     opts?.canvasW ?? 1080,
     { bold: style?.bold, font: style?.font },
   ));
-  // Pass 1: cue chunks per fragment. Pass 2: one sentence, one distribution — a sentence cut into
-  // several surviving fragments still carries a single translation, spread once across every cue
-  // of that sentence in play order; distributing per fragment repeated the whole sentence under
-  // each fragment.
   const prepared = mapped.flatMap((g) => {
     const words = g.words;
     if (!words.length) return [];
     const gRef = g.ref;
     const srcSeg = gRef ? sourceSegment(gRef) : undefined;
-    // An explicit empty cueLayout means "temporarily unlocked" during a controlled re-layout.
-    // Missing cueLayout falls back to cueTexts for drafts written by the short-lived combined
-    // copy/layout format; every new write persists the two concerns separately.
     const layoutKeys = srcSeg?.cueLayout ?? (srcSeg?.cueTexts ? Object.keys(srcSeg.cueTexts) : undefined);
     return [{ g, gRef, srcSeg, chunks: cueChunksRespectingLocks(words, layoutKeys, split) }];
   });
   const sentencePieces = new Map<string, string[]>();
   const sentenceKey = (gRef: CueRef | undefined) => `${gRef?.src ?? ''}|${gRef?.seg ?? -1}`;
   const chunksBySentence = new Map<string, number[]>();
-  for (const entry of prepared) chunksBySentence.set(sentenceKey(entry.gRef), [...(chunksBySentence.get(sentenceKey(entry.gRef)) ?? []), ...entry.chunks.map(cueWeight)]);
+  for (const entry of prepared) {
+    const key = sentenceKey(entry.gRef);
+    let list = chunksBySentence.get(key);
+    if (!list) chunksBySentence.set(key, list = []);
+    for (const chunk of entry.chunks) list.push(cueWeight(chunk));
+  }
   const out: DisplayCue[] = [];
   const consumed = new Map<string, number>();
   for (const { g, gRef, srcSeg, chunks } of prepared) {
     const subFresh = !srcSeg?.subLang || !opts?.subLang || srcSeg.subLang === opts.subLang;
     const key = sentenceKey(gRef);
-    // A translation stored for this fragment's range (a sentence the edit split apart is translated
-    // per uninterrupted stretch) wins for the fragment; otherwise the
-    // sentence translation is distributed once over all the sentence's cues.
     const fragmentSub = subFresh ? srcSeg?.cueSubs?.[`${gRef?.w0}:${gRef?.w1}`] : undefined;
     let pieces: string[] | undefined;
     if (fragmentSub) pieces = distributeSub(fragmentSub, chunks.map(cueWeight));
@@ -349,7 +293,7 @@ export function displayCuesFromMappedSegs(
       const w0 = c[0]!.si ?? 0;
       const w1 = c[c.length - 1]!.si ?? 0;
       const override = srcSeg?.cueTexts?.[`${w0}:${w1}`];
-      if (override === '') continue; // removed by the user: the words are spoken, nothing is shown
+      if (override === '') continue;
       const text = override !== undefined && srcSeg ? maskCueText(srcSeg, override, w0, w1) : joinWords(c.map((w) => w.text));
       const sub = subFresh ? (srcSeg?.cueSubs?.[`${w0}:${w1}`] ?? pieces?.[ci]) : undefined;
       out.push({
@@ -382,10 +326,6 @@ export function displayCues(
   );
 }
 
-/** Captions = a pure computation from the transcript: whenever the transcript
- *  changes (delete sentence/word, restore, edit word, inserted-clip transcript
- *  arrives), recompute the whole layer. No captions laid → return as-is (don't add
- *  a layer); no transcript from any source → keep the existing layer, don't clear. */
 export function relayCaptionLayer(
   blocks: Block[],
   shots: VideoShot[],
@@ -399,12 +339,6 @@ export function relayCaptionLayer(
   return [...blocks.filter((b) => !isSentenceCaption(b)), ...captionBlocksFromAsr(cues)];
 }
 
-/** Narration sentences within a time window → local-time beats (0 = window start),
- *  giving compose precise timing. Mapped per-shot: the window is EDITED time,
- *  sentences are each source's SOURCE time — for whatever shots the window covers,
- *  take that shot's source sentences within the corresponding source-domain window
- *  and convert back to edited. Filtering source seconds against the edited window
- *  directly would drift. */
 export function beatsForWindow(
   shots: VideoShot[],
   narr: AsrSegment[] | null,
@@ -412,6 +346,7 @@ export function beatsForWindow(
   startSec: number,
   durationSec: number,
 ): { text: string; start: number; end: number }[] {
+  if (!Number.isFinite(startSec) || !Number.isFinite(durationSec) || durationSec <= 0) return [];
   const winEnd = startSec + durationSec;
   const spansAll = clipSpans(shots);
   const beats: { text: string; start: number; end: number }[] = [];
@@ -424,20 +359,21 @@ export function beatsForWindow(
       const srcFrom = sp.clip.srcStart + (ovS - sp.editedStart);
       const srcTo = sp.clip.srcStart + (ovE - sp.editedStart);
       for (const s of segs) {
-        if (!s.text?.trim() || s.end <= srcFrom + 0.05 || s.start >= srcTo - 0.05) continue;
-        beats.push({
-          text: s.text.trim(),
-          start: Math.max(0, sp.editedStart + (s.start - sp.clip.srcStart) - startSec),
-          end: Math.max(0, Math.min(sp.editedStart + (s.end - sp.clip.srcStart), winEnd) - startSec),
-        });
+        if (!s.text?.trim() || !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.end <= s.start) continue;
+        if (s.end <= srcFrom + 0.05 || s.start >= srcTo - 0.05) continue;
+        const start = Math.max(0, sp.editedStart + (s.start - sp.clip.srcStart) - startSec);
+        const end = Math.max(start, Math.min(sp.editedStart + (s.end - sp.clip.srcStart), winEnd) - startSec);
+        beats.push({ text: s.text.trim(), start, end });
       }
     }
     beats.sort((a, b) => a.start - b.start);
   } else {
-    // No shots (defensive; in theory a placeholder always comes with shots): fall back to the old convention, edited = source
     for (const s of narr ?? []) {
-      if (!s.text?.trim() || s.end <= startSec + 0.05 || s.start >= winEnd - 0.05) continue;
-      beats.push({ text: s.text.trim(), start: Math.max(0, s.start - startSec), end: Math.max(0, Math.min(s.end, winEnd) - startSec) });
+      if (!s.text?.trim() || !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.end <= s.start) continue;
+      if (s.end <= startSec + 0.05 || s.start >= winEnd - 0.05) continue;
+      const start = Math.max(0, s.start - startSec);
+      const end = Math.max(start, Math.min(s.end, winEnd) - startSec);
+      beats.push({ text: s.text.trim(), start, end });
     }
   }
   return beats;

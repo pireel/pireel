@@ -11,10 +11,6 @@ export type ApplyDirectorPlanResult =
   | { ok: true; document: EditorDocumentV2; createdClipIds: string[] }
   | { ok: false; document: EditorDocumentV2; error: string };
 
-/**
- * Save a plan as executable document semantics. Scene boundaries split the primary visual lane into
- * real editable identities without removing frames; the resulting clips are then linked to scenes.
- */
 export function applyDirectorPlanToDocument(
   document: EditorDocumentV2,
   plan: DirectorPlan,
@@ -45,9 +41,6 @@ export function applyDirectorPlanToDocument(
     }
   }
 
-  // An explicitly replaced whole-film contract invalidates its authored Scene passes. Timeline
-  // pixels remain untouched; the next execution pass will progressively author fresh designs
-  // against the new thesis rather than silently reusing stale composition intent.
   const semanticsWithoutStaleSceneDesigns = withoutSceneDesignsInSemantics(next.semantics);
   next = {
     ...next,

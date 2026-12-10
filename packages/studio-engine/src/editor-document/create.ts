@@ -9,7 +9,6 @@ export interface EmptyEditorDocumentOptions {
   theme?: ThemeId;
 }
 
-/** Native V2 project creation. A semantic primary track exists, but media and clips do not. */
 export function emptyEditorDocumentV2(options: EmptyEditorDocumentOptions = {}): EditorDocumentV2 {
   const fps = isFinitePositive(options.fps) ? Math.min(240, Math.max(1, Math.round(options.fps))) : DEFAULT_TIMELINE_FPS;
   const primaryNarrativeTrackId = 'track_primary_narrative';

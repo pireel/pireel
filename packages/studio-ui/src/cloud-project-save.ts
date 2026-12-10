@@ -1,5 +1,3 @@
-/** Defers effect cleanup by one microtask so React Strict Mode's setup-cleanup-setup probe
- * can retain the same resource. With no subsequent setup, the latest cleanup still runs. */
 export class DeferredEffectDisposer {
   private readonly generations = new WeakMap<object, number>();
 

@@ -1,8 +1,3 @@
-/**
- * A sandboxed component preview cannot be inspected by its React parent. This tiny reporter runs
- * inside the srcDoc and sends back the painted content bounds, so receipt cards can frame the
- * component itself instead of shrinking the entire project canvas around it.
- */
 
 export interface PreviewContentBounds {
   x: number;

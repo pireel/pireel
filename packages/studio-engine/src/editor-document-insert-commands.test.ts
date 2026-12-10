@@ -38,7 +38,7 @@ function narrative(id: string, startFrame: number, durationFrames: number, sourc
     durationFrames,
     sourceInSec,
     sourceOutSec,
-    properties: { treatment: 'full' },
+    properties: {},
     enabled: true,
   };
 }

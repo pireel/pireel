@@ -12,7 +12,6 @@ interface FakeSample {
   close: () => void;
 }
 
-/** Frames every 0.1s; each `samples(start)` call is one decode run that yields from the frame containing start. */
 const runs: number[] = [];
 const FRAME = 0.1;
 function sample(index: number): FakeSample {
@@ -31,6 +30,13 @@ vi.mock('mediabunny', () => ({
   BlobSource: class {},
   UrlSource: class {},
   Input: class {},
+  VideoSample: class {
+    constructor(readonly frame: { close(): void }, readonly init: { timestamp: number; duration: number }) {}
+    get timestamp() { return this.init.timestamp; }
+    get duration() { return this.init.duration; }
+    draw() {}
+    close() { this.frame.close(); }
+  },
   VideoSampleSink: class {
     samples(start = 0) {
       runs.push(start);
@@ -43,8 +49,9 @@ vi.mock('mediabunny', () => ({
 }));
 
 vi.mock('@pireel/studio-engine/video-edit/mediabunny-warnings', () => ({}));
+vi.mock('./media', () => ({ durableFileSig: async () => 'pireel2:0:1' }));
 
-import { FrameCursor, decodableMediaUrl } from './video-frame-decoder';
+import { SourceFrameDecoder, TrackFrameCursor, decodableMediaUrl } from './video-frame-decoder';
 
 describe('FrameCursor', () => {
   beforeEach(() => {
@@ -53,7 +60,7 @@ describe('FrameCursor', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  const cursor = () => new FrameCursor({} as never, 1080, 1920);
+  const cursor = () => new TrackFrameCursor({} as never, 1080, 1920);
 
   it('answers the frame at or before the requested time and continues the same decode for forward reads', async () => {
     const c = cursor();
@@ -63,7 +70,7 @@ describe('FrameCursor', () => {
     expect(next?.timestamp).toBe(0.3);
     const held = await c.frameAt(0.34);
     expect(held?.timestamp).toBe(0.3);
-    expect(runs).toEqual([0.25]); // one decode run served all three reads
+    expect(runs).toEqual([0.25]);
   });
 
   it('restarts the decode for a jump or a backward read', async () => {
@@ -92,6 +99,40 @@ describe('FrameCursor', () => {
     c.close();
     expect(drawn?.closed).toBe(true);
     expect(await c.frameAt(0.3)).toBeNull();
+  });
+});
+
+describe('a cursor on the host\'s decoder', () => {
+  it('closes the video it was opening when it is closed first', async () => {
+    const opened: { closed: boolean }[] = [];
+    let late: (() => void) | null = null;
+    const video = () => {
+      const state = { closed: false };
+      opened.push(state);
+      return {
+        width: 64, height: 36, duration: 1, startTime: 0, fps: 30, rotation: 0, hardware: true, hasAudio: false,
+        frameAt: async (time: number) => ({ frame: { close() {} } as unknown as VideoFrame, time, duration: 1 / 30 }),
+        close: () => { state.closed = true; },
+      };
+    };
+    setStudioProviders({
+      ...unavailableProviders(),
+      hostVideo: {
+        open: () => (opened.length === 0 ? Promise.resolve(video()) : new Promise((resolve) => { late = () => resolve(video()); })),
+      },
+    });
+    const decoder = (await SourceFrameDecoder.open(new File([], 'a.mp4')))!;
+    expect(decoder.hosted).toBe(true);
+    decoder.cursor();
+    const second = decoder.cursor();
+    const reading = second.frameAt(0);
+    await vi.waitFor(() => expect(late).not.toBeNull());
+    second.close();
+    late!();
+    expect(await reading).toBeNull();
+    expect(opened.map((state) => state.closed)).toEqual([false, true]);
+    decoder.close();
+    expect(opened.map((state) => state.closed)).toEqual([true, true]);
   });
 });
 

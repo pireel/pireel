@@ -1,4 +1,3 @@
-/** Shared canvas-derived video generation defaults for browser and server agents. */
 export function adaptiveGeneratedVideoSpec(width: number, height: number): {
   aspectRatio: '9:16' | '16:9' | '1:1';
   resolution: '480p' | '720p' | '1080p';

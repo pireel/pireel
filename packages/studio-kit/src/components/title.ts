@@ -1,11 +1,3 @@
-/**
- * title — the opener / section / closer card.
- *
- * Variants:
- *  - hero     the opening statement: big centered type, accent underline sweep.
- *  - section  a chapter marker: index numeral + left-aligned title over a rule.
- *  - outro    the sign-off: centered title + call-to-action sub in an accent chip.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { defineSchema, en, text, reqText, type PropsOf } from '../schema';

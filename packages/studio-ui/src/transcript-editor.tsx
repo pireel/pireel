@@ -15,13 +15,13 @@ import { CLEANUP_PAUSE_KEEP_SEC, CLEANUP_PAUSE_OVER_SEC, transcriptPauses, trans
 import type { CaptionCueEdit } from '@pireel/studio-engine/caption-document-edit';
 import type { WordDecorationPatch } from '@pireel/studio-engine/word-decorations';
 import { DEFAULT_MASK_TEXT, type WordMaskPatch } from '@pireel/studio-engine/word-masks';
+import { addChatQuote } from './chat-quotes';
 import { TranscriptSelectionBar, type TimelineMaskTarget, type TimelineScriptCut, type TranscriptAddKind } from './script-panel';
-import { activeTranscriptTokenIndex, transcriptParagraphs, transcriptRemovals, transcriptSelectionEdits, transcriptTokens, type TranscriptParagraph, type TranscriptRemoval, type TranscriptToken } from './transcript-editor-model';
+import { activeTranscriptTokenIndex, transcriptParagraphs, transcriptRemovals, transcriptSelectionEdits, transcriptSpeechKey, transcriptTokens, type TranscriptParagraph, type TranscriptRemoval, type TranscriptToken } from './transcript-editor-model';
 import { t } from './i18n';
 import { CaptionsToolbarContext, TRANSCRIPT_TOOL_CLASS, TRANSCRIPT_TOOL_LABEL_CLASS, TRANSCRIPT_TOOLBAR_CLASS } from './captions-toolbar-slot';
 import { playhead } from './playhead';
 const noPlaybackSubscription = () => () => {};
-/** Per side: whole scripts under ~6000 characters go to the drafting model in full. */
 const CONTEXT_CHARS = 6000;
 
 type TranscriptSelection = { left: number; top: number } & (
@@ -30,7 +30,6 @@ type TranscriptSelection = { left: number; top: number } & (
   | { kind: 'removed'; removal: TranscriptRemoval; part: TranscriptRemoval['parts'][number] }
 );
 
-/** A cut source range to put back: where its kept neighbour sits and what it continues. */
 export interface TranscriptRestore {
   trackId: string;
   clipId: string;
@@ -45,13 +44,10 @@ function selectionPosition(rect: DOMRect, desiredWidth = 480) {
   return { left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)), top: Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - 240)) };
 }
 
-/** One caption line's share of a translation; `mine` = it plays in this section. */
 interface TranslationPiece { text: string; mine: boolean }
 
-/** Rows per auto highlight request (the service takes at most 400). */
 const AUTO_HIGHLIGHT_BATCH = 200;
 
-/** What a section may ask of the editor; one object for the editor's life, so sections stay memoised. */
 interface SectionActions {
   seek: (sec: number) => void;
   close: () => void;
@@ -59,16 +55,9 @@ interface SectionActions {
   wordClick: (token: TranscriptToken) => void;
 }
 
-/**
- * One section of the script. Memoised on what it shows, and that leaves the playhead out: a section
- * can hold a quarter of an hour of words, so what plays now is marked on its elements by the editor
- * (`data-transcript-active`) instead of rendering them all again. A selection reaches a section
- * only while it is in it.
- */
 const TranscriptSection = memo(function TranscriptSection({ paragraph, index, selection, translation, translationLang, styleHighlight, canRestore, actions }: {
   paragraph: TranscriptParagraph;
   index: number;
-  /** The open selection while it is in this section, else null. */
   selection: TranscriptSelection | null;
   translation: (TranslationPiece[] | null)[] | undefined;
   translationLang: string | undefined;
@@ -93,7 +82,6 @@ const TranscriptSection = memo(function TranscriptSection({ paragraph, index, se
           {removal.parts.map((part, partIndex) => {
             const picked = selection?.kind === 'removed' && selection.part === part;
             const previous = removal.parts[partIndex - 1];
-            // Struck words keep their spacing, like the live words around them.
             const gap = previous?.kind === 'word' && part.kind === 'word' && latinJoin(previous.text, part.text) ? ' ' : '';
             return <Fragment key={partIndex}>{gap}<button type="button" title={canRestore ? t('panels.deletedClickRestore') : undefined} aria-pressed={picked}
               onClick={(event) => { actions.close(); if (canRestore) actions.select({ kind: 'removed', removal, part, ...selectionPosition(event.currentTarget.getBoundingClientRect(), 220) }); }}
@@ -142,7 +130,13 @@ const TranscriptSection = memo(function TranscriptSection({ paragraph, index, se
   </section>;
 });
 
-export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, playing, active = true, extracting, onExtract, onSeek, onCut, onRestore, onEdit, onDecorate, onMask, onAddAtRange, addKinds, autoHighlight }: {
+const clock = (sec: number) => `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
+
+export function quoteCaptionRange(projectId: string, text: string, startSec: number, endSec: number): boolean {
+  return addChatQuote(projectId, { source: t('captions.quoteSource', { from: clock(startSec), to: clock(endSec) }), text });
+}
+
+export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, playing, active = true, extracting, onExtract, onSeek, onCut, onRestore, onEdit, onDecorate, onMask, onAddAtRange, onAskAtRange, addKinds, autoHighlight }: {
   document: EditorDocumentV2;
   currentTimeSec: number;
   playing: boolean;
@@ -151,31 +145,28 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
   onExtract: () => void;
   onSeek: (time: number) => void;
   onCut: (cuts: TimelineScriptCut[], message: string) => void;
-  /** Put cut source back at its cut (absent: removed source is shown but not restorable here). */
   onRestore?: (restores: TranscriptRestore[], message: string) => void;
   onEdit: (edits: CaptionCueEdit[]) => boolean;
   onDecorate: (targets: TimelineMaskTarget[], patch: WordDecorationPatch, replaceHighlights?: TimelineMaskTarget[]) => void;
   onMask: (targets: TimelineMaskTarget[], patch: WordMaskPatch, message: string) => void;
-  /** Insert text / sticker / media / sound over a selection's time range. */
   onAddAtRange?: (kind: TranscriptAddKind, text: string, startSec: number, endSec: number, at: { left: number; top: number; before: string; after: string }) => void;
+  onAskAtRange?: (text: string, startSec: number, endSec: number) => void;
   addKinds?: readonly TranscriptAddKind[];
-  /** Hosted auto-highlight picker: exact phrases per row (absent = no button). */
   autoHighlight?: (rows: { index: number; text: string }[]) => Promise<{ index: number; text: string }[]>;
 }) {
-  const tokens = useMemo(() => transcriptTokens(document), [document]);
-  // Only pauses the cleanup would shorten are worth a label; shorter ones are natural breaths.
-  const pauses = useMemo(() => transcriptPauses(document).filter((pause) => pause.endSec - pause.startSec > CLEANUP_PAUSE_OVER_SEC + 1e-7), [document]);
-  // What cuts took out stays in the script, struck through at its cut, so it can be put back.
-  const removals = useMemo(() => transcriptRemovals(document), [document]);
-  const paragraphs = useMemo(() => transcriptParagraphs(document, tokens, pauses, removals), [document, tokens, pauses, removals]);
+  const speechKey = transcriptSpeechKey(document);
+  const speechDocumentRef = useRef({ key: '', transcripts: null as unknown, document });
+  if (speechDocumentRef.current.key !== speechKey || speechDocumentRef.current.transcripts !== document.semantics.transcripts) {
+    speechDocumentRef.current = { key: speechKey, transcripts: document.semantics.transcripts, document };
+  }
+  const speechDocument = speechDocumentRef.current.document;
+  const tokens = useMemo(() => transcriptTokens(speechDocument), [speechDocument]);
+  const pauses = useMemo(() => transcriptPauses(speechDocument).filter((pause) => pause.endSec - pause.startSec > CLEANUP_PAUSE_OVER_SEC + 1e-7), [speechDocument]);
+  const removals = useMemo(() => transcriptRemovals(speechDocument), [speechDocument]);
+  const paragraphs = useMemo(() => transcriptParagraphs(speechDocument, tokens, pauses, removals), [speechDocument, tokens, pauses, removals]);
   const byId = useMemo(() => new Map(tokens.map((token) => [token.id, token])), [tokens]);
   const styleHighlight = captionHighlightColor(document.appearance.captionStyle ?? {});
-  // With a translation line on, each section shows its sentences' translations under the source text.
   const translationLang = document.appearance.captionStyle?.sub?.lang;
-  // Translations under each section. A sentence (or, when the edit split it apart, each
-  // uninterrupted stretch of it) shows its whole translation under every section it spans, with the
-  // parts the captions put on other sections' lines dimmed. The parts come from the laid-out
-  // caption lines, so the underline matches what plays on screen.
   const sectionTranslations = useMemo(() => {
     const out = new Map<string, (TranslationPiece[] | null)[]>();
     if (!translationLang) return out;
@@ -207,7 +198,6 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
       }
       return out;
     }
-    // Captions not laid out: the stored translation under the section where its sentence starts.
     const started = new Set<string>();
     for (const paragraph of paragraphs) {
       for (const token of paragraph.tokens) {
@@ -231,8 +221,6 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
   const [drafts, setDrafts] = useState<CaptionCueEdit[] | null>(null);
   const [highlighting, setHighlighting] = useState(false);
   const captionsToolbar = useContext(CaptionsToolbarContext);
-  // One call for every sentence on screen; the result lands as ordinary word highlights
-  // (one decorate commit, one undo). A phrase that is not in its row is skipped.
   const runAutoHighlight = async () => {
     if (!autoHighlight || highlighting) return;
     const sentences = [...new Map(tokens.map((token) => [`${token.assetId}:${token.si}`, { assetId: token.assetId, si: token.si }])).values()]
@@ -273,8 +261,6 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
     setSelection(null); setDrafts(null);
     window.getSelection()?.removeAllRanges();
   }, [playing]);
-  // Follow only when the playhead reaches a different word. Closing a selection or restyling a
-  // word re-runs this effect with the same word; that must not pull the pane back to the playhead.
   const followedRef = useRef<string | null>(null);
   useEffect(() => {
     const list = listRef.current;
@@ -294,8 +280,6 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
     }
   }, [activeToken, playing, selection, active]);
   const selectedTokens = selection?.kind === 'words' ? selection.tokens : [];
-  // What plays now is marked on the elements themselves. Runs after every render: one that
-  // replaced the words leaves new elements unmarked, and finding three is cheap next to rendering.
   const litRef = useRef<Element[]>([]);
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -330,8 +314,6 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
       seekRef.current(token.startSec);
     },
   }));
-  // Metadata/style commits may replace the document while a user is selecting. Only changes
-  // to the displayed words or their timing invalidate that selection.
   const transcriptIdentity = useMemo(() => JSON.stringify({ words: tokens.map(({ id, text, startSec, endSec }) => [id, text, startSec, endSec]), pauses: pauses.map(({ id, startSec, endSec }) => [id, startSec, endSec]) }), [tokens, pauses]);
   useEffect(() => { setSelection(null); setDrafts(null); }, [transcriptIdentity]);
   useEffect(() => {
@@ -372,9 +354,6 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
     const finish = () => {
       if (!selectingRef.current) return;
       selectingRef.current = false;
-      // A drag may end outside the scroll pane. Finish at document level, then ignore
-      // the browser's following click so it cannot seek or replace the selected range;
-      // the playhead moves to where the selection starts instead.
       const selected = readSelectionRef.current();
       suppressClickRef.current = selected.length > 0;
       if (selected.length) seekRef.current(Math.min(...selected.map((token) => token.startSec)));
@@ -392,8 +371,6 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
       window.document.removeEventListener('selectionchange', changed);
     };
   }, []);
-  /** Narration around a selection for AI drafting: the whole script when it is short enough
-   *  (almost always), else the nearest CONTEXT_CHARS on each side. */
   const contextAround = (fromSec: number, toSec: number) => {
     const before = joinWords(tokens.filter((token) => token.endSec <= fromSec + 1e-7).map((token) => token.text));
     const after = joinWords(tokens.filter((token) => token.startSec >= toSec - 1e-7).map((token) => token.text));
@@ -440,8 +417,6 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
         selectingRef.current = true;
         suppressClickRef.current = false;
         setSelection(null); setDrafts(null);
-        // Starting inside the previous native selection otherwise starts a text drag.
-        // Preserve Shift-extension and the browser's double/triple-click word selection.
         const native = window.getSelection();
         if (!event.shiftKey && event.detail === 1 && native && listRef.current?.contains(native.anchorNode)) native.removeAllRanges();
       }}
@@ -463,7 +438,7 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
         translation={sectionTranslations.get(paragraph.id)} translationLang={translationLang}
         styleHighlight={styleHighlight} canRestore={!!onRestore} actions={sectionActions} />)}
     </div>
-    {selection && createPortal(<div data-transcript-toolbar data-script-pop className="border-line bg-panel text-ink fixed z-[100] rounded-lg border p-1.5 shadow-xl" style={{ left: selection.left, top: selection.top, width: 'max-content', maxWidth: 'calc(100vw - 24px)' }}>
+    {selection && createPortal(<div data-transcript-toolbar data-script-pop className="border-popup-line bg-panel text-ink fixed z-[100] rounded-lg border p-1.5 shadow-xl" style={{ left: selection.left, top: selection.top, width: 'max-content', maxWidth: 'calc(100vw - 24px)' }}>
       {drafts ? <div className="flex w-[min(360px,calc(100vw-40px))] flex-col gap-2 p-1">
         <div className="flex items-center justify-between text-[12px] font-medium">{t('captions.editSelection')}<button type="button" aria-label={t('workbench.close')} onClick={close} className="text-ink-3 rounded p-1 hover:bg-panel-2"><X size={14} /></button></div>
         <div className="max-h-52 space-y-2 overflow-y-auto">
@@ -498,6 +473,7 @@ export function TranscriptEditor({ document, currentTimeSec: pausedTimeSec, play
       /> : <TranscriptSelectionBar
         text={joinWords(selection.tokens.map((token) => token.text))} canEdit onRequestEdit={() => setDrafts(transcriptSelectionEdits(selection.tokens))}
         onDecorate={(patch) => { onDecorate(targets, patch); close(); }} styleHighlight={styleHighlight}
+        {...(onAskAtRange ? { onAsk: () => { onAskAtRange(joinWords(selection.tokens.map((token) => token.text)), Math.min(...selection.tokens.map((token) => token.startSec)), Math.max(...selection.tokens.map((token) => token.endSec))); close(); } } : {})}
         addKinds={addKinds}
         {...(onAddAtRange ? { onAdd: (kind: TranscriptAddKind) => { onAddAtRange(kind, joinWords(selection.tokens.map((token) => token.text)), Math.min(...selection.tokens.map((token) => token.startSec)), Math.max(...selection.tokens.map((token) => token.endSec)), { left: selection.left, top: selection.top, ...contextAround(Math.min(...selection.tokens.map((token) => token.startSec)), Math.max(...selection.tokens.map((token) => token.endSec))) }); close(); } } : {})}
         onDelete={() => { onCut(cutsFor(selection.tokens), t('panels.deletedNSelectedWords', { n: targets.length })); close(); }}

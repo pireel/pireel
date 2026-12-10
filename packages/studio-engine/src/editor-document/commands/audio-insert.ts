@@ -16,7 +16,6 @@ function assetError(asset: EditorMediaAsset): string | null {
   return null;
 }
 
-/** Place one audio clip without shifting or clearing overlapping material on its lane. */
 export function insertAudioClip(
   document: EditorDocumentV2,
   trackId: string,

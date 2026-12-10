@@ -1,15 +1,5 @@
 'use client';
 
-/**
- * "Export for other editors": one ZIP the creator unpacks and opens in Premiere Pro, DaVinci Resolve
- * or Final Cut Pro to keep editing. It holds the timeline (xmeml for Premiere/Resolve, FCPXML for
- * Final Cut/Resolve), every media file it uses, each graphic rendered as a transparent movie, the
- * captions as subtitles, and a README saying how to open it and what did not carry over.
- *
- * Paths inside the package are ASCII (archive tools disagree on non-ASCII names). The timelines point
- * at a fixed folder — /Users/Shared/Pireel/<folder>/ on a Mac, C:\Pireel\<folder>\ on Windows — so
- * unpacking there links everything at once; anywhere else, one "locate" relinks the rest.
- */
 
 import { ALL_FORMATS, BlobSource, Input } from 'mediabunny';
 import type { Composition, EditorDocumentV2, EditorMediaAsset } from '@pireel/studio-engine/composition';
@@ -25,11 +15,8 @@ export type NleExportStage = 'media' | 'graphics' | 'package';
 export interface NlePackageInput {
   document: EditorDocumentV2;
   comp: Composition;
-  /** The project's name, shown as the sequence name in the other editor. */
   title: string;
-  /** An asset's bytes, wherever they live (local or cloud); null = unavailable. */
   assetFile: (asset: EditorMediaAsset) => Promise<File | null>;
-  /** Captions as shown (empty when captions are off), and their translation when there is one. */
   captions: SubtitleCue[];
   translatedCaptions?: SubtitleCue[];
   onProgress?: (stage: NleExportStage, done: number, total: number) => void;
@@ -54,7 +41,6 @@ const EXTENSIONS: Record<string, string> = {
   'image/png': 'png', 'image/jpeg': 'jpg',
 };
 
-/** Lowercase ASCII words of a label, for file names inside the package. */
 function slug(value: string | undefined, fallback: string): string {
   const ascii = (value ?? '').normalize('NFKD').replace(/[^\x20-\x7e]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
   return ascii || fallback;
@@ -68,7 +54,6 @@ function extensionOf(file: File, kind: EditorMediaAsset['kind']): string {
   return kind === 'audio' ? 'm4a' : kind === 'image' ? 'png' : 'mp4';
 }
 
-/** Other editors read PNG and JPEG everywhere; anything else (WebP, AVIF, GIF) becomes a PNG. */
 async function editorFriendlyImage(file: File): Promise<File> {
   if (file.type === 'image/png' || file.type === 'image/jpeg') return file;
   const bitmap = await createImageBitmap(file);
@@ -84,7 +69,6 @@ async function editorFriendlyImage(file: File): Promise<File> {
   }
 }
 
-/** Duration, pixel size and sound of a file, for assets whose metadata the document lacks. */
 async function probe(file: File): Promise<Pick<NleMediaFile, 'durationSec' | 'width' | 'height' | 'hasAudio'>> {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
@@ -111,7 +95,6 @@ export async function buildNlePackage(input: NlePackageInput): Promise<NlePackag
   const folder = `Pireel-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
   const entries: ZipEntry[] = [];
 
-  // 1. Media: every asset a clip uses, under an ASCII name.
   const plan = editorDocumentRenderPlan(doc);
   const used = new Map<string, EditorMediaAsset>();
   for (const track of plan.tracks) for (const entry of track.clips) if (entry.asset) used.set(entry.asset.id, entry.asset);
@@ -131,7 +114,6 @@ export async function buildNlePackage(input: NlePackageInput): Promise<NlePackag
   }
   input.onProgress?.('media', used.size, used.size);
 
-  // 2. Graphics: each graphic clip alone, as a transparent full-frame movie.
   const graphicPaths = new Map<string, string>();
   const jobs = plan.tracks.flatMap((track) => track.clips.flatMap((entry) => (
     entry.clip.kind === 'graphic' && comp.blocks.some((block) => block.id === entry.clipId)
@@ -160,7 +142,6 @@ export async function buildNlePackage(input: NlePackageInput): Promise<NlePackag
   }
   cancelCheck();
 
-  // 3. Timelines, subtitles and the README.
   input.onProgress?.('package', 0, 1);
   const timeline = buildNleTimeline(doc, {
     name: input.title,

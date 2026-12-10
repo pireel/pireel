@@ -7,7 +7,6 @@ const shot = (length: number, contentRole: EditModeCandidate['contentRole'], fac
 });
 const source = (assetId: string, candidates: EditModeCandidate[], speaksToCamera = false): EditModeSource => ({ assetId, candidates, speaksToCamera });
 
-// A travel portrait pool: one person, several outfits, mostly facing or turning to the camera.
 const portraitPool = [
   source('boat', [shot(18, 'person-primary', 'frontal', 'Lime green ruffled maxi dress'), shot(6, 'person-primary', 'back', 'Lime green dress')]),
   source('beach', [shot(12, 'person-primary', 'profile', 'Yellow crochet tube top and long skirt'), shot(10, 'mixed', 'back'), shot(8, 'person-primary', 'frontal', 'Yellow tube top, white headband')]),

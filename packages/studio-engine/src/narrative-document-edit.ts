@@ -1,7 +1,5 @@
-/** Native primary-narrative insertion and ordering transactions. */
 
 import type { VideoShot } from './composition-core';
-import { atomicMediaFramingFromTreatment } from './composition-core';
 import {
   applyEditorCommand,
   isVisualEditorTrack,
@@ -15,6 +13,7 @@ import {
   type NarrativeTimelineClip,
   type NarrativeProperties,
 } from './editor-document';
+import { normalizeSourceCanvasSize } from './editing-primitives';
 import { clearRangeFromClip } from './editor-document/commands/clip-geometry';
 import { detachDanglingClipAnchors, updateScenesForClipChanges } from './editor-document/commands/clip-references';
 import { validateEditorDocumentV2 } from './editor-document/validation';
@@ -33,7 +32,6 @@ export interface AddNarrativeDocumentClipInput {
   configureCanvas?: boolean;
   mode?: 'ripple' | 'overwrite';
   sceneId?: string;
-  /** Preferred project-local library identity. Content-equal assets may still be distinct imports. */
   assetId?: string;
   assetLabel?: string;
   assetLibrary?: EditorMediaAsset['library'];
@@ -49,8 +47,8 @@ export interface InsertNarrativeAssetRangeInput {
   sourceOutSec: number;
   properties: NarrativeProperties;
   box?: NarrativeTimelineClip['box'];
-  mediaFraming?: NarrativeTimelineClip['mediaFraming'];
-  /** Restore-only: fold the inserted source gap back into compatible source-contiguous neighbours. */
+  crop?: NarrativeTimelineClip['crop'];
+  radius?: NarrativeTimelineClip['radius'];
   coalesceAdjacent?: boolean;
 }
 
@@ -98,17 +96,12 @@ function existingAsset(document: EditorDocumentV2, shot: VideoShot): EditorMedia
 
 function presentationKey(clip: NarrativeTimelineClip): string {
   const { transIn: _boundaryTransition, ...properties } = clip.properties;
-  const mediaFraming = clip.mediaFraming ?? atomicMediaFramingFromTreatment(
-    clip.properties.treatment ?? 'full',
-    clip.properties.treatSize,
-    clip.properties.treatCrop,
-    clip.properties.preciseFraming,
-  );
   return JSON.stringify({
     enabled: clip.enabled,
     linkGroupId: clip.linkGroupId,
     box: clip.box,
-    mediaFraming,
+    crop: clip.crop,
+    radius: clip.radius,
     properties,
   });
 }
@@ -220,13 +213,12 @@ function coalesceRestoredNarrativeClip(
 function narrativeProperties(shot: VideoShot): NarrativeTimelineClip['properties'] {
   const {
     id: _id, src: _src, srcSig: _srcSig, srcStart: _srcStart, srcEnd: _srcEnd,
-    mediaFraming: _mediaFraming,
+    box: _box, crop: _crop, radius: _radius,
     ...properties
   } = shot;
   return properties;
 }
 
-/** Add one equal-standing source and ripple every sync-locked lane in a single publish transaction. */
 export function addNarrativeDocumentClip(input: AddNarrativeDocumentClipInput): NarrativeStructureEditResult {
   if (!input.shot.id.trim()) return failure(input.document, 'invalid-command', 'Narrative clip id is required.', 'shot.id');
   if (!input.shot.src?.trim()) return failure(input.document, 'invalid-command', 'Inserted narrative source is required.', 'shot.src');
@@ -243,7 +235,7 @@ export function addNarrativeDocumentClip(input: AddNarrativeDocumentClipInput): 
   const primary = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId);
   const firstSource = !primary?.clips.some((clip) => clip.kind === 'narrative');
   if (firstSource && input.configureCanvas !== false && input.sourceWidth && input.sourceHeight) {
-    const canvas = applyEditorCommand(document, { type: 'canvas.patch', patch: { width: input.sourceWidth, height: input.sourceHeight } });
+    const canvas = applyEditorCommand(document, { type: 'canvas.patch', patch: normalizeSourceCanvasSize(input.sourceWidth, input.sourceHeight) });
     if (!canvas.ok) return { ok: false, document: input.document, error: canvas.error };
     document = canvas.document;
     receipts.push(canvas.receipt);
@@ -276,7 +268,9 @@ export function addNarrativeDocumentClip(input: AddNarrativeDocumentClipInput): 
     enabled: true,
     sourceInSec: input.shot.srcStart,
     sourceOutSec: input.shot.srcEnd,
-    ...(input.shot.mediaFraming ? { mediaFraming: input.shot.mediaFraming } : {}),
+    ...(input.shot.box ? { box: input.shot.box } : {}),
+    ...(input.shot.crop ? { crop: input.shot.crop } : {}),
+    ...(input.shot.radius ? { radius: input.shot.radius } : {}),
     properties: narrativeProperties(input.shot),
   };
   const inserted = applyEditorCommand(document, {
@@ -299,7 +293,6 @@ export function addNarrativeDocumentClip(input: AddNarrativeDocumentClipInput): 
   };
 }
 
-/** Restore/place a range from an asset already owned by the document. */
 export function insertNarrativeAssetRange(input: InsertNarrativeAssetRangeInput): NarrativeStructureEditResult {
   const asset = input.document.assets[input.assetId];
   if (!asset || asset.kind !== 'video') return failure(input.document, 'invalid-command', `Narrative video asset does not exist: ${input.assetId}`, 'assetId');
@@ -328,7 +321,8 @@ export function insertNarrativeAssetRange(input: InsertNarrativeAssetRangeInput)
       sourceInSec: input.sourceInSec,
       sourceOutSec: input.sourceOutSec,
       ...(input.box ? { box: input.box } : {}),
-      ...(input.mediaFraming ? { mediaFraming: input.mediaFraming } : {}),
+      ...(input.crop ? { crop: input.crop } : {}),
+      ...(input.radius ? { radius: input.radius } : {}),
       properties: input.properties,
     },
   });
@@ -352,7 +346,6 @@ export function insertNarrativeAssetRange(input: InsertNarrativeAssetRangeInput)
   };
 }
 
-/** Reorder stable narrative identities and relay managed captions atomically. */
 export function reorderNarrativeDocumentClips(
   document: EditorDocumentV2,
   clipIds: readonly string[],
@@ -364,9 +357,6 @@ export function reorderNarrativeDocumentClips(
   return { ok: true, document: captions.document, receipts: [reordered.receipt, captions.receipt] };
 }
 
-/** Move one primary clip to an exact final-cut time. The destination is overwrite semantics on the
- * primary lane only: unrelated graphics/audio lanes keep their absolute positions, while managed
- * captions are derived again from the resulting narrative geometry. */
 export function moveNarrativeDocumentClip(input: MoveNarrativeDocumentClipInput): NarrativeStructureEditResult {
   if (!input.clipId.trim()) return failure(input.document, 'invalid-command', 'Narrative clip id is required.', 'clipId');
   if (!Number.isFinite(input.atSec) || input.atSec < 0) return failure(input.document, 'invalid-range', 'Narrative move time must be non-negative.', 'atSec');
@@ -433,8 +423,6 @@ export function moveNarrativeDocumentClip(input: MoveNarrativeDocumentClipInput)
   };
 }
 
-/** Promote one semantic-primary video clip into an ordinary compositing clip. The media asset and
- * stable clip identity are retained, so render/export and any clip anchors keep addressing it. */
 export function moveNarrativeDocumentClipToVisualTrack(
   input: MoveNarrativeDocumentClipToVisualTrackInput,
 ): NarrativeStructureEditResult {
@@ -495,7 +483,6 @@ export function moveNarrativeDocumentClipToVisualTrack(
     ...(narrative.linkGroupId ? { linkGroupId: narrative.linkGroupId } : {}),
     sourceInSec: narrative.sourceInSec,
     sourceOutSec: narrative.sourceOutSec,
-    fit: 'cover',
   };
   const tracks = moved.document.timeline.tracks.map((track) => {
     if (track.id === primary.id) return { ...track, clips: track.clips.filter((clip) => clip.id !== narrative.id) };

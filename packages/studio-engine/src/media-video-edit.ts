@@ -1,12 +1,10 @@
+import { normalizeColor } from './color-grade';
 import {
   patchShotAudio,
-  patchShotFraming,
-  shotFilterCss,
   type ShotFilter,
-  type ShotFramingPatch,
-  type ShotZoom,
   type VideoShot,
 } from './composition-core';
+import type { ClipPlacement, PlacementKey } from './placement';
 import {
   applyEditorCommand,
   patchNarrativeClips,
@@ -16,21 +14,23 @@ import {
 } from './editor-document';
 
 export interface MediaVideoSettingsPatch {
-  framing?: ShotFramingPatch;
+  placement?: ClipPlacement;
   filter?: ShotFilter | null;
   audio?: { volumeDb?: number; mute?: boolean; fadeInSec?: number; fadeOutSec?: number };
-  /** An animated push-in on top of the static framing; null removes it. */
-  zoom?: ShotZoom | null;
+  placementKeys?: PlacementKey[] | null;
+  cutout?: boolean;
 }
 
+export type MediaVideoShot = VideoShot & { personMatte?: boolean };
+
 export type MediaVideoEditResult =
-  | { ok: true; document: EditorDocumentV2; shot: VideoShot }
+  | { ok: true; document: EditorDocumentV2; shot: MediaVideoShot }
   | { ok: false; error: string; data?: unknown };
 
 export interface MediaVideoClipEntry {
   trackId: string;
   clip: MediaTimelineClip;
-  shot: VideoShot;
+  shot: MediaVideoShot;
 }
 
 export interface VideoClipSettingsPatchUpdate {
@@ -42,19 +42,18 @@ export type VideoClipSettingsBatchResult =
   | { ok: true; document: EditorDocumentV2 }
   | { ok: false; error: string; data?: unknown };
 
-/** Adapt an ordinary multi-track video clip to the shot-settings surface without changing its kind. */
-export function mediaTimelineClipAsVideoShot(clip: MediaTimelineClip): VideoShot {
+export function mediaTimelineClipAsVideoShot(clip: MediaTimelineClip): MediaVideoShot {
   return {
     id: clip.id,
     srcStart: clip.sourceInSec,
     srcEnd: clip.sourceOutSec,
-    treatment: clip.video?.treatment ?? 'full',
     ...(clip.video ?? {}),
-    ...(clip.mediaFraming ? { mediaFraming: clip.mediaFraming } : {}),
+    ...(clip.box ? { box: clip.box } : {}),
+    ...(clip.crop ? { crop: clip.crop } : {}),
+    ...(clip.radius ? { radius: clip.radius } : {}),
   };
 }
 
-/** Video clips on every ordinary visual lane, in stable document order. */
 export function mediaVideoClipEntries(document: EditorDocumentV2): MediaVideoClipEntry[] {
   const entries: MediaVideoClipEntry[] = [];
   for (const track of document.timeline.tracks) {
@@ -66,16 +65,10 @@ export function mediaVideoClipEntries(document: EditorDocumentV2): MediaVideoCli
   return entries;
 }
 
-/** Keep only settings that belong to a video clip; timeline/source geometry remains top-level. */
-export function mediaVideoPropertiesFromShot(shot: VideoShot): MediaVideoProperties {
+export function mediaVideoPropertiesFromShot(shot: MediaVideoShot): MediaVideoProperties {
   return {
-    treatment: shot.treatment,
     ...(shot.personMatte ? { personMatte: true } : {}),
-    ...(shot.treatSize != null ? { treatSize: shot.treatSize } : {}),
-    ...(shot.treatCrop != null ? { treatCrop: shot.treatCrop } : {}),
-    ...(shot.preciseFraming ? { preciseFraming: shot.preciseFraming } : {}),
     ...(shot.filter ? { filter: shot.filter } : {}),
-    ...(shot.zoom ? { zoom: shot.zoom } : {}),
     ...(shot.volumeDb != null ? { volumeDb: shot.volumeDb } : {}),
     ...(shot.audioMuted ? { audioMuted: true } : {}),
     ...(shot.audioFadeInSec ? { audioFadeInSec: shot.audioFadeInSec } : {}),
@@ -83,8 +76,6 @@ export function mediaVideoPropertiesFromShot(shot: VideoShot): MediaVideoPropert
   };
 }
 
-/** One transactional write path for preset framing, grading, and source-audio settings on a video
- * clip outside the semantic primary lane. The same clip id keeps these settings across lane moves. */
 export function applyMediaVideoSettingsPatch(
   document: EditorDocumentV2,
   input: { trackId: string; clipId: string; patch: MediaVideoSettingsPatch },
@@ -96,18 +87,21 @@ export function applyMediaVideoSettingsPatch(
   const asset = document.assets[clip.assetId];
   if (asset?.kind !== 'video') return { ok: false, error: `Clip is not video media: ${input.clipId}` };
 
-  let shot = mediaTimelineClipAsVideoShot(clip);
-  if (input.patch.framing) shot = patchShotFraming(shot, input.patch.framing);
+  let shot: MediaVideoShot = mediaTimelineClipAsVideoShot(clip);
+  const placement = input.patch.placement;
+  if (placement) {
+    const { box: _box, crop: _crop, radius: _radius, ...rest } = shot;
+    shot = { ...rest, ...placement };
+  }
   if ('filter' in input.patch) {
     const { filter: _filter, ...withoutFilter } = shot;
-    shot = input.patch.filter && shotFilterCss(input.patch.filter) !== 'none'
-      ? { ...withoutFilter, filter: input.patch.filter }
-      : withoutFilter as VideoShot;
+    const color = normalizeColor(input.patch.filter);
+    shot = color ? { ...withoutFilter, filter: color } : withoutFilter as VideoShot;
   }
   if (input.patch.audio) shot = patchShotAudio(shot, input.patch.audio);
-  if ('zoom' in input.patch) {
-    const { zoom: _zoom, ...withoutZoom } = shot;
-    shot = input.patch.zoom ? { ...withoutZoom, zoom: input.patch.zoom } : withoutZoom as VideoShot;
+  if (input.patch.cutout !== undefined) {
+    const { personMatte: _matte, ...withoutMatte } = shot;
+    shot = input.patch.cutout ? { ...withoutMatte, personMatte: true } : withoutMatte;
   }
 
   const result = applyEditorCommand(document, {
@@ -115,10 +109,9 @@ export function applyMediaVideoSettingsPatch(
     trackId: track.id,
     clipId: clip.id,
     patch: {
-      mediaFraming: shot.mediaFraming ?? null,
+      ...(placement ? { box: placement.box ?? { x: 0, y: 0, w: 1, h: 1 }, crop: placement.crop ?? null, radius: placement.radius ?? null } : {}),
+      ...('placementKeys' in input.patch ? { placementKeys: input.patch.placementKeys ?? null } : {}),
       video: mediaVideoPropertiesFromShot(shot),
-      // A corner or split framing is its own arrangement; it replaces the clip's layout.
-      ...(clip.pipLayout && shot.treatment !== 'full' && shot.treatment !== 'punch-in' ? { pipLayout: null } : {}),
     },
   });
   if (!result.ok) {
@@ -127,9 +120,6 @@ export function applyMediaVideoSettingsPatch(
   return { ok: true, document: result.document, shot };
 }
 
-/** Apply the same clip-scoped settings transaction to primary narrative clips and ordinary
- * multi-track video clips. Callers can therefore expose one Agent/UI surface without branching
- * on which visual lane currently owns a clip. No partial document escapes on failure. */
 export function applyVideoClipSettingsPatches(
   document: EditorDocumentV2,
   updates: readonly VideoClipSettingsPatchUpdate[],
@@ -142,6 +132,7 @@ export function applyVideoClipSettingsPatches(
   const seen = new Set<string>();
   const narrative = [] as Array<{ clipId: string; patch: MediaVideoSettingsPatch }>;
   const media = [] as Array<{ trackId: string; clipId: string; patch: MediaVideoSettingsPatch }>;
+  const stills = [] as Array<{ trackId: string; clipId: string; placementKeys: PlacementKey[] | null }>;
 
   for (const update of updates) {
     if (seen.has(update.clipId)) return { ok: false, error: `Video clip is targeted more than once: ${update.clipId}` };
@@ -152,7 +143,12 @@ export function applyVideoClipSettingsPatches(
       narrative.push(update);
       continue;
     }
-    if (found.clip.kind !== 'media' || document.assets[found.clip.assetId]?.kind !== 'video') {
+    const kind = found.clip.kind === 'media' ? document.assets[found.clip.assetId]?.kind : undefined;
+    if (kind === 'image' && Object.keys(update.patch).every((key) => key === 'placementKeys')) {
+      stills.push({ trackId: found.trackId, clipId: update.clipId, placementKeys: update.patch.placementKeys ?? null });
+      continue;
+    }
+    if (kind !== 'video') {
       return { ok: false, error: `Clip is not video media: ${update.clipId}` };
     }
     media.push({ trackId: found.trackId, ...update });
@@ -160,12 +156,7 @@ export function applyVideoClipSettingsPatches(
 
   let next = document;
   if (narrative.length) {
-    // The narrative patch command carries the zoom as a plain property (undefined removes it).
-    const result = patchNarrativeClips(next, narrative.map(({ clipId, patch }) => {
-      if (!('zoom' in patch)) return { clipId, patch };
-      const { zoom, ...rest } = patch;
-      return { clipId, patch: { ...rest, properties: { zoom: zoom ?? undefined } } };
-    }));
+    const result = patchNarrativeClips(next, narrative.map(({ clipId, patch }) => ({ clipId, patch })));
     if (!result.ok) {
       return {
         ok: false,
@@ -178,6 +169,11 @@ export function applyVideoClipSettingsPatches(
   for (const update of media) {
     const result = applyMediaVideoSettingsPatch(next, update);
     if (!result.ok) return result;
+    next = result.document;
+  }
+  for (const still of stills) {
+    const result = applyEditorCommand(next, { type: 'clip.patch', trackId: still.trackId, clipId: still.clipId, patch: { placementKeys: still.placementKeys } });
+    if (!result.ok) return { ok: false, error: result.error.message, data: { code: result.error.code, trackIds: result.error.trackIds } };
     next = result.document;
   }
   return { ok: true, document: next };

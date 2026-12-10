@@ -8,7 +8,7 @@ function baseDocument() {
   const composition = {
     ...emptyComposition(),
     video: { url: 'https://cdn.example/main.mp4', durationSec: 12 },
-    shots: [{ id: 'old-shot', srcStart: 0, srcEnd: 12, treatment: 'full' as const }],
+    shots: [{ id: 'old-shot', srcStart: 0, srcEnd: 12 }],
   };
   return compositionToEditorDocument({ projectId: 'generated-draft', composition: composition }).document;
 }
@@ -32,7 +32,7 @@ describe('applyGeneratedDraftDocument', () => {
       ...emptyComposition(),
       video: { url: 'blob:runtime-main', durationSec: 12 },
       shots: [
-        { id: 'shot-a', srcStart: 0, srcEnd: 4, treatment: 'full' as const },
+        { id: 'shot-a', srcStart: 0, srcEnd: 4 },
         { id: 'shot-b', srcStart: 5, srcEnd: 9, treatment: 'punch-in' as const },
       ],
       blocks: [{ id: 'planned', templateId: 'custom', slots: { spec: 'number' }, startSec: 1, durationSec: 2, trackIndex: 1, label: 'Planned' }],

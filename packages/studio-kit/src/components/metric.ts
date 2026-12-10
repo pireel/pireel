@@ -1,14 +1,3 @@
-/**
- * metric — one headline number, presented like it matters.
- *
- * Variants:
- *  - hero-number    the number IS the composition: kicker above, note below,
- *                   optional ghost numeral behind for depth. Any box shape.
- *  - split-editorial a magazine spread in miniature: accent-ruled left rail with
- *                   the kicker, the number owning the right column. Wide boxes.
- *  - badge          a stamped verdict chip: number in an accent-ringed badge,
- *                   label beneath. Small boxes / passing facts.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -40,21 +29,18 @@ export function renderMetric(id: string, raw: unknown, ctx: RenderCtx): RenderRe
   const cjk = isCjk(ctx.lang);
 
   const innerW = ctx.box.w - s.pad * 2;
-  // The trend chip rides on the value's baseline — charge it as extra glyphs so
-  // fitDown budgets for the real rendered width.
   const valueLen = p.value.length + (p.trend === 'none' ? 0 : 2);
   const hero = fitDown(
     p.variant === 'badge' ? Math.round(s.hero * 0.62) : s.hero,
     valueLen,
     cjk,
-    // split-editorial: the value owns only the main column (rail ≤34% + gap).
     p.variant === 'split-editorial' ? Math.round(innerW * 0.56) : p.variant === 'badge' ? Math.round(innerW * 0.7) : innerW,
     s.head,
   );
 
   const onCard = p.surface === 'card';
   const shadow = onCard ? '' : `text-shadow:var(--sk-ink-shadow, 0 2px 18px rgb(0 0 0 / 0.35));`;
-  const panel = surfaceCss(p, s); // background / outline / corners are the component's own props
+  const panel = surfaceCss(p, s);
 
   const trendChip =
     p.trend === 'none'

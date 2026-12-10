@@ -24,6 +24,19 @@ export interface TranscriptToken {
   masked: boolean;
 }
 
+export function transcriptSpeechKey(document: EditorDocumentV2): string {
+  const parts: unknown[] = [document.canvas.fps, document.semantics.primaryNarrativeTrackId ?? null, document.semantics.managedCaptionSource ?? null];
+  for (const track of document.timeline.tracks) {
+    parts.push(track.id, track.type, track.role ?? null, track.muted ?? false, track.hidden ?? false);
+    for (const clip of track.clips) {
+      if (!('assetId' in clip)) continue;
+      const media = clip as { assetId: string; sourceInSec?: number; sourceOutSec?: number; transcriptSectionId?: string; properties?: { speed?: number; mute?: boolean }; video?: { audioMuted?: boolean } };
+      parts.push(clip.id, clip.kind, media.assetId, media.transcriptSectionId ?? null, clip.startFrame, clip.durationFrames, media.sourceInSec ?? null, media.sourceOutSec ?? null, clip.enabled !== false, media.properties?.speed ?? 1, media.properties?.mute ?? false, media.video?.audioMuted ?? false);
+    }
+  }
+  return JSON.stringify(parts);
+}
+
 export function transcriptSourceRange(clip: SpeechTimelineClip, fps: number): [number, number] {
   const speed = clip.kind === 'audio' ? clip.properties.speed ?? 1 : 1;
   return [clip.sourceInSec, clip.sourceOutSec ?? clip.sourceInSec + clip.durationFrames / fps * speed];
@@ -34,15 +47,9 @@ export function transcriptTimelineTime(clip: SpeechTimelineClip, time: number, f
   return (clip.startFrame + Math.min(1, Math.max(0, (time - from) / Math.max(0.001, to - from))) * clip.durationFrames) / fps;
 }
 
-/** Display copy carries its original word range. Corrected phrases stay atomic rather than
- * inventing word timestamps or proportionally guessing their source-word indexes. */
 export function transcriptTokens(document: EditorDocumentV2): TranscriptToken[] {
   const fps = document.canvas.fps;
   const trackByClip = new Map(document.timeline.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, track.id] as const)));
-  // Each segment's words and the stretch of source their midpoints cover, read once per source. A
-  // clip shows a word whose midpoint it plays, so it skips every segment outside its own range:
-  // going through all of them for each clip was clips × segments of maps and lists (a recording
-  // cut into 413 clips built 130,000 of each on every edit).
   const readSegments = new Map<string, Array<{ words: NonNullable<AsrSegment['words']>; firstMid: number; lastMid: number }>>();
   const segmentsOf = (assetId: string) => {
     let read = readSegments.get(assetId);
@@ -102,42 +109,50 @@ export function transcriptTokens(document: EditorDocumentV2): TranscriptToken[] 
   }).sort((a, b) => a.startSec - b.startSec || a.clipId.localeCompare(b.clipId) || a.si - b.si || a.w0 - b.w0);
 }
 
-/** What a cut took out between two kept stretches of the same source: its words and silences, in
- *  source order, shown struck through where the cut sits so each can be put back. */
 export interface TranscriptRemoval {
   id: string;
   trackId: string;
-  /** The kept clip the removed source follows (or, at the very start, precedes). */
   clipId: string;
   assetId: string;
-  /** Timeline time of the cut. */
   atSec: number;
-  /** Section the restored source joins. */
   sectionId: string;
   parts: Array<{ kind: 'word' | 'pause'; text: string; sourceStart: number; sourceEnd: number }>;
 }
 
-/**
- * Removed source on the story track: every gap between consecutive kept clips of one source (in
- * timeline order, source moving forward), plus spoken words cut from before the first one. Pauses
- * inside a removal count when they are long enough to be a pause at all.
- */
 export function transcriptRemovals(document: EditorDocumentV2): TranscriptRemoval[] {
   const fps = document.canvas.fps;
   const primary = document.semantics.primaryNarrativeTrackId;
   const out: TranscriptRemoval[] = [];
   const byAsset = new Map<string, SpeechTimelineClip[]>();
+  const onPrimary = new Set(document.timeline.tracks.find((track) => track.id === primary)?.clips.map((clip) => clip.id) ?? []);
   for (const clip of selectedSpeechClips(document)) {
-    if (clip.kind !== 'narrative' || document.timeline.tracks.find((track) => track.clips.some((candidate) => candidate.id === clip.id))?.id !== primary) continue;
-    byAsset.set(clip.assetId, [...(byAsset.get(clip.assetId) ?? []), clip]);
+    if (clip.kind !== 'narrative' || !onPrimary.has(clip.id)) continue;
+    const list = byAsset.get(clip.assetId);
+    if (list) list.push(clip);
+    else byAsset.set(clip.assetId, [clip]);
   }
   for (const [assetId, clips] of byAsset) {
     const words = (document.semantics.transcripts[assetId] as AsrSegment[] | undefined ?? [])
       .flatMap((segment) => segment.words?.length ? segment.words : wordsFromText(segment.text, segment.start, segment.end));
     if (!words.length) continue;
     const ordered = [...clips].sort((a, b) => a.startFrame - b.startFrame);
+    const mids = words.map((word) => (word.start + word.end) / 2);
+    const sorted = mids.every((mid, index) => index === 0 || mids[index - 1]! <= mid);
+    const wordsBetween = (from: number, to: number) => {
+      if (!sorted) return words.filter((_, index) => mids[index]! > from && mids[index]! < to);
+      let low = 0;
+      let high = mids.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (mids[middle]! <= from) low = middle + 1;
+        else high = middle;
+      }
+      let end = low;
+      while (end < mids.length && mids[end]! < to) end += 1;
+      return words.slice(low, end);
+    };
     const partsBetween = (from: number, to: number, withPauses: boolean): TranscriptRemoval['parts'] => {
-      const inside = words.filter((word) => (word.start + word.end) / 2 > from && (word.start + word.end) / 2 < to);
+      const inside = wordsBetween(from, to);
       const parts: TranscriptRemoval['parts'] = [];
       let cursor = from;
       for (const word of inside) {
@@ -171,7 +186,6 @@ export interface TranscriptParagraph extends TranscriptSectionRun {
   items: Array<{ type: 'word'; token: TranscriptToken } | { type: 'pause'; pause: TranscriptPause } | { type: 'removed'; removal: TranscriptRemoval }>;
 }
 
-/** Read the canonical section runs, then assign each token once by its real clip occurrence. */
 export function transcriptParagraphs(document: EditorDocumentV2, tokens: TranscriptToken[], pauses: readonly TranscriptPause[] = [], removals: readonly TranscriptRemoval[] = []): TranscriptParagraph[] {
   const paragraphs = transcriptSectionRuns(selectedSpeechClips(document), document.canvas.fps)
     .map((run): TranscriptParagraph => ({ ...run, tokens: [], items: [] }));
@@ -181,14 +195,12 @@ export function transcriptParagraphs(document: EditorDocumentV2, tokens: Transcr
   for (const paragraph of paragraphs) paragraph.items = paragraph.tokens.map((token) => ({ type: 'word', token }));
   for (const pause of pauses) byParagraph.get(pause.paragraphId)?.items.push({ type: 'pause', pause });
   for (const removal of removals) owner.get(removal.clipId)?.items.push({ type: 'removed', removal });
-  // Removed source sits at its cut: after what plays before the cut, before what plays from it.
   const at = (item: TranscriptParagraph['items'][number]) => item.type === 'word' ? item.token.startSec : item.type === 'pause' ? item.pause.startSec : item.removal.atSec;
   const rank = (item: TranscriptParagraph['items'][number]) => item.type === 'removed' ? 0 : 1;
   for (const paragraph of paragraphs) paragraph.items.sort((a, b) => at(a) - at(b) || rank(a) - rank(b));
   return paragraphs;
 }
 
-/** Keep each source sentence separately editable, while committing a multi-sentence selection once. */
 export function transcriptSelectionEdits(tokens: TranscriptToken[]): CaptionCueEdit[] {
   const groups: Array<{ tokens: TranscriptToken[]; last: TranscriptToken }> = [];
   for (const token of tokens) {
@@ -202,7 +214,6 @@ export function transcriptSelectionEdits(tokens: TranscriptToken[]): CaptionCueE
   }));
 }
 
-/** Binary lookup keeps playhead subscriptions cheap even for long transcripts. */
 export function activeTranscriptTokenIndex(tokens: readonly { startSec: number; endSec: number }[], timeSec: number): number {
   let low = 0; let high = tokens.length - 1; let candidate = -1;
   while (low <= high) {

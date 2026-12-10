@@ -1,18 +1,3 @@
-/**
- * Studio Kit — typed motion-graphics components for video overlays.
- *
- * JSON in, animated HTML out:
- *
- *   import { render, components } from '@pireel/studio-kit';
- *
- *   const { html, timeline } = render('metric', 'b1',
- *     { value: '47%', label: 'conversion lift', trend: 'up' },
- *     { box: { w: 900, h: 620 }, canvas: { w: 1080, h: 1920 } });
- *
- * `components.metric.jsonSchema` is the structured-output contract to hand an
- * LLM; whatever comes back goes straight into `render` — parsing never throws,
- * malformed fields degrade to designed defaults.
- */
 
 import type { RenderCtx, RenderResult } from "./contract";
 import { STYLE_FIELDS, groupOf } from "./groups";
@@ -100,25 +85,15 @@ export { mythFactSchema, renderMythFact, type MythFactProps } from "./components
 export { particleTitleSchema, renderParticleTitle, type ParticleTitleProps } from "./components/particle-title";
 
 export interface ComponentDef {
-  /** JSON Schema (draft 2020-12) — the LLM/tool contract for this component's props. */
   jsonSchema: Record<string, unknown>;
-  /** All-defaults props (required fields take their placeholder). */
   defaults: Record<string, unknown>;
-  /** One-line purpose, for building component-catalog prompts. */
   summary: string;
-  /** Compact bilingual retrieval vocabulary. This is index metadata, never copied wholesale into
-   * a generation prompt; adding a component requires declaring how natural-language requests find it. */
   searchTerms: readonly string[];
   render: (id: string, props: unknown, ctx: RenderCtx) => RenderResult;
-  /** Schema gate — used when a blueprint stages the component instead of a built-in variant. */
   parse?: (props: unknown) => Record<string, unknown>;
-  /** The shared style fields a person would actually change on this component (default: all).
-   *  A component whose colours only make sense together offers its own scheme instead. */
   style?: readonly (keyof typeof STYLE_FIELDS)[];
 }
 
-/** The component registry. Additions are minor versions; renames/removals are never —
- *  props stored years ago must keep rendering. */
 const componentDefs = {
   metric: {
     jsonSchema: metricSchema.jsonSchema,
@@ -539,9 +514,6 @@ const componentDefs = {
   },
 } satisfies Record<string, ComponentDef>;
 
-/** Every component with the shared property model applied: the style group joins its contract and
- *  each property carries its group (`x-group`) for editors. Rendering is unchanged — the host
- *  applies style around the component. */
 function withSharedGroups<T extends Record<string, ComponentDef>>(defs: T): T {
   const styleProps = Object.fromEntries(Object.entries(STYLE_FIELDS).map(([k, f]) => [k, f.jsonSchema]));
   const styleDefaults = Object.fromEntries(Object.entries(STYLE_FIELDS).map(([k, f]) => [k, f.fallback]));
@@ -572,8 +544,6 @@ export const components = withSharedGroups(componentDefs);
 
 export type ComponentId = keyof typeof components;
 
-/** Render one component. Unknown ids throw (a host bug, not bad model output —
- *  gate model output with `isComponentId` first). */
 export function render(
   component: ComponentId | (string & {}),
   id: string,

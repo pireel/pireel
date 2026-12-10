@@ -10,8 +10,8 @@ describe('transcriptContextAt', () => {
     }));
     const script = transcriptContextAt({
       shots: [
-        { id: 'intro', srcStart: 0, srcEnd: 10, treatment: 'full' },
-        { id: 'late', srcStart: 590, srcEnd: 620, treatment: 'full' },
+        { id: 'intro', srcStart: 0, srcEnd: 10 },
+        { id: 'late', srcStart: 590, srcEnd: 620 },
       ],
       mainTranscript: transcript,
       atSec: 20,
@@ -24,8 +24,8 @@ describe('transcriptContextAt', () => {
   it('uses the inserted clip transcript at that timeline moment', () => {
     expect(transcriptContextAt({
       shots: [
-        { id: 'main', srcStart: 0, srcEnd: 5, treatment: 'full' },
-        { id: 'insert', srcStart: 20, srcEnd: 30, src: 'https://media.example/broll.mp4', treatment: 'full' },
+        { id: 'main', srcStart: 0, srcEnd: 5 },
+        { id: 'insert', srcStart: 20, srcEnd: 30, src: 'https://media.example/broll.mp4' },
       ],
       mainTranscript: [{ start: 0, end: 5, text: 'main narration' }],
       clipTranscripts: { 'https://media.example/broll.mp4': [{ start: 20, end: 30, text: 'inserted source topic' }] },

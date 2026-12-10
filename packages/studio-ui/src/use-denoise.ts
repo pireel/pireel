@@ -1,14 +1,3 @@
-/**
- * Narration-denoise orchestration (main source, v1): watches comp.audioDenoise, bakes on demand,
- * and keeps the engine's dub channel + the export substitution payload in sync.
- *
- * The bake itself is denoise-bake.ts: the sound is read, denoised and written a piece at a time, so
- * the length of the recording does not decide the memory. Each step is kept on this device:
- *   the denoised voice, once per source (a knob turn never repeats the model);
- *   the blend at one strength, so a project opened again decodes nothing.
- * The blended file is what BOTH ends consume: preview via engine.setNarrationDub('main', url),
- * export via the audio-track substitution in client-export. One file, identical sound.
- */
 
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { Composition, EditorDocumentV2 } from '@pireel/studio-engine/composition';
@@ -25,25 +14,20 @@ export interface DenoiseDeps {
   comp: Composition;
   compRef: MutableRefObject<Composition>;
   documentRef: MutableRefObject<EditorDocumentV2>;
-  /** The document's single mutation gateway (undo, publish and sync ride along). */
   commit: DocumentCommitter['commit'];
   videoFile: File | null;
   videoFileRef: MutableRefObject<File | null>;
   videoSigRef: MutableRefObject<string | null>;
   videoEngineRef: MutableRefObject<VideoTrackEngine | null>;
-  /** Source url → File, as mounted for playback: identifies which segment keys carry the main file. */
   clipFilesRef: MutableRefObject<Map<string, File>>;
 }
 
 export function useDenoise(deps: DenoiseDeps) {
   const { comp, compRef, documentRef, commit, videoFile, videoFileRef, videoSigRef, videoEngineRef, clipFilesRef } = deps;
-  /** `silent`: the source decodes fine but has no audio track — nothing to denoise, not a failure. */
   const [status, setStatus] = useState<'baking' | 'ready' | 'failed' | 'silent' | null>(null);
   const [progress, setProgress] = useState(0);
-  /** Blended output of the last successful bake: what preview plays and export substitutes. */
   const blendedRef = useRef<{ sig: string; strength: number; file: File; url: string } | null>(null);
   const runIdRef = useRef(0);
-  /** Stops the bake in flight when a newer one starts or the editor closes. */
   const bakeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => {
@@ -54,13 +38,8 @@ export function useDenoise(deps: DenoiseDeps) {
     blendedRef.current = null;
   }, []);
 
-  /** The main narration source = the primary track's first video source. videoFileRef only holds a
-   *  file picked in THIS session; after a refresh the source comes back from the local library into
-   *  clipFilesRef under its src url, so the composition — not the legacy ref — is the authority. */
   const mainSource = (): { file: File; sig: string; urls: string[] } | null => {
     const shots = compRef.current.shots ?? [];
-    // Prefer a shot whose own sound is in the mix (the recording being cleaned); muted montage
-    // picture is only a last resort so a legacy single-source project still resolves.
     const mounted = shots.filter((shot) => shot.src && clipFilesRef.current.has(shot.src));
     const lead = mounted.find((shot) => !shot.audioMuted) ?? mounted[0];
     if (lead?.src) {
@@ -74,11 +53,7 @@ export function useDenoise(deps: DenoiseDeps) {
     return { file: f, sig: videoSigRef.current ?? fileSig(f), urls };
   };
   const srcSig = (): string | null => mainSource()?.sig ?? null;
-  /** Playback keys the main file is mounted under. Segments are keyed by their source url in the
-   *  multi-source model ('main' only for legacy single-source shots), so the dub must be registered
-   *  under every url that resolves to this file — a dub under 'main' alone never plays. */
   const playbackKeys = (): string[] => ['main', ...(mainSource()?.urls ?? [])];
-  /** Export rigs are keyed 'main' for src-less shots and clip_<shotId> per src-bearing shot. */
   const exportKeys = (): string[] => {
     const urls = new Set(playbackKeys());
     const shots = compRef.current.shots ?? [];
@@ -96,9 +71,6 @@ export function useDenoise(deps: DenoiseDeps) {
   const bake = async (strength: number, runId: number) => {
     const source = mainSource();
     if (!source) {
-      // Not an error yet: on restore the knob is already on before the primary source is
-      // mounted; the effect re-runs (leadSrc) once it lands. A source that never mounts leaves
-      // the toggle on with no bake — the tool entry reports that case explicitly.
       setStatus(null);
       return;
     }
@@ -120,8 +92,6 @@ export function useDenoise(deps: DenoiseDeps) {
       });
       if (runId !== runIdRef.current) return;
       if (!blendedFile) {
-        // A picture with no sound is a plain fact, not a processing failure: say so and leave the
-        // knob as it is, so a later sound-bearing source still gets its bake.
         const previous = blendedRef.current;
         if (previous) URL.revokeObjectURL(previous.url);
         blendedRef.current = null;
@@ -132,7 +102,6 @@ export function useDenoise(deps: DenoiseDeps) {
       const prev = blendedRef.current;
       if (prev) {
         URL.revokeObjectURL(prev.url);
-        // The blend at the strength just left is not kept: one per source is enough.
         if (prev.sig === sig && prev.strength !== strength) void deleteLocalVideo(cleanedVoiceMixKey(prev.sig, prev.strength));
       }
       blendedRef.current = { sig, strength, file: blendedFile, url: URL.createObjectURL(blendedFile) };
@@ -148,9 +117,7 @@ export function useDenoise(deps: DenoiseDeps) {
     }
   };
 
-  // Watch the comp knob: on → ensure a bake for (sig, strength); off → drop the dub, sound returns to the element.
   const strength = comp.audioDenoise?.strength ?? null;
-  // Re-bake when the lead source changes (restore mounted it after the knob was already on).
   const leadSrc = (comp.shots ?? []).find((shot) => shot.src)?.src ?? null;
   useEffect(() => {
     const runId = ++runIdRef.current;
@@ -163,7 +130,6 @@ export function useDenoise(deps: DenoiseDeps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [strength, videoFile, leadSrc]);
 
-  // Feed the engine once a blend is ready (status flips drive this; failure keeps the original audio — honest degrade).
   useEffect(() => {
     const eng = videoEngineRef.current;
     if (!eng) return;
@@ -173,8 +139,6 @@ export function useDenoise(deps: DenoiseDeps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, strength]);
 
-  /** Export substitution payload: source key → blended audio file. Null when off/not ready
-   *  (not-ready export keeps original audio; the panel shows baking state so this is visible). */
   const denoiseForExport = (): Map<string, File> | null => {
     const b = blendedRef.current;
     const on = compRef.current.audioDenoise?.strength != null;
@@ -182,7 +146,6 @@ export function useDenoise(deps: DenoiseDeps) {
     return new Map(exportKeys().map((key) => [key, b.file] as const));
   };
 
-  /** Panel/agent entry: strength = turn on / retune (0 < s ≤ 1), null = off. */
   const setDenoise = (s: number | null) => {
     const command = commit({ op: 'command', input: { command: {
       type: 'processing.patch',

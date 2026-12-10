@@ -1,13 +1,5 @@
 'use client';
 
-/**
- * ask_user tool card: a structured question with clickable option chips, rendered in the chat.
- * - input-available (awaiting): chips are live; single-select answers on click, multi-select toggles
- *   then a Confirm button submits. Enabled only once a resolver is registered (useHasPendingAsk).
- * - output-available (answered): the chosen option(s) shown highlighted, the rest muted.
- * - output-error (stopped / interrupted on refresh): muted, no chips.
- * The click resolves the parked tool promise via the ask store; the agent continues with the answer.
- */
 
 import { useEffect, useRef, useState } from 'react';
 import { Check, Pause, Play } from 'lucide-react';
@@ -23,13 +15,12 @@ interface AskOption {
   previewUrl?: string;
 }
 
-export function AskUserCard({ part }: { part: ToolPartLike }) {
+export function AskUserCard({ part, conversation }: { part: ToolPartLike; conversation?: { answer?: (labels: string[]) => void; chosen?: readonly string[] } }) {
   const input = part.input as { question?: unknown; options?: unknown; multiSelect?: unknown } | undefined;
   const question = typeof input?.question === 'string' ? input.question : '';
   const options: AskOption[] = Array.isArray(input?.options)
     ? (input!.options as unknown[])
         .map((o) => {
-          // The v3 surface passes plain strings; the legacy surface passes {label, …} objects.
           const oo = (typeof o === 'string' ? { label: o } : o) as { label?: unknown; description?: unknown; value?: unknown; previewUrl?: unknown };
           const previewUrl = typeof oo?.previewUrl === 'string' ? oo.previewUrl.trim().slice(0, 2_000) : '';
           return {
@@ -43,16 +34,16 @@ export function AskUserCard({ part }: { part: ToolPartLike }) {
     : [];
   const multi = input?.multiSelect === true;
 
-  const answered = part.state === 'output-available';
+  const answered = conversation ? !!conversation.chosen?.length : part.state === 'output-available';
   const errored = part.state === 'output-error';
   const active = part.state === 'input-available' || part.state === 'input-streaming';
   const hasPending = usePendingInteraction('ask') !== null;
-  const live = active && hasPending;
+  const live = conversation ? !!conversation.answer : active && hasPending;
 
-  // Chosen labels from the receipt (answered) so the card reads correctly after the turn / on restore
   const out = part.output as StudioToolResult | undefined;
   const chosen = new Set(
-    answered && Array.isArray((out?.data as { selected?: unknown })?.selected)
+    conversation ? [...(conversation.chosen ?? [])]
+      : answered && Array.isArray((out?.data as { selected?: unknown })?.selected)
       ? ((out!.data as { selected: unknown[] }).selected as unknown[]).map(String)
       : [],
   );
@@ -88,7 +79,8 @@ export function AskUserCard({ part }: { part: ToolPartLike }) {
   };
   const submit = (labels: string[]) => {
     if (!live || !labels.length) return;
-    resolveInteraction(labels);
+    if (conversation) conversation.answer?.(labels);
+    else resolveInteraction(labels);
   };
   const onChip = (label: string) => {
     if (!live) return;

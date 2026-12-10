@@ -70,7 +70,6 @@ function field(heading: string, value: unknown): string {
   return `#### ${heading}\n\n${escapeBody(String(value))}`;
 }
 
-/** Human-readable, agent-editable source of truth. JSON is only the tool-call input. */
 export function directorPlanToMarkdown(plan: DirectorPlan): string {
   const top = [
     FRONTMATTER,
@@ -100,7 +99,6 @@ export function directorPlanToMarkdown(plan: DirectorPlan): string {
   return `${top.join('\n\n')}\n`;
 }
 
-/** Parse only the documented Markdown contract; malformed planning text never affects timeline readability. */
 export function directorPlanFromMarkdown(markdown: string): DirectorPlan | null {
   if (typeof markdown !== 'string' || !markdown.startsWith(`${FRONTMATTER}\n`) || !/^# Director Plan$/m.test(markdown)) {
     return null;

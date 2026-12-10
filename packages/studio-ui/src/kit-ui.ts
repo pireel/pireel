@@ -1,10 +1,6 @@
-/** Shared kit-component UI glue: sample props for inserts/previews (content fields
- *  localized; design fields lean on the kit's own defaults). */
 
 import { t } from './i18n';
 
-/** Seconds a freshly inserted kit block occupies — also the preview length, so entrance/exit
- *  choreography (lower thirds settle out, steps pace their reveals) reads the same in both. */
 export const KIT_INSERT_DURATION = 4;
 
 export function kitSampleProps(cid: string): Record<string, unknown> {
@@ -44,7 +40,7 @@ export function kitSampleProps(cid: string): Record<string, unknown> {
   if (cid === 'code')
     return {
       variant: 'highlight',
-      codeTheme: 'night', // a fresh insert reads as an editor; stored blocks keep following the theme
+      codeTheme: 'night',
       file: 'edit.ts',
       language: 'TypeScript',
       code: [

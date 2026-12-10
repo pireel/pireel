@@ -36,7 +36,7 @@ describe('caption animations', () => {
   });
   it('preserves explicit word highlighting while the animation runs', () => {
     const decorated = [{ ...source[0]!, wordDecorations: { '0': { highlight: 'color' as const, color: '#ff0000', animation: 'rise' as const } } }];
-    const cues = displayCues([{ id: 'speech', srcStart: 0, srcEnd: 1.2, treatment: 'full' }], decorated, {});
+    const cues = displayCues([{ id: 'speech', srcStart: 0, srcEnd: 1.2 }], decorated, {});
     const block = captionBlocksFromAsr(cues)[0]!;
     const output = renderBlock({ ...block, slots: { ...block.slots, preset: 'style-documentary', animation: 'pulse', cue: true } });
     expect(output.innerHtml).toContain('--word-highlight:#ff0000');
@@ -101,9 +101,9 @@ describe('independent appearance and animation', () => {
     ];
     const slots = { ...block.slots, words, preset: 'style-outline', animation: 'pulse', emphasis: '#ff4d6d', cue: true };
     const spoken = renderBlock({ ...block, slots });
-    expect(spoken.innerHtml).toContain('--word-highlight:#ff4d6d'); // no chosen color → style highlight
-    expect(spoken.innerHtml).toContain('--word-highlight:#123456'); // chosen color wins
-    expect(spoken.timelineBody).toMatch(/-w2 \.t'/); // every spoken word pulses
+    expect(spoken.innerHtml).toContain('--word-highlight:#ff4d6d');
+    expect(spoken.innerHtml).toContain('--word-highlight:#123456');
+    expect(spoken.timelineBody).toMatch(/-w2 \.t'/);
   });
   it('keeps the look\'s accent on key words under a motion with no word color', () => {
     const block = captionBlocksFromAsr(source)[0]!;
@@ -112,7 +112,7 @@ describe('independent appearance and animation', () => {
     for (const animation of ['none', 'fade', 'pop']) {
       const rendered = renderBlock({ ...block, slots: { ...block.slots, words, preset: 'em-green', animation, cue: true } });
       expect(rendered.innerHtml).toContain(`--word-highlight:${green}`);
-      expect(rendered.timelineBody).not.toContain(green); // the spoken word is not recolored
+      expect(rendered.timelineBody).not.toContain(green);
     }
   });
 });

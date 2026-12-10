@@ -1,13 +1,5 @@
 import type { EditorialCandidateReview } from '@pireel/studio-engine/editorial-candidates';
 
-/**
- * How a pool of footage should be cut to a voice-over, decided before anything is placed. The mode
- * changes what a beat is matched on (meaning, chronology, mood, the person, the product, the beat
- * of the music, the speaker, the steps), so the wrong one makes every later choice wrong.
- *
- * A mode the user named always wins. Otherwise this reads the neutral shot logs of the review (what
- * is in frame, facing, wardrobe, setting) and says how sure it is; an unsure call is put to the user.
- */
 export const EDIT_MODES = ['content', 'timeline', 'mood', 'showcase', 'product', 'beat', 'talking', 'process'] as const;
 export type EditMode = (typeof EDIT_MODES)[number];
 
@@ -16,26 +8,20 @@ export type EditModeCandidate = Pick<EditorialCandidateReview, 'startSec' | 'end
 export interface EditModeSource {
   assetId: string;
   candidates: readonly EditModeCandidate[];
-  /** Someone speaks to the camera in this source (local voice activity plus a visible talking face). */
   speaksToCamera?: boolean;
 }
 
 export interface EditModeInput {
-  /** The mode the user asked for, if any: it is returned as is. */
   userMode?: EditMode;
   sources: readonly EditModeSource[];
-  /** Share of the script's beats the footage literally shows (0–1), when it has been judged. */
   scriptMatch?: number;
 }
 
 export interface EditModeStats {
-  /** Shares of reviewed footage time. */
   person: number;
   environment: number;
-  /** Among footage with a person: how much shows a face (frontal, near-frontal or profile). */
   faceAmongPerson: number;
   frontalAmongPerson: number;
-  /** Distinct looks (wardrobe by main colour) the person appears in. */
   looks: number;
   speakers: number;
 }
@@ -44,12 +30,10 @@ export interface EditModeResult {
   mode: EditMode;
   secondary?: EditMode;
   confidence: 'user' | 'high' | 'low';
-  /** Why, in a sentence each (English: read by the model, and shown translated by the UI). */
   reasons: string[];
   stats: EditModeStats;
 }
 
-/** Colour words, folded so one outfit described two ways ("lavender gown", "light purple gown") is one look. */
 const COLOURS: readonly [RegExp, string][] = [
   [/\b(lavender|lilac|purple|violet|light blue|periwinkle)\b/, 'purple'],
   [/\b(yellow|mustard|golden|gold)\b/, 'yellow'],

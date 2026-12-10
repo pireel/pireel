@@ -38,7 +38,6 @@ describe('video-level template tools', () => {
     expect(look.pieces['item-card']).toMatchObject({ label: 'Item card', propsSchema: { type: 'object', properties: { title: { type: 'string' } } } });
     expect(look.id).toMatch(/^look-/);
     expect(validateEditorDocumentV2(written.document!).filter((issue) => issue.severity === 'error')).toEqual([]);
-    // The same call is the same look (replay-safe id).
     expect(setLook(withSpeech()).document!.appearance.look!.id).toBe(look.id);
     const refused = setLook(withSpeech(), [{ id: 'clock', source: 'function () { return { html: String(Date.now()) }; }' }]);
     expect(refused).toMatchObject({ ok: false, error: 'invalid_look' });
@@ -73,8 +72,6 @@ describe('video-level template tools', () => {
   });
 
   it('place_graphics lands an instance on the quoted words, where they play now', () => {
-    // The recording is cut: what plays starts one second into the source, so a row's source
-    // seconds are no longer timeline time, and the opening row plays nowhere.
     let document = emptyEditorDocumentV2({ width: 1080, height: 1920, fps: 30 });
     document = runAgentTimelineTool(document, 'register_media', { assets: [{ id: 'cam', kind: 'video', url: 'https://cdn.example/cam.mp4', durationSec: 10, width: 1080, height: 1920, hasAudio: true }] }).document!;
     document = runAgentTimelineTool(document, 'add_clips', { clips: [{ id: 'spine', assetId: 'cam', role: 'primary', startFrame: 0, source: [1, 10] }] }).document!;
@@ -88,18 +85,15 @@ describe('video-level template tools', () => {
     expect(placed.ok, JSON.stringify(placed)).toBe(true);
     const clipId = (placed.data as { clipIds: string[] }).clipIds[0]!;
     const clip = placed.document!.timeline.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId)!;
-    // Source 1.4–2.6 s plays at frames 12–48; it stays 0.8 s after the last word.
     expect(clip).toMatchObject({ kind: 'graphic', startFrame: 12, durationFrames: 60, anchor: { type: 'word', assetId: 'cam', segmentIndex: 1, wordIndex: 1 } });
     expect((clip as { block: { slots: Record<string, unknown> } }).block.slots.words).toEqual([{ text: '一千九百九十九', start: 0, end: 1.2 }]);
     expect((placed.data as { placed: unknown[] }).placed).toEqual([{ clipId, frames: [12, 72], on: '一千九百九十九' }]);
-    // A given length is kept; the start still comes from the words, whatever frame was sent with them.
     const timed = runAgentTimelineTool(document, 'place_graphics', { items: [{ ...item, on: { index: 1, text: '价值' }, startFrame: 200, durationFrames: 45 }] });
     expect((timed.data as { placed: Array<{ frames: number[] }> }).placed[0]!.frames).toEqual([0, 45]);
     expect(runAgentTimelineTool(document, 'place_graphics', { items: [{ ...item, on: { index: 1, text: '两千' } }] }))
       .toMatchObject({ ok: false, error: 'invalid_value', data: { fix: expect.stringContaining('价值一千九百九十九') } });
     expect(runAgentTimelineTool(document, 'place_graphics', { items: [{ ...item, on: { index: 0, text: '开场' } }] }))
       .toMatchObject({ ok: false, error: 'words_not_playing' });
-    // Source seconds sent as frames land past the end of the video: refused, with the way out.
     expect(runAgentTimelineTool(document, 'place_graphics', { items: [{ ...item, startFrame: 9000, durationFrames: 30 }] }))
       .toMatchObject({ ok: false, error: 'after_the_end', data: { fix: expect.stringContaining('on: { index, text }') } });
     expect(runAgentTimelineTool(document, 'place_graphics', { items: [item] }))
@@ -119,7 +113,6 @@ describe('video-level template tools', () => {
       { id: 'confirm-2', kind: 'voice', text: '用你的克隆声音配旁白？', status: 'open' },
     ]);
     expect(runAgentTimelineTool(rewritten.document!, 'set_confirm_list', { items: [] }).document!.semantics.handoff).toBeUndefined();
-    // The creator answers in place (a document command, so it undoes and syncs), and the agent reads the answer back.
     const answeredInPanel = applyEditorCommand(rewritten.document!, { type: 'handoff.patch', id: 'confirm-2', status: 'changed', answer: '用 AI 配音' });
     expect(answeredInPanel.ok).toBe(true);
     expect(renderV3State(answeredInPanel.document).confirmList).toContainEqual({ id: 'confirm-2', kind: 'voice', text: '用你的克隆声音配旁白？', status: 'changed', answer: '用 AI 配音' });
@@ -139,7 +132,6 @@ describe('video-level template tools', () => {
     expect(blockOf(placed.document!, kept!).autoFit).toBe(false);
     expect(blockOf(placed.document!, fitted!).autoFit).toBeUndefined();
 
-    // What a fit writes: a layout rect and a scale under the window.
     const asFitted = runAgentTimelineTool(placed.document!, 'set_clip_properties', { items: [{ clipId: fitted!, box: { x: 0.04, y: 0.55, w: 0.92, h: 0.42 } }] }).document!;
     const withGeometry = { ...asFitted, timeline: { ...asFitted.timeline, tracks: asFitted.timeline.tracks.map((track) => ({ ...track, clips: track.clips.map((clip) => (
       clip.id === fitted ? { ...clip, block: { ...(clip as unknown as { block: Block }).block, contentBox: { x: 0.04, y: 0.55, w: 1, h: 0.45 }, scale: 0.926 } } : clip
@@ -160,7 +152,6 @@ describe('video-level template tools', () => {
     const edited = runAgentTimelineTool(placed.document!, 'set_clip_properties', { items: [{ clipId, props: [{ key: 'price', value: 34800 }] }] });
     expect(edited.ok, JSON.stringify(edited)).toBe(true);
     const block = edited.document!.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId) as unknown as { block: Block };
-    // Undeclared props the piece was placed with survive an edit.
     expect(block.block.slots.props).toEqual({ title: 'VIP 年卡', extra: 'kept', price: 34800 });
     const view = componentSchemaOf(block.block, edited.document!.appearance.look);
     expect(view).toMatchObject({ source: 'look', values: { title: 'VIP 年卡', price: 34800 } });
@@ -191,8 +182,6 @@ describe('set_look updates an existing look in place', () => {
     expect(restyled.document!.appearance.look!.css).toBe('.x { color: blue; }');
   });
   it('refuses a stylesheet that drops the rules of classes the pieces still wear', () => {
-    // The look of a real edit: a chapter label styled through .ch, .mk, .ix and .tt. A later call sent
-    // only the palette and the shared class, and every label became bare white text.
     const label = "function (props, ctx) { return { html: `<div class=\"lk ch\"><div class=\"row\"><span class=\"mk\"></span><span class=\"ix\">${props.index || ''}</span><span class=\"tt\">${props.title || ''}</span></div></div>`, animate(tl, el) { tl.from(el.querySelector('.mk'), { scaleX: 0, duration: 0.28 }); } }; }";
     const full = ':root{--ink:#fff;--panel:rgba(10,12,16,.82);--accent:#ffd84a} .lk{color:var(--ink)} .ch{background:var(--panel);padding:10px 16px} .ch .mk{display:inline-block;width:12px;height:12px;background:var(--accent)} .ch .ix{color:#b9bec6} .ch .tt{font-weight:700}';
     const first = runAgentTimelineTool(withSpeech(), 'set_look', { look: { css: full, pieces: [{ id: 'chapter-label', label: 'Chapter', source: label, propsSchema: '{"title":{"type":"string"},"index":{"type":"string"}}' }] } });
@@ -204,11 +193,9 @@ describe('set_look updates an existing look in place', () => {
     expect(JSON.stringify(partial.data)).toContain('piece chapter-label loses its rules for .ch, .mk, .ix, .tt');
     expect(JSON.stringify(partial.data)).toContain('css replaces the whole stylesheet');
 
-    // The complete stylesheet with a changed colour goes through, and so does a piece-only update.
     const recoloured = runAgentTimelineTool(first.document!, 'set_look', { look: { css: full.replace('#ffd84a', '#37e1ff') } });
     expect(recoloured.ok, JSON.stringify(recoloured)).toBe(true);
     expect(recoloured.document!.appearance.look!.css).toContain('#37e1ff');
-    // Dropping a piece frees its classes: the stylesheet may then drop their rules.
     const other = runAgentTimelineTool(first.document!, 'set_look', { look: { pieces: [{ id: 'item-card', label: 'Item', source: card, propsSchema: '{"title":{"type":"string"}}' }] } });
     const dropped = runAgentTimelineTool(other.document!, 'set_look', { look: { css: '.lk{color:#fff}', removePieces: ['chapter-label'] } });
     expect(dropped.ok, JSON.stringify(dropped)).toBe(true);
@@ -221,7 +208,6 @@ describe('set_look updates an existing look in place', () => {
   });
   it('says, when it refuses a look, that the stylesheet of that call was not saved either', () => {
     const first = setLook(withSpeech()).document!;
-    // The full stylesheet arrives with one faulty piece.
     const faulty = "function (props, ctx) { return { html: '<b>' + props.title + '</b>', animate: function (tl, el) { tl.from(el, { opacity: 0, duration: 0.3 }, 0); } }; ";
     const refused = runAgentTimelineTool(first, 'set_look', { look: { css: '.x { color: red; } .card { padding: 8px; }', pieces: [{ id: 'stat', label: 'Stat', source: faulty, propsSchema: '{"title":{"type":"string"}}' }] } });
     expect(refused).toMatchObject({ ok: false, error: 'invalid_look' });
@@ -245,7 +231,6 @@ describe('placing through the tools never leaves a fault a viewer sees', () => {
       { id: 'stock', kind: 'video', url: 'https://cdn.example/stock.mp4', durationSec: 12, width: 1920, height: 1080 },
     ] }).document!;
     document = runAgentTimelineTool(document, 'add_clips', { clips: [{ id: 'spine', assetId: 'cam', role: 'primary', startFrame: 0, durationFrames: 1800 }] }).document!;
-    // The recording speaks a word every second.
     return { ...document, semantics: { ...document.semantics, transcripts: { cam: Array.from({ length: 60 }, (_, at) => ({ start: at, end: at + 1, text: `w${at}`, words: [{ text: `w${at}`, start: at + 0.1, end: at + 0.9 }] })) as never } } };
   };
 
@@ -261,7 +246,6 @@ describe('placing through the tools never leaves a fault a viewer sees', () => {
     const over = runAgentTimelineTool(talk(), 'add_clips', { clips: [{ assetId: 'cam', role: 'broll', startFrame: 300, durationFrames: 120, source: [10, 14] }] });
     expect(over).toMatchObject({ ok: false, error: 'recording_over_itself' });
     expect(JSON.stringify(over.data)).toContain('set_clip_framing');
-    // Other footage is what B-roll is for.
     expect(runAgentTimelineTool(talk(), 'add_clips', { clips: [{ assetId: 'stock', role: 'broll', startFrame: 300, durationFrames: 120, source: [2, 6] }] }).ok).toBe(true);
   });
 
@@ -280,7 +264,6 @@ describe('placing through the tools never leaves a fault a viewer sees', () => {
     const again = runAgentTimelineTool(first.document!, 'place_graphics', { items: [{ ...item, box: { x: 0.04, y: 0.08, w: 0.4, h: 0.1 } }] });
     expect(again).toMatchObject({ ok: false, error: 'graphic_already_placed' });
     expect(JSON.stringify(again.data)).toContain('set_clip_properties');
-    // A different title at the same time, or the same title later, is another graphic.
     expect(runAgentTimelineTool(first.document!, 'place_graphics', { items: [{ ...item, props: [{ key: 'title', value: 'Another' }] }] }).ok).toBe(true);
     expect(runAgentTimelineTool(first.document!, 'place_graphics', { items: [{ ...item, startFrame: 900 }] }).ok).toBe(true);
   });

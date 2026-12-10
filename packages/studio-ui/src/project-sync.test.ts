@@ -93,7 +93,6 @@ describe('ProjectSync', () => {
     h.sync.record(tx('tx_a_0000000000001'));
     const flushing = h.sync.flush();
     await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
-    // An edit made while the request is out stays pending and must be replayed after adopting.
     h.sync.record(tx('tx_b_0000000000001'));
     release!(ackFor(h.document, h.sent[0]!, 5, { documentHash: 'server-moved' }));
     await flushing;
@@ -101,6 +100,33 @@ describe('ProjectSync', () => {
     const [, info] = h.onAck.mock.calls[0]!;
     expect(info.diverged).toBe(true);
     expect(info.pending.map((t: DocumentTransaction) => t.id)).toEqual(['tx_b_0000000000001']);
+  });
+
+  it('answers a save at once and compares the documents afterwards, adopting the saved one when they differ', async () => {
+    const h = harness([(wire) => { const ack = ackFor(h.document, wire, 0, { documentHash: 'saved-differently' }); delete ack.project; return ack; }]);
+    const load = vi.fn(async () => dto(h.document, 1));
+    h.sync.configure({ ...(h.sync as unknown as { deps: ConstructorParameters<typeof ProjectSync>[0] }).deps, load });
+    h.sync.record(tx('tx_a_0000000000001'));
+    await h.sync.flush();
+    expect(h.onAck.mock.calls.map(([, info]) => info.diverged)).toEqual([false]);
+    expect(load).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    expect(load).toHaveBeenCalledOnce();
+    expect(h.onAck.mock.calls.map(([, info]) => info.diverged)).toEqual([false, true]);
+  });
+
+  it('compares nothing afterwards when the documents agree or the editor moved on', async () => {
+    const same = harness([(wire) => ackFor(same.document, wire, 0)]);
+    same.sync.record(tx('tx_a_0000000000001'));
+    await same.sync.flush();
+    await vi.runAllTimersAsync();
+    expect(same.onAck.mock.calls.map(([, info]) => info.diverged)).toEqual([false]);
+    const moved = harness([(wire) => ackFor(moved.document, wire, 0, { documentHash: 'saved-differently' })]);
+    moved.sync.record(tx('tx_a_0000000000001'));
+    await moved.sync.flush();
+    moved.sync.record(tx('tx_b_0000000000001'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(moved.onAck.mock.calls.map(([, info]) => info.diverged)).toEqual([false]);
   });
 
   it('treats a rejected transaction as divergence and drops it from the queue', async () => {
@@ -119,6 +145,63 @@ describe('ProjectSync', () => {
     expect(h.sync.hasPending).toBe(false);
   });
 
+  it('says once that the project cannot be reached, keeps the edits and saves them when it is back', async () => {
+    const onGone = vi.fn();
+    const h = harness([() => 'gone', () => 'gone', (wire) => ackFor(h.document, wire, 0)]);
+    h.sync.configure({ ...(h.sync as unknown as { deps: ConstructorParameters<typeof ProjectSync>[0] }).deps, onGone });
+    h.sync.record(tx('tx_a_0000000000001'));
+    await h.sync.flush();
+    expect(onGone.mock.calls).toEqual([[true]]);
+    expect(h.sync.pendingTransactions).toHaveLength(1);
+    expect(h.store.value).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await h.sync.whenIdle();
+    expect(onGone.mock.calls).toEqual([[true]]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await h.sync.whenIdle();
+    expect(h.send).toHaveBeenCalledTimes(3);
+    expect(h.sent[2]!.transactions?.[0]!.id).toBe('tx_a_0000000000001');
+    expect(onGone.mock.calls).toEqual([[true], [false]]);
+    expect(h.sync.pendingTransactions).toHaveLength(0);
+  });
+
+  it('says once that saving fails when the disk is full, keeps retrying and clears it when a save lands', async () => {
+    const onSaveFailing = vi.fn();
+    const full = () => { throw new Error("Error invoking remote method 'desktop:projects:write': Error: ENOSPC: no space left on device, write"); };
+    const h = harness([full, full, full, (wire) => ackFor(h.document, wire, 0)]);
+    h.sync.configure({ ...(h.sync as unknown as { deps: ConstructorParameters<typeof ProjectSync>[0] }).deps, onSaveFailing });
+    h.sync.record(tx('tx_a_0000000000001'));
+    await h.sync.flush();
+    expect(onSaveFailing.mock.calls).toEqual([[{ reason: 'space' }]]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await h.sync.whenIdle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await h.sync.whenIdle();
+    expect(h.send).toHaveBeenCalledTimes(3);
+    expect(onSaveFailing.mock.calls).toEqual([[{ reason: 'space' }]]);
+    expect(h.sync.pendingTransactions).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await h.sync.whenIdle();
+    expect(h.send).toHaveBeenCalledTimes(4);
+    expect(onSaveFailing.mock.calls).toEqual([[{ reason: 'space' }], [null]]);
+    expect(h.sync.pendingTransactions).toHaveLength(0);
+  });
+
+  it('tells a write refusal and other failures apart, reporting again only when the reason changes', async () => {
+    const onSaveFailing = vi.fn();
+    const refused = () => { throw Object.assign(new Error('permission denied'), { code: 'EACCES' }); };
+    const other = () => { throw new Error('boom'); };
+    const h = harness([refused, refused, other]);
+    h.sync.configure({ ...(h.sync as unknown as { deps: ConstructorParameters<typeof ProjectSync>[0] }).deps, onSaveFailing });
+    h.sync.record(tx('tx_a_0000000000001'));
+    await h.sync.flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await h.sync.whenIdle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await h.sync.whenIdle();
+    expect(onSaveFailing.mock.calls).toEqual([[{ reason: 'access' }], [{ reason: 'other' }]]);
+  });
+
   it('stops after a migration block and keeps the intent', async () => {
     const onMigrationRequired = vi.fn();
     const h = harness([() => 'migration-required']);
@@ -134,7 +217,7 @@ describe('ProjectSync', () => {
   it('loads the project itself when a slim acknowledgement reveals a divergence', async () => {
     const h = harness([(wire) => {
       const ack = ackFor(h.document, wire, 5);
-      delete ack.project; // routine acknowledgement: no document echoed back
+      delete ack.project;
       return ack;
     }]);
     const load = vi.fn(async () => dto(h.document, 6));
@@ -154,7 +237,6 @@ describe('ProjectSync', () => {
     h.sync.record(tx('tx_a_0000000000001'));
     await h.sync.flush();
     expect(h.onAck.mock.calls[0]![1]).toMatchObject({ diverged: false, project: null });
-    // Nothing changed since: the next push finds no section drift and sends nothing.
     h.sync.markDirty();
     await h.sync.flush();
     expect(h.send).toHaveBeenCalledOnce();

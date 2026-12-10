@@ -11,7 +11,6 @@ import {
 } from './editor-document';
 import { reorderOverlayDocumentTracks } from './overlay-track-edit';
 
-/** Primary lane + managed captions on top (stackOrder 1), the state every transcribed project starts in. */
 function documentWithCaptions(): EditorDocumentV2 {
   const document = emptyEditorDocumentV2();
   const inserted = applyEditorCommand(document, {
@@ -111,7 +110,7 @@ describe('lane reorder leaves the pinned captions alone', () => {
     const document = threeLanes();
     const before = { a: stackOf(document, 'track_a'), b: stackOf(document, 'track_b'), c: stackOf(document, 'track_managed_captions') };
     expect(before.c).toBeGreaterThan(before.b);
-    const reordered = reorderOverlayDocumentTracks(document, ['track_managed_captions', 'track_a', 'track_b']);
+    const reordered = reorderOverlayDocumentTracks(document, ['track_managed_captions', 'track_a', 'track_b', document.semantics.primaryNarrativeTrackId]);
     expect(reordered.ok).toBe(true);
     if (!reordered.ok) return;
     expect(stackOf(reordered.document, 'track_a')).toBe(before.b);
@@ -122,7 +121,7 @@ describe('lane reorder leaves the pinned captions alone', () => {
 
   it('a list that puts the captions in the middle changes nothing about them', () => {
     const document = threeLanes();
-    const reordered = reorderOverlayDocumentTracks(document, ['track_a', 'track_managed_captions', 'track_b']);
+    const reordered = reorderOverlayDocumentTracks(document, ['track_a', 'track_managed_captions', 'track_b', document.semantics.primaryNarrativeTrackId]);
     expect(reordered.ok).toBe(true);
     if (!reordered.ok) return;
     expect(captionsAreTopmost(reordered.document)).toBe(true);

@@ -1,12 +1,8 @@
 'use client';
 
-/**
- * Clip insertion for the multi-source main track: read durations, insert an equal-standing clip at the
- * nearest shot bound (library asset / local file / image→still-clip), reconnect by re-picking, plus per-source filmstrips for inserted clips. Extracted from
- * hyperframes-workbench.tsx — bodies verbatim.
- */
 
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react';
+import { documentIndexAtTimelineSlot } from '@pireel/studio-engine/track-stack';
 import { createClipStripsStore } from '@pireel/studio-ui/clip-strips-store';
 import { toast } from '@pireel/ui/toast';
 import {
@@ -40,7 +36,6 @@ import {
   isDeviceLocalLibraryAsset,
   localImageSigFromLibraryAsset,
 } from '@pireel/studio-ui/library-asset-source';
-import { normalizeDims } from '@pireel/studio-ui/workbench-utils';
 import { t } from '@pireel/studio-ui/i18n';
 import { editorErrorMessage } from '@pireel/studio-ui/editor-error';
 import { registerNarrativeSourceRuntime } from '@pireel/studio-ui/clip-source-runtime';
@@ -48,10 +43,14 @@ import type { DocumentOp } from '@pireel/studio-engine/document-transaction';
 import type { DocumentCommitter } from '@pireel/studio-ui/document-commit';
 import type { TimelineInsertMode, TimelineMediaDropTarget, TimelineVisualDropTarget } from '@pireel/studio-ui/timeline-asset-drop';
 
-/** Image → 5-second still-frame video (the user-defined default): freeze on canvas + MediaBunny avc mp4, no audio track
- *  = silent clip. Uses a video shape rather than adding an image branch to shots — trim/split/framing/captions/export
- *  all work automatically with zero changes. 30fps of identical frames, near-zero encode cost; dimensions clamped ≤1920 and made even (avc requirement). */
 const STILL_CLIP_SEC = 5;
+export const playableAssetFile = async (asset: Pick<EditorMediaAsset, 'kind'>, file: File | null): Promise<File | null> => {
+  if (file && asset.kind === 'video' && (file.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(file.name))) {
+    return stillClipFromImage(file, file.name);
+  }
+  return file;
+};
+
 export const stillClipFromImage = async (blob: Blob, label?: string): Promise<File | null> => {
   try {
     const bmp = await createImageBitmap(blob);
@@ -72,7 +71,6 @@ export const stillClipFromImage = async (blob: Blob, label?: string): Promise<Fi
     await output.finalize();
     const buf = (output.target as { buffer: ArrayBuffer | null }).buffer;
     if (!buf) return null;
-    // Filename carries size + label: fileSig=name:size:0, and a plain 'still.mp4' collides on sig whenever size collides (cloud backup / OPFS cross-contamination)
     const name = `still-${w}x${h}-${(label || 'image').replace(/[^\w一-龥-]/g, '').slice(0, 24) || 'image'}.mp4`;
     return new File([buf], name, { type: 'video/mp4', lastModified: 0 });
   } catch (e) {
@@ -82,44 +80,45 @@ export const stillClipFromImage = async (blob: Blob, label?: string): Promise<Fi
 };
 
 interface InsertClipCoreOptions {
+  range?: [number, number];
   placement?: 'nearest' | 'exact';
   mode?: TimelineInsertMode;
   sceneId?: string;
   localAsset?: LocalAssetIndexEntry;
+  quiet?: boolean;
 }
+
+const MIN_PIECE_SEC = 0.2;
 
 interface InsertLibraryClipOptions {
   target?: TimelineMediaDropTarget;
   mode?: TimelineInsertMode;
-  /** Visual lanes only: play at most this long (a video is cut from its start, a still lasts exactly this long). */
   fitSec?: number;
+  quiet?: boolean;
 }
 
 export interface ClipInsertDeps {
   projectId: string;
   compRef: MutableRefObject<Composition>;
   clipFilesRef: MutableRefObject<Map<string, File>>;
-  cloudMediaRef: MutableRefObject<{ video?: { sig: string; key: string }; clips?: Record<string, { key: string }> }>;
   clipAsrRef: MutableRefObject<Record<string, AsrSegment[]>>;
   documentRef: MutableRefObject<EditorDocumentV2>;
   localAssetIndexRef: MutableRefObject<LocalAssetIndexEntry[]>;
   commit: DocumentCommitter['commit'];
-  /** Re-project the current document after session-only media bytes became resolvable. */
   republishDocument: () => void;
   rememberAssetUrl: (assetId: string, url: string) => void;
   setSelectedId: (id: string | null) => void;
   setSelectedShotId: (id: string | null) => void;
   applyT: (v: number) => void;
   ensureClipTranscripts: () => Promise<void>;
-  backupMediaToCloud: (file: File, sig: string, kind: 'video' | 'clip') => void;
   runTool: (toolId: string, input: Record<string, unknown>) => Promise<unknown>;
 }
 
 export function useClipInsert(deps: ClipInsertDeps) {
   const {
-    projectId, compRef, clipFilesRef, cloudMediaRef, clipAsrRef, documentRef, localAssetIndexRef, commit, republishDocument,
+    projectId, compRef, clipFilesRef, clipAsrRef, documentRef, localAssetIndexRef, commit, republishDocument,
     rememberAssetUrl, setSelectedId, setSelectedShotId, applyT, ensureClipTranscripts,
-    backupMediaToCloud, runTool,
+    runTool,
   } = deps;
   const videoMetaOf = async (url: string): Promise<{ dur: number; w: number; h: number } | null> => {
     for (let i = 0; i < 3; i++) {
@@ -152,14 +151,7 @@ export function useClipInsert(deps: ClipInsertDeps) {
       };
       v.src = url;
     });
-  /** Landing point (final seconds) while an external clip is being inserted (reading duration/extracting frames): the timeline shows an "inserting" badge there. */
   const [clipPending, setClipPending] = useState<number | null>(null);
-  /** Filmstrips for external clips (**src → frames**, t = that source's own source time): the main filmstrip belongs
-   *  only to the main video; clips extract one set per **source**, shared by all clips of the same source — split/delete
-   *  just change the span, no re-extract (extracting by shot.id once meant a split's right half was a new id, re-extracting
-   *  the whole thing, a visibly flickering filmstrip redraw on large files). */
-  // Held in a store, not in state: thumbnails arrive while the timeline scrolls, and only the
-  // timeline draws them (clip-strips-store.ts).
   const [clipStripsStore] = useState(createClipStripsStore);
   const clipStripsRef = useRef<Record<string, FilmstripFrame[]>>({});
   const setClipStrips = useCallback((next: Record<string, FilmstripFrame[]> | ((current: Record<string, FilmstripFrame[]>) => Record<string, FilmstripFrame[]>)) => {
@@ -168,7 +160,7 @@ export function useClipInsert(deps: ClipInsertDeps) {
   }, [clipStripsStore]);
   const clipStripAliveRef = useRef(true);
   const clipStripGenerationRef = useRef(0);
-  const clipStripReqRef = useRef<Map<string, Set<number>>>(new Map()); // source-time buckets already requested (incl. in progress)
+  const clipStripReqRef = useRef<Map<string, Set<number>>>(new Map());
   useEffect(() => {
     const requests = clipStripReqRef.current;
     clipStripAliveRef.current = true;
@@ -194,8 +186,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
   }, [setClipStrips]);
   const createClipObjectUrl = (file: Blob): string | null =>
     clipStripAliveRef.current ? URL.createObjectURL(file) : null;
-  /** The timeline asks for the thumbnails of what it shows (and is about to): called as it scrolls,
-   *  so it sets no state; what is already asked for is not asked for again. */
   const demandFilmstrip = useCallback((filmstripDemand: Readonly<Record<string, readonly FilmstripSourceRange[]>>) => {
     for (const [src, ranges] of Object.entries(filmstripDemand)) {
       const requested = clipStripReqRef.current.get(src) ?? new Set<number>();
@@ -217,7 +207,7 @@ export function useClipInsert(deps: ClipInsertDeps) {
         try {
           let frames: FilmstripFrame[];
           if (src.startsWith('blob:')) {
-            const lf = clipFilesRef.current.get(src); // local mode: the File is already at hand, zero download
+            const lf = clipFilesRef.current.get(src);
             if (!lf) {
               missingTimestamps.forEach((timestamp) => requested.delete(timestamp));
               return;
@@ -231,8 +221,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
             frames.forEach((frame) => URL.revokeObjectURL(frame.url));
             return;
           }
-          // Paint one decoded frame immediately so the track does not sit on the blue fallback, then
-          // append the rest in one update. This preserves fast feedback without repainting per frame.
           const remainingFrames = firstFrame ? frames.filter((frame) => frame !== firstFrame) : frames;
           if (remainingFrames.length) {
             setClipStrips((current) => ({
@@ -249,7 +237,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
       })();
     }
   }, [clipFilesRef, setClipStrips]);
-  /** Nearest explicit V2 boundary, including leading/inter-clip gaps. */
   const nearestShotBound = (document: EditorDocumentV2, t: number) => {
     let at = 0;
     let best = Infinity;
@@ -265,23 +252,21 @@ export function useClipInsert(deps: ClipInsertDeps) {
     });
     return at;
   };
-  /** Insert core: an external clip lands at the nearest split point (an equal-standing clip: framing/matte/audio/captions
-   *  same as the main source). Overlay blocks after the boundary shift right as a whole — the mirror of removeEditedInterval. file = local mode (blob url). */
   const insertClipCore = (url: string, clipDur: number, atWish: number, file?: File, srcDims?: { w: number; h: number } | null, srcSigOverride?: string | null, options: InsertClipCoreOptions = {}): string => {
-    // First source into an empty project DECIDES the canvas ratio (per user) — later sources
-    // contain-fit into it; the ratio picker can override afterwards.
     const documentBeforeInsert = documentRef.current;
     const at = options.placement === 'exact' ? Math.max(0, atWish) : nearestShotBound(documentBeforeInsert, atWish);
     const newlyOwnedObjectUrl = !!file && url.startsWith('blob:') && !clipFilesRef.current.has(url);
     const sg = srcSigOverride ?? (file ? fileSig(file) : undefined);
-    const nb: VideoShot = { id: shotId(), src: url, ...(sg ? { srcSig: sg } : {}), srcStart: 0, srcEnd: clipDur, treatment: 'full' };
-    const dims = srcDims ? normalizeDims(srcDims.w, srcDims.h) : undefined;
+    const srcStart = options.range ? Math.max(0, Math.min(options.range[0], clipDur - MIN_PIECE_SEC)) : 0;
+    const srcEnd = options.range ? Math.min(clipDur, Math.max(options.range[1], srcStart + MIN_PIECE_SEC)) : clipDur;
+    const nb: VideoShot = { id: shotId(), src: url, ...(sg ? { srcSig: sg } : {}), srcStart, srcEnd };
     const edit = commit({ op: 'narrative.add', input: {
       shot: nb,
       atSec: at,
       ...(options.mode ? { mode: options.mode } : {}),
-      ...(dims ? { sourceWidth: dims.width, sourceHeight: dims.height } : {}),
+      ...(srcDims ? { sourceWidth: srcDims.w, sourceHeight: srcDims.h } : {}),
       ...(options.sceneId ? { sceneId: options.sceneId } : {}),
+      ...(!options.localAsset && file?.name ? { assetLabel: file.name } : {}),
       ...(options.localAsset ? {
         assetId: options.localAsset.assetId,
         assetLabel: options.localAsset.label,
@@ -302,29 +287,22 @@ export function useClipInsert(deps: ClipInsertDeps) {
         clipFiles: clipFilesRef.current,
       });
     }
-    // srcSigOverride = the source already has a LOCAL identity (including image → 5s derived still):
-    // persist bytes on-device and sync metadata only. Sig-less remote sources still use the legacy
-    // cloud rendezvous so a fetched CDN asset does not turn into an unrecoverable document-local blob.
-    if (file && !srcSigOverride) backupMediaToCloud(file, fileSig(file), 'clip');
-    // The asset id is minted by the insert; the session URL is attached after and re-projected.
     rememberAssetUrl(edit.assetId, url);
     republishDocument();
-    setSelectedId(null);
-    setSelectedShotId(nb.id);
-    applyT(at + Math.min(0.1, clipDur / 2));
-    toast.success(t('workbench.insertedBRoll'));
-    // Captions/translation already on → the new clip follows automatically (transcribe → re-lay captions; if a target language was chosen, also auto-fill the translation in that language)
+    if (!options.quiet) {
+      setSelectedId(null);
+      setSelectedShotId(nb.id);
+      toast.success(t('workbench.insertedBRoll'));
+    }
+    applyT(at + Math.min(0.1, (srcEnd - srcStart) / 2));
     if (compRef.current.blocks.some(isSentenceCaption)) void autoCaptionNewClip(url, nb.id);
     return nb.id;
   };
-  /** Auto-complete captions/translation for a newly inserted clip: a bonus, silent on failure (the panel/agent can still fill manually). */
   const autoCaptionNewClip = async (src: string, insertedShotId: string) => {
     try {
-      await ensureClipTranscripts(); // transcribe new sources on demand (cache / failure blacklist handled internally)
+      await ensureClipTranscripts();
       const segs = clipAsrRef.current[src];
       if (!segs?.length) return;
-      // Transcript state drives the native caption derivation effect; no compatibility re-lay write.
-      // A target language was chosen in the panel → auto-fill the new clip's translation in that language (same executor writes data as manual translation)
       const lang = resolveCaptionStyle(compRef.current).sub?.lang;
       const t = studioProviders().translate;
       if (lang && t) {
@@ -332,11 +310,8 @@ export function useClipInsert(deps: ClipInsertDeps) {
         if (out.length) await runTool('set_captions', { clipId: insertedShotId, translations: { lang, items: out } });
       }
     } catch {
-      /* auto-complete failure is silent: the captions panel / agent can fill manually */
     }
   };
-  /** Reconnect every shot that references one indexed local asset. Images are identities of record:
-   *  reselect the original image, derive a fresh local still clip, and keep srcSig pointing at the image. */
   const reconnectIndexedSource = async (oldSrc: string, sourceFile: File, sig: string, kind: 'video' | 'image') => {
     const playbackFile = kind === 'image' ? await stillClipFromImage(sourceFile, sourceFile.name) : sourceFile;
     if (!playbackFile) {
@@ -366,9 +341,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
     return value;
   };
 
-  /** Place native visual media on a real V2 visual lane. This intentionally keeps image assets as
-   * images (instead of encoding a five-second video) and keeps embedded video audio attached to the
-   * visual clip. The render/export plan already understands both forms. */
   const insertVisualCore = (input: {
     asset: MediaRef & { label?: string; sig?: string | null; localAssetId?: string | null; dims?: { w: number; h: number } };
     url: string;
@@ -379,6 +351,7 @@ export function useClipInsert(deps: ClipInsertDeps) {
     target: TimelineVisualDropTarget;
     mode: TimelineInsertMode;
     fitSec?: number;
+    range?: [number, number];
   }): string => {
     const before = documentRef.current;
     const durableSig = input.asset.sig ?? fileSig(input.file);
@@ -419,7 +392,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
     let document: EditorDocumentV2 = existing
       ? before
       : { ...before, assets: { ...before.assets, [assetId]: mediaAsset } };
-    // Everything below previews against `document` and lands as one transaction.
     const ops: DocumentOp[] = existing ? [] : [{ op: 'assets.register', input: { asset: mediaAsset } }];
     let trackId: string;
     if (input.target.kind === 'visual') {
@@ -434,7 +406,7 @@ export function useClipInsert(deps: ClipInsertDeps) {
       trackId = uniqueDocumentId(`track_visual_${shotId()}`, new Set(document.timeline.tracks.map((track) => track.id)));
       const trackCommand = {
         type: 'track.insert' as const,
-        index: input.target.slot,
+        index: documentIndexAtTimelineSlot(document, input.target.slot),
         track: {
           id: trackId,
           type: 'visual' as const,
@@ -444,7 +416,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
           syncLocked: true,
         },
       };
-      // Preview so the clip id derives from the lane; both commands land as one transaction below.
       const insertedTrack = applyEditorCommand(document, trackCommand);
       if (!insertedTrack.ok) {
         toast.error(editorErrorMessage(insertedTrack.error));
@@ -454,7 +425,10 @@ export function useClipInsert(deps: ClipInsertDeps) {
       ops.push({ op: 'command', input: { command: trackCommand } });
     }
     const clipId = uniqueDocumentId(`clip_visual_${shotId()}`, new Set(document.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.id))));
-    const clipSec = input.fitSec && input.fitSec > 0 ? (input.asset.type === 'video' ? Math.min(input.durationSec, input.fitSec) : input.fitSec) : input.durationSec;
+    const piece = input.asset.type === 'video' ? input.range : undefined;
+    const sourceInSec = piece ? Math.max(0, Math.min(piece[0], input.durationSec - MIN_PIECE_SEC)) : 0;
+    const spanSec = piece ? Math.min(input.durationSec, Math.max(piece[1], sourceInSec + MIN_PIECE_SEC)) - sourceInSec : input.durationSec;
+    const clipSec = input.fitSec && input.fitSec > 0 ? (input.asset.type === 'video' ? Math.min(spanSec, input.fitSec) : input.fitSec) : spanSec;
     const durationFrames = positiveDurationFrames(clipSec, document.canvas.fps);
     const clip: Omit<MediaTimelineClip, 'startFrame'> & { offsetFrames: number } = {
       id: clipId,
@@ -463,9 +437,8 @@ export function useClipInsert(deps: ClipInsertDeps) {
       offsetFrames: 0,
       durationFrames,
       enabled: true,
-      sourceInSec: 0,
-      sourceOutSec: input.asset.type === 'video' ? clipSec : input.durationSec,
-      fit: 'cover',
+      sourceInSec,
+      sourceOutSec: input.asset.type === 'video' ? sourceInSec + clipSec : input.durationSec,
     };
     ops.push({ op: 'command', input: { command: {
       type: 'clips.insert',
@@ -492,7 +465,7 @@ export function useClipInsert(deps: ClipInsertDeps) {
   };
 
   const insertLibraryVisualAt = async (
-    a: MediaRef & { label?: string; sig?: string | null; localAssetId?: string | null; dims?: { w: number; h: number } },
+    a: MediaRef & { label?: string; sig?: string | null; localAssetId?: string | null; dims?: { w: number; h: number }; range?: [number, number] },
     at: number,
     target: TimelineVisualDropTarget,
     mode: TimelineInsertMode,
@@ -516,11 +489,11 @@ export function useClipInsert(deps: ClipInsertDeps) {
           type: a.type === 'video' ? 'video/mp4' : 'image/png',
           sig: asset.sig,
           pinned: false,
+          origin: 'library',
         });
         file = materialized.file;
         if (!asset.sig) asset.sig = materialized.sig;
       } catch {
-        /* Report the common failure below. */
       }
     }
     if (!file) {
@@ -537,18 +510,14 @@ export function useClipInsert(deps: ClipInsertDeps) {
         toast.error(t('workbench.couldNotReadDuration'));
         return;
       }
-      const inserted = insertVisualCore({ asset, url, file, durationSec: Math.round(meta.dur * 100) / 100, dimensions: meta, atSec: at, target, mode, fitSec });
+      const inserted = insertVisualCore({ asset, url, file, durationSec: Math.round(meta.dur * 100) / 100, dimensions: meta, atSec: at, target, mode, fitSec, ...(a.range ? { range: a.range } : {}) });
       if (!inserted) URL.revokeObjectURL(url);
       return;
     }
     const inserted = insertVisualCore({ asset, url, file, durationSec: STILL_CLIP_SEC, dimensions: a.dims ?? null, atSec: at, target, mode, fitSec });
     if (!inserted) URL.revokeObjectURL(url);
   };
-  /** Dragging a library image/video onto the main track = insert a clip (per user 2026-07-17, reversing "video-into-main-track
-   *  was cut" — what was cut back then was OS file drops; library assets have direct links and caching, so the experience holds).
-   *  Bytes first via the asset direct link (CDN CORS is allowed), falling back to the /api/media/fetch same-origin proxy; then
-   *  the same insertClipCore as local first-media insertion (local persistence/caption auto-follow reused). */
-  const insertLibraryClipAt = async (a: MediaRef & { label?: string; sig?: string | null; localAssetId?: string | null; dims?: { w: number; h: number } }, at: number, options: InsertLibraryClipOptions = {}) => {
+  const insertLibraryClipAt = async (a: MediaRef & { label?: string; sig?: string | null; localAssetId?: string | null; dims?: { w: number; h: number }; range?: [number, number] }, at: number, options: InsertLibraryClipOptions = {}) => {
     const locatorSig = localImageSigFromLibraryAsset(a);
     let effectiveSig = locatorSig ?? a.sig;
     const localEntry = a.localAssetId
@@ -562,11 +531,11 @@ export function useClipInsert(deps: ClipInsertDeps) {
         await insertLibraryVisualAt(a, at, target, mode, options.fitSec);
         return;
       }
+      const piece = a.type === 'video' && a.range ? { range: a.range } : {};
+      const quiet = options.quiet ? { quiet: true } : {};
       const coreOptions: InsertClipCoreOptions = options.target
-        ? { placement: 'exact', mode, ...(localEntry ? { localAsset: localEntry } : {}) }
-        : { ...(localEntry ? { localAsset: localEntry } : {}) };
-      // Source already loaded this session (panel card for an on-track clip): reuse the held File
-      // outright — no fetch, no byte copy, and it works even if OPFS/handle lanes are cold.
+        ? { placement: 'exact', mode, ...piece, ...quiet, ...(localEntry ? { localAsset: localEntry } : {}) }
+        : { ...piece, ...quiet, ...(localEntry ? { localAsset: localEntry } : {}) };
       if (a.type === 'video') {
         const held = clipFilesRef.current.get(a.url);
         if (held) {
@@ -580,9 +549,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
           URL.revokeObjectURL(url);
         }
       }
-      // Same asset already on the track (matched by sig): SHARE its src — one object URL and one
-      // engine decoder per file, no matter how many times it's inserted; the panel's per-file card
-      // dedupe relies on this staying the common case.
       if (a.type === 'video' && a.sig) {
         const twin = (compRef.current.shots ?? []).find((s) => s.srcSig === a.sig && s.src && clipFilesRef.current.has(s.src));
         if (twin) {
@@ -593,8 +559,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
           }
         }
       }
-      // Local asset with a sig: reuse the device cache (or the cloud copy by key) — original identity
-      // kept (srcSig === panel sig). Falls through to the byte-fetch lane on a miss.
       if (a.type === 'video' && a.sig) {
         const f = localEntry
           ? await resolveAssetBytes(localEntry, { projectId })
@@ -620,24 +584,19 @@ export function useClipInsert(deps: ClipInsertDeps) {
             type: a.type === 'video' ? 'video/mp4' : 'image/png',
             sig: effectiveSig,
             pinned: false,
+            origin: 'library',
           });
           sourceFile = materialized.file;
           if (!effectiveSig) effectiveSig = materialized.sig;
         } catch {
-          /* Report the common failure below. */
         }
       }
-      // Browser URLs and pireel-local-image locators are device-local — the server proxy can never
-      // fetch them. A miss here means every local byte lane failed: say so precisely.
       const local = isDeviceLocalLibraryAsset(a);
       if (!sourceFile) {
         toast.error(t(local ? 'workbench.localAssetUnreachable' : 'workbench.couldNotFetchAsset'));
         return;
       }
       if (a.type === 'video') {
-        // Fetch-lane insert must not mint a new identity: when the panel told us the sig and the
-        // bytes match, alignFileToSig rebuilds the File under that SAME name/mtime (otherwise the
-        // panel would show the same file twice — track card + import card — after refresh).
         let f = sourceFile;
         if (effectiveSig) f = alignFileToSig(f, effectiveSig);
         const url = createClipObjectUrl(f);
@@ -659,9 +618,6 @@ export function useClipInsert(deps: ClipInsertDeps) {
         const url = createClipObjectUrl(f);
         if (!url) return;
         if (effectiveSig) {
-          // One asset, one identity: the shot records the IMAGE's sig (panel dedupe holds — no
-          // phantom "5s video" card); the image bytes persist through the local handle/OPFS only,
-          // and recovery re-derives the still clip from them.
           const img = alignFileToSig(sourceFile, effectiveSig);
           void saveLocalVideo(img, effectiveSig).catch(() => {});
           insertClipCore(url, STILL_CLIP_SEC, at, f, a.dims ? { w: a.dims.w, h: a.dims.h } : null, effectiveSig, coreOptions);

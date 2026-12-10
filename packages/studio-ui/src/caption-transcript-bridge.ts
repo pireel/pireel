@@ -6,11 +6,6 @@ import type {
 } from '@pireel/studio-engine/composition';
 import { firstNarrativeAssetId } from '@pireel/studio-engine/editor-document';
 
-/**
- * Add stable asset-id aliases for legacy runtime transcript keys before a native caption command.
- * Runtime blob URLs belong to the session and are deliberately absent from the V2 asset manifest;
- * clip identity is the durable join between the projected shot and its narrative asset.
- */
 export function captionTranscriptsByAsset(
   document: EditorDocumentV2,
   composition: Composition,
@@ -34,11 +29,6 @@ export function captionTranscriptsByAsset(
   return bridged;
 }
 
-/**
- * Caption copy is persisted in the editor document, while the browser ASR refs are only a runtime
- * cache. Restored projects therefore must fall back to the durable transcript instead of asking
- * the user to read/transcribe the already-known script again.
- */
 export function captionTranscriptForEdit(
   document: EditorDocumentV2,
   assetId: string,
@@ -49,8 +39,6 @@ export function captionTranscriptForEdit(
   return stored?.length ? stored as AsrSegment[] : undefined;
 }
 
-/** Project document → browser runtime transcript refs after an engine-owned re-layout rewrites
- * cueLayout/cueTexts. Runtime source URLs are recovered through the projected shot's clip id. */
 export function captionTranscriptsFromDocument(
   document: EditorDocumentV2,
   composition: Composition,
@@ -74,13 +62,6 @@ export function captionTranscriptsFromDocument(
   return { main: null, clips };
 }
 
-/**
- * Every transcript a whole-timeline caption operation (translation) reads, in the shape the relay
- * consumes: sourced shots by their runtime src, src-less narration through the main copy. The
- * document is the durable owner, so a restored project whose browser refs are empty still has its
- * script; the main copy is only supplied when a src-less shot needs it — handing one in otherwise
- * would let the caption command's main-owner rule overwrite the first source's clip copy.
- */
 export function captionTranslationSources(
   document: EditorDocumentV2,
   composition: Composition,

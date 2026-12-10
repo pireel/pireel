@@ -23,20 +23,16 @@ describe('captionLineSegments', () => {
     expect(measured.length).toBeGreaterThan(estimated.length);
   });
 
-  // Chinese recognizers time single characters; lines must still break between dictionary words.
   const perChar = (text: string) => [...text].map((ch, index) => ({ text: ch, start: index * 0.2, end: index * 0.2 + 0.2 }));
   const lineTexts = (lines: { text: string }[][]) => lines.map((line) => line.map((word) => word.text).join(''));
 
   it('groups per-character recognizer words into dictionary words', () => {
     expect(lexicalWordGroups(perChar('我们看看里面是什么东西。')).map((group) => group.map((word) => word.text).join('')))
       .toEqual(['我们', '看看', '里面', '是', '什么东西。']);
-    // A recognizer word spanning several dictionary words stays whole.
     const coarse = [{ text: '我们看看', start: 0, end: 1 }, { text: '里面', start: 1, end: 2 }];
     expect(lexicalWordGroups(coarse)).toEqual([[coarse[0]], [coarse[1]]]);
-    // Punctuation the recognizer gave as a word of its own ends the word before it.
     const marks = ['看你', '这个', '挣钱', '了', '，', '那', '另外', '。'].map((text, index) => ({ text, start: index * 0.3, end: index * 0.3 + 0.3 }));
     expect(lexicalWordGroups(marks).map((group) => group.map((word) => word.text).join('|'))).toEqual(['看你', '这个', '挣钱', '了|，', '那', '另外|。']);
-    // Recognizer words that cut a dictionary word in two (他不|在这个 over 他|不在|这个) stay together.
     const across = ['目标', '用户', '他不', '在这个', '圈子，'].map((text, index) => ({ text, start: index * 0.3, end: index * 0.3 + 0.3 }));
     expect(lexicalWordGroups(across).map((group) => group.map((word) => word.text).join('|'))).toEqual(['目标', '用户', '他不|在这个', '圈子，']);
   });
@@ -78,7 +74,6 @@ describe('captionLineSegments', () => {
     const text = '看你这个挣钱了，那另外一个独立开发者，他也会去马上去搞一个。';
     const words = groupAsrWords(text, perChar(text));
     const clauses = ['看你这个挣钱了，', '那另外一个独立开发者，', '他也会去马上去搞一个。'];
-    // A caption that ends inside a clause must not carry the start of the next one.
     const crossesClause = (captions: string[]) => captions.some((caption) => {
       const end = text.indexOf(caption) + caption.length;
       const inside = clauses.findIndex((clause) => { const at = text.indexOf(clause); return end > at && end < at + clause.length; });
@@ -91,7 +86,6 @@ describe('captionLineSegments', () => {
         expect(crossesClause(captions)).toBe(false);
       }
     }
-    // A two-row look shows a clause that fits two rows as one caption.
     expect(lineTexts(captionLineSegments(words, getCaptionPreset('art-bubble'), 56, 1, 1080, { measureText: () => null }))).toContain('看你这个挣钱了，');
   });
 
@@ -104,7 +98,7 @@ describe('captionLineSegments', () => {
 
   it('breaks a long phrase where the speaker pauses rather than at the most balanced point', () => {
     const text = '正确的做法是先调研目标用户在哪里';
-    const pauseAfter = text.indexOf('是'); // 正确的做法是 | 先调研目标用户在哪里
+    const pauseAfter = text.indexOf('是');
     const timed = (gapSec: number) => [...text].map((ch, index) => {
       const start = index * 0.2 + (index > pauseAfter ? gapSec : 0);
       return { text: ch, start, end: start + 0.2 };
@@ -139,7 +133,6 @@ describe('caption font override', () => {
     expect(captionFontCss(preset)).toBe('var(--font-body)');
     expect(captionFontCss(preset, 'serif')).toContain('Noto Serif SC');
     expect(captionCanvasFontFamilies(preset, 'serif')).toContain('Noto Serif SC');
-    // A local (typically Latin-only) face carries the CJK display partner behind it.
     expect(captionFontCss(preset, 'local:Avenir%20Next')).toBe('"Avenir Next","Smiley Sans",sans-serif');
     expect(captionCanvasFontFamilies(preset, 'local:Avenir%20Next')).toBe('"Avenir Next","Smiley Sans",sans-serif');
     expect(captionFontCss(preset, 'preset')).toBe('var(--font-body)');

@@ -8,7 +8,6 @@ const lookOf = (piece: Partial<LookPiece>): DocumentLook => ({
   pieces: { card: { label: 'Card', source: '', propsSchema: { type: 'object', properties: { kick: { type: 'string' }, head: { type: 'string' }, tone: { type: 'string', enum: ['warm', 'cool'] }, items: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' } } } } } }, ...piece } },
 });
 
-/** Stand-in for the browser render: a piece as a function of props, read back as text. */
 function render(look: DocumentLook, piece: (props: Record<string, unknown>) => string) {
   const [probe] = lookPieceProbes(look);
   const renders = Object.fromEntries(Object.entries(probe!.variants).map(([name, props]) => [name, { text: piece(props) }]));
@@ -38,7 +37,6 @@ describe('look piece words contract', () => {
   });
 
   describe('a prop that marks part of another prop', () => {
-    // A title with one of its words highlighted: "head" shows; "kick" names the part of it to mark.
     const markup = (p: Record<string, unknown>, mark: boolean) => {
       const head = String(p.head ?? '');
       const word = String(p.kick ?? '');
@@ -56,7 +54,6 @@ describe('look piece words contract', () => {
       const head = probe!.markers.head![0]!;
       expect(probe!.variants['within:kick:head']).toMatchObject({ kick: head.slice(1, -1), head });
       expect(head).toContain(String(probe!.variants['within:kick:head']!.kick));
-      // A list is not a word to mark with.
       expect(Object.keys(probe!.variants).some((name) => name.startsWith('within:items:'))).toBe(false);
     });
 

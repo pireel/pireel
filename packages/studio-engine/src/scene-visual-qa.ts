@@ -106,8 +106,6 @@ function capMoments(moments: SceneVisualReviewMoment[], maxMoments: number): Sce
   if (firstEntrance) picked.add(firstEntrance);
   if (lastExit) picked.add(lastExit);
 
-  // A settled/payoff frame is the minimum useful checkpoint for every scene. When the film has
-  // more scenes than the cloud-review cap, sample these evenly rather than biasing the opening.
   const payoffs = moments.filter((moment) => moment.phase === 'payoff' || moment.phase === 'scene');
   const payoffRoom = Math.max(0, maxMoments - picked.size);
   const payoffCount = Math.min(payoffs.length, payoffRoom);
@@ -120,8 +118,6 @@ function capMoments(moments: SceneVisualReviewMoment[], maxMoments: number): Sce
     if (candidate) picked.add(candidate);
   }
 
-  // Use remaining capacity on temporal states. This catches late-loading media, entrance flashes,
-  // animation that never settles, and overlays that fail to clear—problems a midpoint cannot see.
   const temporal = moments.filter((moment) => !picked.has(moment));
   const room = Math.max(0, maxMoments - picked.size);
   for (let index = 0; index < room; index++) {
@@ -135,11 +131,6 @@ function capMoments(moments: SceneVisualReviewMoment[], maxMoments: number): Sce
   return moments.filter((moment) => picked.has(moment)).slice(0, maxMoments);
 }
 
-/**
- * Select temporal checkpoints for each Director Scene. Short scenes get one settled sample; longer
- * scenes get entrance, develop, payoff, and exit samples so QA evaluates motion and media loading as
- * a sequence rather than mistaking one good thumbnail for a finished scene.
- */
 export function planSceneVisualReview(
   document: EditorDocumentV2,
   options: { sceneIds?: string[]; maxMoments?: number } = {},
@@ -224,7 +215,6 @@ function hasAudibleAudio(document: EditorDocumentV2, scene: DirectorScenePlan): 
   });
 }
 
-/** Local structural pass. Visual problems that require pixels remain delegated to cloud vision. */
 export function auditSceneVisualStructure(document: EditorDocumentV2): SceneVisualQaIssue[] {
   const plan = directorPlanFromDocument(document);
   if (!plan) return [];
@@ -314,7 +304,6 @@ export function sceneAtSecond(document: EditorDocumentV2, atSec: number): Direct
   return plan.scenes.find((scene) => frame >= scene.startFrame && frame < scene.startFrame + scene.durationFrames) ?? null;
 }
 
-/** Exact repair boundary returned to the editing expert after visual review. */
 export function sceneVisualRepairScope(
   issues: Array<{ sceneId?: string; kind?: string }>,
 ): SceneVisualRepairScope {

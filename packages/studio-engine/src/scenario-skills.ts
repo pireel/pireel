@@ -18,7 +18,6 @@ export {
   parseStudioScenarioSkill,
 } from '@pireel/studio-engine/scenario-skills/registry';
 
-/** Syntax guard only. Whether an id exists is decided by the active OSS/host/extension registry. */
 export function isStudioScenarioSkillId(value: unknown): value is StudioScenarioSkillId {
   return value === STUDIO_AUTO_SKILL_ID
     || (typeof value === 'string' && /^usk_[a-f0-9]{24}$/.test(value))

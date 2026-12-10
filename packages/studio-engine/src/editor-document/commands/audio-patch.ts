@@ -36,7 +36,6 @@ function isAudioClip(clip: TimelineClip): clip is AudioTimelineClip {
   return clip.kind === 'audio';
 }
 
-/** Replace coupled audio geometry/source/envelope state by stable identity as one atomic batch. */
 export function patchAudioClips(document: EditorDocumentV2, updates: readonly AudioTimelineClipPatchUpdate[]): EditorCommandResult {
   const issue = validateEditorDocumentV2(document).find((candidate) => candidate.severity === 'error');
   if (issue) return commandFailure(document, 'invalid-document', issue.message, { path: issue.path });

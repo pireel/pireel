@@ -1,10 +1,4 @@
-/**
- * ACTIVE THEME wrapper: appends the current theme brief (themeForLlm output) to
- * the end of the Motion Graphic Component-generation system prompt.
- * Variable injection = function params + native ${}, compile-time safety net.
- */
 
-/** compose: presets only, select don't invent. */
 export function withActiveTheme(system: string, theme?: string): string {
   if (!theme) return system;
   return `${system}

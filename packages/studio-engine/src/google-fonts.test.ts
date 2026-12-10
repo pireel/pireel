@@ -30,7 +30,7 @@ describe('google fonts source', () => {
     expect(fontStylesheetUrlFor('google:Inter')).toContain('family=Inter');
     const urls = webFontStylesheetUrls(['google:Inter', 'web:lxgw-wenkai']);
     expect(urls.some((u) => u.includes('/lxgw-wenkai/'))).toBe(true);
-    expect(urls.some((u) => u.includes('/smiley-sans/'))).toBe(true); // the CJK partner rides along
+    expect(urls.some((u) => u.includes('/smiley-sans/'))).toBe(true);
     expect(urls.some((u) => u.includes('fonts.googleapis.com/css2?family=Inter'))).toBe(true);
   });
 
@@ -53,7 +53,6 @@ describe('google fonts source', () => {
     expect(hei.every((h) => h.category === 'sans')).toBe(true);
     expect(searchFonts('手写', { script: 'zh-Hans' }).map((h) => h.id)).toContain('web:ma-shan-zheng');
     expect(searchFonts('宋体').map((h) => h.id)).toContain('web:xiangcui-jixue-song');
-    // A face name that merely contains the class word still searches by name.
     expect(searchFonts('得意黑')[0]).toMatchObject({ id: 'web:smiley-sans' });
     expect(searchFonts('serif', { limit: 5 }).every((h) => h.category === 'serif')).toBe(true);
   });

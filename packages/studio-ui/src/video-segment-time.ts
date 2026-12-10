@@ -1,4 +1,3 @@
-/** Pure source-time ↔ native-timeline geometry shared by preview and browser export. */
 export interface PlacedSourceSegment {
   srcStart: number;
   srcEnd: number;

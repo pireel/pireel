@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { autoColumnWidths, fitColumnWidths, parseColumnWidths, resizeColumnWidths } from './workbench-dock';
+import { autoColumnWidths, fitColumnWidths, parseColumnWidths, resizeColumnWidths, RIGHT_DOCK_TABS } from './workbench-dock';
 
 describe('three-column workbench sizing', () => {
   it('leaves undragged sides on auto and ignores obsolete lock preferences', () => {
     expect(parseColumnWidths(null)).toEqual({ left: null, right: null });
     expect(parseColumnWidths('{"lockedTabs":["assets","chat"]}')).toEqual({ left: null, right: null });
     expect(parseColumnWidths('broken')).toEqual({ left: null, right: null });
-    // Earlier builds saved the fixed defaults without a drag.
     expect(parseColumnWidths('{"left":320,"right":280}')).toEqual({ left: null, right: null });
     expect(parseColumnWidths('{"left":20,"right":1000}')).toEqual({ left: 220, right: 786 });
   });
@@ -40,5 +39,11 @@ describe('three-column workbench sizing', () => {
     expect(fitColumnWidths({ left: 0, right: 280 }, 500)).toEqual({ left: 0, right: 280 });
     expect(resizeColumnWidths({ left: 320, right: 0 }, 'left', 420, 500)).toEqual({ left: 420, right: 0 });
     expect(fitColumnWidths({ left: 320, right: 280 }, 0)).toEqual({ left: 0, right: 0 });
+  });
+});
+
+describe('right dock tabs', () => {
+  it('has no voice tab: voices are chosen, cloned and designed in the chat', () => {
+    expect(RIGHT_DOCK_TABS).toEqual(['assets', 'caption-style', 'transitions', 'effects', 'audio']);
   });
 });

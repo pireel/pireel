@@ -1,25 +1,13 @@
-/**
- * Document transactions — the unit of writing for the editor document.
- *
- * A transaction is a list of named operations with JSON inputs. Every operation is one of the
- * engine's pure document edits (`(document, input) => result`), so the same transaction produces the
- * same document wherever it runs: in the browser that authored it, on the server that stores it, or
- * in a second client that replays it after catching up. Nothing here reads the clock or a random
- * source; every identity an operation mints is either supplied by the caller or derived from the
- * document it runs on.
- *
- * Writers therefore never send a document snapshot. They send what they did, and whoever holds the
- * current truth applies it on top. Two writers touching different parts of a project no longer
- * collide at all; two writers touching the same field resolve in server order without anyone
- * having to compare version numbers first.
- */
 
 import { applyPatch, type Operation as JsonPatchOperation } from 'fast-json-patch';
-import { refreshClipPipLayouts, setClipPipLayout } from '@pireel/studio-engine/pip-layout';
+import { setCutawayLayout } from '@pireel/studio-engine/pip-layout';
+import { clipCutout, cutOutCopy, setClipCutout } from '@pireel/studio-engine/clip-cutout';
+import { clearClipMotion, type ClipMotionKind } from '@pireel/studio-engine/clip-motion';
 import type { AsrSegment } from '@pireel/studio-engine/build-blocks';
 import { canonicalHash } from '@pireel/studio-engine/stable-json';
+import { editorLutOf } from '@pireel/studio-engine/editor-document/luts';
+import { defineOwnProperty } from './structural-equal';
 import type { Block, Composition, VideoShot } from '@pireel/studio-engine/composition-core';
-import type { ProjectCloudMediaIndex } from '@pireel/studio-engine/project-dto';
 import type { LocalAssetIndexEntry } from '@pireel/studio-engine/project-context';
 import {
   applyEditorCommand,
@@ -33,6 +21,7 @@ import {
   type EditorCommandError,
   type ClipPipLayout,
   type EditorDocumentV2,
+  type EditorLut,
   type EditorMediaAsset,
   type NarrationSecondRange,
   type NarrativeClipPatchUpdate,
@@ -87,7 +76,6 @@ import { applyGeneratedDraftDocument } from '@pireel/studio-engine/generated-dra
 import { patchNarrativeClips } from '@pireel/studio-engine/editor-document/commands/narrative-patch';
 import { applyNarrationSplitCommands } from '@pireel/studio-engine/editor-document/commands/narration-split';
 import { applyVideoClipSettingsPatches, type VideoClipSettingsPatchUpdate } from '@pireel/studio-engine/media-video-edit';
-import { applyMediaCropInput, applyMediaTransformInput, type AppliedMediaFramingUpdate } from '@pireel/studio-engine/media-framing-edit';
 import { applyDirectorPlanToDocument } from '@pireel/studio-engine/director-plan-document';
 import type { DirectorPlan } from '@pireel/studio-engine/director-plan';
 import { withSceneDesignsInSemantics, type SceneDesignCollection } from '@pireel/studio-engine/scene-design';
@@ -101,7 +89,6 @@ import {
   type VisualTimelineResizeEdge,
 } from '@pireel/studio-engine/agent-timeline';
 
-/* ================================ operations ================================ */
 
 type Transcripts = {
   mainTranscript?: readonly AsrSegment[] | null;
@@ -110,23 +97,15 @@ type Transcripts = {
 
 type WithoutDocument<T> = Omit<T, 'document'>;
 
-/** Every operation's JSON input, keyed by operation name. */
 export interface DocumentOpInputs {
-  /** Whole-document replacement: undo, redo, restore, output switch. The one operation that is a snapshot. */
   'document.replace': { document: EditorDocumentV2 };
-  /** The same restore as a JSON Patch against the document the writer held (`baseHash` = its
-   *  canonical hash). Applies only on that exact document; anywhere else it fails with
-   *  `stale-base` and the writer falls back to `document.replace`. */
   'document.patch': { baseHash: string; patch: readonly JsonPatchOperation[] };
-  /** Fold session metadata (transcripts, cloud keys, library directory, source sig) into the document. */
   'document.foldMetadata': Transcripts & {
     plan?: unknown;
-    cloudMedia?: ProjectCloudMediaIndex;
     localAssets?: readonly LocalAssetIndexEntry[];
     videoSig?: string | null;
     videoDurationSec?: number | null;
   };
-  /** One primitive editor command (appearance, processing, clip/track patches, caption relay…). */
   'command': { command: EditorCommand };
   'overlay.patch': { updates: readonly OverlayDocumentPatch[] };
   'overlay.remove': { clipIds: readonly string[] };
@@ -151,6 +130,8 @@ export interface DocumentOpInputs {
   'audio.add': WithoutDocument<AddAudioDocumentClipInput>;
   'audio.replace': WithoutDocument<ReplaceAudioDocumentClipInput>;
   'media.pipLayout': { clipId: string; layout: ClipPipLayout | null };
+  'clip.cutout': { clipId: string; on: boolean };
+  'clip.clearMotion': { clipId: string; kind: ClipMotionKind };
   'audio.patch': WithoutDocument<AudioDocumentPatchInput>;
   'audio.move': WithoutDocument<MoveAudioDocumentClipInput>;
   'audio.remove': { clipIds: readonly string[] };
@@ -161,25 +142,19 @@ export interface DocumentOpInputs {
   'layout.apply': { layout: LayoutDocumentEditInput['layout'] };
   'generatedDraft.apply': { draft: Composition; plan?: unknown };
   'assets.prune': { assetIds: readonly string[] };
-  /** One shared agent timeline tool call, run by the pure executor both surfaces already use. */
   'agent.timeline': { tool: string; input: Record<string, unknown> };
-  /** Replace stored transcripts for the given assets verbatim (word masks, corrected words). */
   'transcripts.set': {
     transcripts: Readonly<Record<string, readonly AsrSegment[]>>;
-    /** A fresh recognition the user asked for: drop caption edits instead of carrying them onto unchanged sentences. */
     discardEdits?: boolean;
   };
-  /** Merge metadata onto one registered asset (probed duration, spoken text of synthesised speech…). */
   'assets.patch': { assetId: string; label?: string; metadata?: Partial<EditorMediaAsset['metadata']> };
   'director.setPlan': { plan: DirectorPlan };
   'director.setSceneDesigns': { designs: SceneDesignCollection };
   'media.settingsPatches': { updates: readonly VideoClipSettingsPatchUpdate[] };
-  'media.transform': { input: Record<string, unknown> };
-  'media.crop': { input: Record<string, unknown> };
   'narration.split': { atSecs: readonly number[] };
   'overlay.bakeToMedia': WithoutDocument<BakeOverlayClipToMediaInput>;
-  /** Register (or leave in place) one asset record, verbatim. Placement ops reference it by id. */
   'assets.register': { asset: EditorMediaAsset };
+  'luts.add': { lut: EditorLut };
 }
 
 export type DocumentOpName = keyof DocumentOpInputs;
@@ -189,7 +164,6 @@ export interface DocumentOp<N extends DocumentOpName = DocumentOpName> {
   input: DocumentOpInputs[N];
 }
 
-/** Extra fields an operation reports next to the document when it succeeds. */
 export interface DocumentOpResults {
   'document.replace': Record<never, never>;
   'document.patch': Record<never, never>;
@@ -218,6 +192,8 @@ export interface DocumentOpResults {
   'audio.add': { clipId?: string; trackId?: string; assetId?: string };
   'audio.replace': { clipId?: string; trackId?: string; assetId?: string };
   'media.pipLayout': Record<never, never>;
+  'clip.cutout': Record<never, never>;
+  'clip.clearMotion': Record<never, never>;
   'audio.patch': Record<never, never>;
   'audio.move': { trackId?: string };
   'audio.remove': Record<never, never>;
@@ -234,11 +210,10 @@ export interface DocumentOpResults {
   'director.setPlan': { createdClipIds: string[] };
   'director.setSceneDesigns': Record<never, never>;
   'media.settingsPatches': Record<never, never>;
-  'media.transform': { updates: AppliedMediaFramingUpdate[] };
-  'media.crop': { updates: AppliedMediaFramingUpdate[] };
   'narration.split': Record<never, never>;
   'overlay.bakeToMedia': { assetId: string; startFrame: number; durationFrames: number };
   'assets.register': { existed: boolean };
+  'luts.add': Record<never, never>;
 }
 
 export type DocumentOpOutcome<N extends DocumentOpName = DocumentOpName> =
@@ -252,7 +227,6 @@ export interface DocumentOpContext {
 const fail = (document: EditorDocumentV2, code: EditorCommandError['code'], message: string): DocumentOpOutcome =>
   ({ ok: false, document, error: { code, message } });
 
-/** Agent timeline outcomes report a string; the transaction layer speaks structured errors. */
 function fromAgentOutcome(document: EditorDocumentV2, outcome: ReturnType<typeof runAgentTimelineTool>): DocumentOpOutcome<'agent.timeline'> {
   if (!outcome.ok) {
     const message = outcome.error ?? 'agent timeline tool failed';
@@ -275,15 +249,130 @@ const strip = <T extends { ok: boolean; document: EditorDocumentV2 }>(result: T)
   return rest as T;
 };
 
+const FORBIDDEN_PATCH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const decodePointerToken = (token: string): string => (token.includes('~') ? token.replace(/~1/g, '/').replace(/~0/g, '~') : token);
+
+function hasForbiddenPointerSegment(pointer: string): boolean {
+  if (pointer === '' || !pointer.startsWith('/')) return false;
+  const parts = pointer.slice(1).split('/');
+  for (let i = 0; i < parts.length; i += 1) {
+    if (FORBIDDEN_PATCH_SEGMENTS.has(decodePointerToken(parts[i]!))) return true;
+  }
+  return false;
+}
+
+function shallowCloneContainer(node: object): object {
+  if (Array.isArray(node)) return node.slice();
+  if (Object.getPrototypeOf(node) === null) return Object.assign(Object.create(null), node);
+  return { ...(node as Record<string, unknown>) };
+}
+
+function cloneParentChain(root: unknown, pointer: string, cloned: WeakSet<object>): unknown {
+  if (!root || typeof root !== 'object' || pointer === '' || !pointer.startsWith('/')) return root;
+  const parts = pointer.slice(1).split('/');
+  let nextRoot = root;
+  if (!cloned.has(root)) {
+    nextRoot = shallowCloneContainer(root);
+    cloned.add(nextRoot as object);
+  }
+  let cursor: unknown = nextRoot;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    if (!cursor || typeof cursor !== 'object') break;
+    const token = decodePointerToken(parts[i]!);
+    if (Array.isArray(cursor)) {
+      const idx = Number(token);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cursor.length) break;
+      const child = cursor[idx];
+      if (!child || typeof child !== 'object') break;
+      if (!cloned.has(child)) {
+        const copy = shallowCloneContainer(child);
+        cloned.add(copy);
+        cursor[idx] = copy;
+        cursor = copy;
+      } else {
+        cursor = child;
+      }
+    } else {
+      const rec = cursor as Record<string, unknown>;
+      if (!Object.hasOwn(rec, token)) break;
+      const child = rec[token];
+      if (!child || typeof child !== 'object') break;
+      if (!cloned.has(child)) {
+        const copy = shallowCloneContainer(child);
+        cloned.add(copy);
+        defineOwnProperty(rec, token, copy);
+        cursor = copy;
+      } else {
+        cursor = child;
+      }
+    }
+  }
+  return nextRoot;
+}
+
+function clonePatchValue(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(clonePatchValue);
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = Object.getPrototypeOf(value) === null ? Object.create(null) : {};
+    for (const key in value) {
+      if (Object.hasOwn(value, key)) defineOwnProperty(out, key, clonePatchValue(value[key]));
+    }
+    return out;
+  }
+  return structuredClone(value);
+}
+
 const handlers: { [N in DocumentOpName]: Handler<N> } = {
   'document.replace': (_document, input) => ({ ok: true, document: input.document }),
   'document.patch': (document, input) => {
     if (canonicalHash(document) !== input.baseHash) {
       return fail(document, 'stale-base', 'The patch was made against a document this host does not hold') as DocumentOpOutcome<'document.patch'>;
     }
-    let patched: unknown;
+    if (!Array.isArray(input.patch)) {
+      return fail(document, 'invalid-document', 'Patch does not apply: Patch must be an array') as DocumentOpOutcome<'document.patch'>;
+    }
+    if (input.patch.length === 0) {
+      const parsed = parseEditorDocumentV2(document);
+      if (!parsed) return fail(document, 'invalid-document', 'Patch result is not a V2 document') as DocumentOpOutcome<'document.patch'>;
+      return { ok: true, document: parsed };
+    }
+    for (const rawOp of input.patch as unknown[]) {
+      if (!rawOp || typeof rawOp !== 'object') continue;
+      const opObj = rawOp as { path?: unknown; from?: unknown };
+      if (
+        (typeof opObj.path === 'string' && hasForbiddenPointerSegment(opObj.path))
+        || (typeof opObj.from === 'string' && hasForbiddenPointerSegment(opObj.from))
+      ) {
+        return fail(document, 'invalid-document', 'Patch does not apply: Forbidden patch path segment') as DocumentOpOutcome<'document.patch'>;
+      }
+    }
+    let patched: unknown = document;
     try {
-      patched = applyPatch(structuredClone(document) as unknown, input.patch as JsonPatchOperation[], true, false).newDocument;
+      const cloned = new WeakSet<object>();
+      const ops = input.patch as JsonPatchOperation[];
+      for (let i = 0; i < ops.length; i += 1) {
+        const op = ops[i]!;
+        if (!op || typeof op !== 'object') {
+          patched = applyPatch(patched, [op], true, true).newDocument;
+          continue;
+        }
+        if (op.op === 'test') {
+          applyPatch(patched, [op], true, true);
+          continue;
+        }
+        if (op.op === 'move' && typeof op.from === 'string') {
+          patched = cloneParentChain(patched, op.from, cloned);
+        }
+        if (typeof op.path === 'string' && op.path !== '') {
+          patched = cloneParentChain(patched, op.path, cloned);
+        }
+        const safeOp = (op.op === 'add' || op.op === 'replace') && 'value' in op
+          ? { ...op, value: clonePatchValue(op.value) }
+          : op;
+        patched = applyPatch(patched, [safeOp], true, true).newDocument;
+      }
     } catch (error) {
       return fail(document, 'invalid-document', `Patch does not apply: ${error instanceof Error ? error.message : String(error)}`) as DocumentOpOutcome<'document.patch'>;
     }
@@ -334,8 +423,20 @@ const handlers: { [N in DocumentOpName]: Handler<N> } = {
   'audio.add': (document, input) => strip(addAudioDocumentClip({ document, ...input })),
   'audio.replace': (document, input) => strip(replaceAudioDocumentClip({ document, ...input })),
   'media.pipLayout': (document, input) => {
-    const result = setClipPipLayout(document, input);
+    const result = setCutawayLayout(document, input);
     return result.ok ? { ok: true, document: result.document } : { ok: false, document, error: { code: result.code, message: result.error } };
+  },
+  'clip.cutout': (document, input) => {
+    const clip = document.timeline.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === input.clipId);
+    const objects = clip ? clipCutout(clip)?.objects : undefined;
+    const result = clip?.kind === 'narrative' && input.on
+      ? cutOutCopy(document, input.clipId)
+      : setClipCutout(document, input.clipId, input.on ? { people: true, ...(objects ? { objects } : {}) } : null);
+    return result.ok ? { ok: true, document: result.document } : { ok: false, document, error: { code: 'invalid-command', message: result.error } };
+  },
+  'clip.clearMotion': (document, input) => {
+    const result = clearClipMotion(document, input.clipId, input.kind);
+    return result.ok ? { ok: true, document: result.document } : { ok: false, document, error: result.error };
   },
   'audio.patch': (document, input) => strip(applyAudioDocumentEdits({ document, updates: input.updates })),
   'audio.move': (document, input) => strip(moveAudioDocumentClip({ document, ...input })),
@@ -362,16 +463,18 @@ const handlers: { [N in DocumentOpName]: Handler<N> } = {
   'agent.timeline': (document, input) => fromAgentOutcome(document, runAgentTimelineTool(document, input.tool, input.input)),
   'transcripts.set': (document, input) => {
     const transcripts = { ...document.semantics.transcripts };
-    // A replacement keeps the document's caption edits on unchanged sentences (the copy comes from a
-    // recognizer or a runtime ref and knows nothing about translations or cue edits), unless the
-    // user asked to start over.
     for (const [assetId, segments] of Object.entries(input.transcripts)) {
-      transcripts[assetId] = input.discardEdits ? [...segments] : carryCaptionEdits(transcripts[assetId], segments);
+      const existing = Object.hasOwn(transcripts, assetId) ? transcripts[assetId] : undefined;
+      defineOwnProperty(
+        transcripts as Record<string, unknown>,
+        assetId,
+        input.discardEdits ? [...segments] : carryCaptionEdits(existing, segments),
+      );
     }
     return { ok: true, document: { ...document, semantics: { ...document.semantics, transcripts } } };
   },
   'assets.patch': (document, input) => {
-    const asset = document.assets[input.assetId];
+    const asset = Object.hasOwn(document.assets, input.assetId) ? document.assets[input.assetId] : undefined;
     if (!asset) return fail(document, 'clip-not-found', `Asset does not exist: ${input.assetId}`) as DocumentOpOutcome<'assets.patch'>;
     const next = {
       ...asset,
@@ -394,21 +497,16 @@ const handlers: { [N in DocumentOpName]: Handler<N> } = {
     if (result.ok) return { ok: true, document: result.document };
     return { ok: false, document, error: { code: /does not exist/i.test(result.error) ? 'clip-not-found' : 'invalid-command', message: result.error } };
   },
-  'media.transform': (document, input) => {
-    const result = applyMediaTransformInput(document, input.input);
-    if (result.ok) return { ok: true, document: result.document, updates: result.updates };
-    return { ok: false, document, error: { code: /does not exist|not found/i.test(result.error) ? 'clip-not-found' : 'invalid-command', message: result.error } };
-  },
-  'media.crop': (document, input) => {
-    const result = applyMediaCropInput(document, input.input);
-    if (result.ok) return { ok: true, document: result.document, updates: result.updates };
-    return { ok: false, document, error: { code: /does not exist|not found/i.test(result.error) ? 'clip-not-found' : 'invalid-command', message: result.error } };
-  },
   'narration.split': (document, input) => strip(applyNarrationSplitCommands(document, input.atSecs)),
   'overlay.bakeToMedia': (document, input) => bakeOverlayClipToMedia({ document, ...input }),
   'assets.register': (document, input) => {
-    if (document.assets[input.asset.id]) return { ok: true, document, existed: true };
+    if (Object.hasOwn(document.assets, input.asset.id)) return { ok: true, document, existed: true };
     return { ok: true, document: { ...document, assets: { ...document.assets, [input.asset.id]: input.asset } }, existed: false };
+  },
+  'luts.add': (document, input) => {
+    const lut = editorLutOf(input.lut);
+    if (!lut) return fail(document, 'invalid-command', 'A LUT needs an id, a label, a size from 2 to 65 and where its file is.') as DocumentOpOutcome<'luts.add'>;
+    return { ok: true, document: { ...document, luts: { ...document.luts, [lut.id]: lut } } };
   },
 };
 
@@ -418,45 +516,82 @@ export function isDocumentOpName(value: unknown): value is DocumentOpName {
   return typeof value === 'string' && DOCUMENT_OP_NAMES.has(value);
 }
 
-/* ---------- JSON-safe inputs ----------
- * Patches in this codebase clear a field by setting it to `undefined` (a caption colour override,
- * a detached frame). JSON drops such keys, so an input that crossed the wire would stop clearing.
- * Inputs are therefore encoded before they are recorded — `undefined` becomes a sentinel object —
- * and decoded when applied, on every host alike. */
 const UNDEFINED_SENTINEL = '$undefined';
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 
-/** Replace `undefined` values with a JSON-safe sentinel, recursively. Arrays keep their shape. */
 export function encodeOpInput<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((item) => (item === undefined ? { [UNDEFINED_SENTINEL]: true } : encodeOpInput(item))) as unknown as T;
-  if (!isPlainObject(value)) return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    out[key] = item === undefined ? { [UNDEFINED_SENTINEL]: true } : encodeOpInput(item);
+  if (Array.isArray(value)) {
+    let out: unknown[] | null = null;
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      const encoded = item === undefined ? { [UNDEFINED_SENTINEL]: true } : encodeOpInput(item);
+      if (out) {
+        out[i] = encoded;
+      } else if (encoded !== item && !Number.isNaN(item)) {
+        out = value.slice();
+        out[i] = encoded;
+      }
+    }
+    return (out ?? value) as unknown as T;
   }
-  return out as T;
+  if (!isPlainObject(value)) return value;
+  const keys = Object.keys(value);
+  let out: Record<string, unknown> | null = null;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const item = value[key];
+    const encoded = item === undefined ? { [UNDEFINED_SENTINEL]: true } : encodeOpInput(item);
+    if (out) {
+      defineOwnProperty(out, key, encoded);
+    } else if (encoded !== item && (encoded === encoded || item === item)) {
+      out = shallowCloneContainer(value) as Record<string, unknown>;
+      defineOwnProperty(out, key, encoded);
+    }
+  }
+  return (out ?? value) as T;
 }
 
-/** Inverse of encodeOpInput. Inputs that never crossed the wire pass through unchanged. */
 export function decodeOpInput<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((item) => decodeOpInput(item)) as unknown as T;
+  if (Array.isArray(value)) {
+    let out: unknown[] | null = null;
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      const decoded = decodeOpInput(item);
+      if (out) {
+        out[i] = decoded;
+      } else if (decoded !== item && !Number.isNaN(item)) {
+        out = value.slice();
+        out[i] = decoded;
+      }
+    }
+    return (out ?? value) as unknown as T;
+  }
   if (!isPlainObject(value)) return value;
   const keys = Object.keys(value);
   if (keys.length === 1 && keys[0] === UNDEFINED_SENTINEL && value[UNDEFINED_SENTINEL] === true) return undefined as T;
-  const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) out[key] = decodeOpInput(item);
-  return out as T;
+  let out: Record<string, unknown> | null = null;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const item = value[key];
+    const decoded = decodeOpInput(item);
+    if (out) {
+      defineOwnProperty(out, key, decoded);
+    } else if (decoded !== item && (decoded === decoded || item === item)) {
+      out = shallowCloneContainer(value) as Record<string, unknown>;
+      defineOwnProperty(out, key, decoded);
+    }
+  }
+  return (out ?? value) as T;
 }
 
-/** Run one operation. Failure leaves the input document untouched and reported as-is. */
 export function applyDocumentOp<N extends DocumentOpName>(
   document: EditorDocumentV2,
   op: DocumentOp<N>,
   ctx: DocumentOpContext,
 ): DocumentOpOutcome<N> {
-  const handler = handlers[op.op] as Handler<N> | undefined;
+  const handler = Object.hasOwn(handlers, op.op) ? (handlers[op.op] as Handler<N>) : undefined;
   if (!handler) return fail(document, 'invalid-command', `Unknown document operation: ${String(op.op)}`) as DocumentOpOutcome<N>;
   try {
     const outcome = handler(document, decodeOpInput(op.input), ctx);
@@ -466,12 +601,10 @@ export function applyDocumentOp<N extends DocumentOpName>(
   }
 }
 
-/* ================================ transactions ================================ */
 
 export type DocumentTransactionOrigin = 'user' | 'agent' | 'system' | 'restore';
 
 export interface DocumentTransaction {
-  /** Client-minted, unique per project. Servers remember applied ids so a resend is a no-op. */
   id: string;
   origin: DocumentTransactionOrigin;
   ops: DocumentOp[];
@@ -481,7 +614,6 @@ export const DOCUMENT_TRANSACTION_MAX_OPS = 500;
 export const DOCUMENT_TRANSACTION_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 let transactionCounter = 0;
-/** Ids are opaque; they only need to be unique per project across clients. */
 export function createDocumentTransactionId(): string {
   transactionCounter += 1;
   const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -490,21 +622,17 @@ export function createDocumentTransactionId(): string {
   return `tx_${Date.now().toString(36)}_${transactionCounter.toString(36)}_${random}`;
 }
 
-/** The same normalization every writer applies after a transaction, so two hosts converge byte for byte. */
 export function normalizeCommittedDocument(document: EditorDocumentV2): EditorDocumentV2 {
-  const prepared = freezeEditorDocumentBlockVars(refreshClipPipLayouts(prepareEditorDocumentForPersistence(document)));
+  const prepared = freezeEditorDocumentBlockVars(prepareEditorDocumentForPersistence(document));
   return pruneEmptyNonPrimaryTracks(prepared).document;
 }
 
-/** A missing target is the signature of an edit that raced a deletion; replaying it is a no-op, not a failure. */
 export function isMissingTargetError(error: EditorCommandError): boolean {
   return error.code === 'clip-not-found' || error.code === 'track-not-found';
 }
 
 export interface ApplyTransactionOptions {
-  /** Replay mode: skip operations whose target no longer exists instead of failing the transaction. */
   skipMissing?: boolean;
-  /** Skip the post-transaction normalization (callers that normalize on publish). */
   raw?: boolean;
 }
 
@@ -512,15 +640,12 @@ export type ApplyTransactionResult =
   | { ok: true; document: EditorDocumentV2; outcomes: DocumentOpOutcome[]; skipped: number; changed: boolean }
   | { ok: false; document: EditorDocumentV2; error: EditorCommandError; opIndex: number };
 
-/** Apply a transaction atomically: any hard failure returns the input document unchanged. */
 export function applyDocumentTransaction(
   document: EditorDocumentV2,
   transaction: Pick<DocumentTransaction, 'ops'> & Partial<Omit<DocumentTransaction, 'ops'>>,
   ctx: DocumentOpContext,
   options: ApplyTransactionOptions = {},
 ): ApplyTransactionResult {
-  // Ids minted by the operations follow the transaction id, so every host replaying this
-  // transaction lands on the ids the originating editor already reported.
   const run = (): ApplyTransactionResult => {
     let current = document;
     let skipped = 0;
@@ -552,11 +677,6 @@ export interface ReplayResult {
   changed: boolean;
 }
 
-/**
- * Replay transactions onto the current truth, in order. Ids already known are skipped (a resend
- * after a lost response), missing targets are skipped inside a transaction, anything else rejects
- * that transaction alone and the rest continue — the writer learns which intent did not land.
- */
 export function replayDocumentTransactions(
   document: EditorDocumentV2,
   transactions: readonly DocumentTransaction[],
@@ -585,7 +705,6 @@ export function replayDocumentTransactions(
   return { document: current, applied, duplicates, rejected, changed: current !== document };
 }
 
-/** Wire-shape validation for a transaction list; inputs are validated by the operations themselves. */
 export function sanitizeDocumentTransactions(value: unknown): DocumentTransaction[] | null {
   if (!Array.isArray(value) || value.length > 1000) return null;
   const out: DocumentTransaction[] = [];
@@ -608,7 +727,6 @@ export function sanitizeDocumentTransactions(value: unknown): DocumentTransactio
   return out;
 }
 
-/** Transcript inputs are large; carry them only when they would change what the document already holds. */
 export function transcriptInputsFor(
   document: EditorDocumentV2,
   mainTranscript: readonly AsrSegment[] | null | undefined,
@@ -617,9 +735,6 @@ export function transcriptInputsFor(
   const clips = clipTranscripts ?? {};
   const synced = syncCaptionTranscripts(document, mainTranscript ?? null, clips);
   if (synced === document) return {};
-  // Only what changes the document travels: the browser's clip map covers every transcribed
-  // library clip, most of which are not on the timeline, and the main transcript is usually already
-  // folded. Each candidate is checked on its own against the document that already holds the main.
   const withMain = syncCaptionTranscripts(document, mainTranscript ?? null, {});
   const changedClips = Object.fromEntries(Object.entries(clips).filter(([key, segments]) =>
     segments.length > 0 && syncCaptionTranscripts(withMain, mainTranscript ?? null, { [key]: segments }) !== withMain));
@@ -629,5 +744,4 @@ export function transcriptInputsFor(
   };
 }
 
-/** Helpers shared by editors that mint their own document ids: assets and clips of a Block. */
 export type { Block, EditorMediaAsset };

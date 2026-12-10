@@ -9,7 +9,6 @@ import { SourceFrameDecoder } from './video-frame-decoder';
 const cutoutFrame = vi.hoisted(() => vi.fn());
 vi.mock('./person-cutout-frame', () => ({ personCutoutFrame: cutoutFrame }));
 
-/** A decoder whose cursors answer any source time with a stage canvas tagged by that time. */
 function fakeDecoder(width = 1080, height = 1920) {
   const cursors: Array<{ reads: number[]; closed: boolean }> = [];
   const decoder = {
@@ -143,9 +142,9 @@ describe('VideoTrackEngine timeline-only clock', () => {
     engine.onFrame = onFrame;
     engine.onBlank = onBlank;
 
-    engine.seek(0.1); // starts an async frame capture
-    engine.seek(1); // hovering the segment end clears the canvas
-    engine.seek(0.5); // latest valid hover seek arrives while the old capture is still pending
+    engine.seek(0.1);
+    engine.seek(1);
+    engine.seek(0.5);
     rejectStaleCapture(new Error('video moved during capture'));
 
     await vi.waitFor(() => expect(createBitmap).toHaveBeenCalledTimes(2));
@@ -252,12 +251,10 @@ describe('VideoTrackEngine WebCodecs picture', () => {
     ]);
     engine.setTransitions([{ start: 1.75, cut: 2, end: 2.25 }]);
     await vi.waitFor(() => expect(engine.sourceState('a').decoder).toBe('ready'));
-    // The element never reached HAVE_CURRENT_DATA (jsdom) — the picture still lands.
     engine.seek(0.5);
     await vi.waitFor(() => expect(frames).toHaveLength(1));
     expect(frames[0]).toMatchObject({ srcT: 1.5, second: null });
     expect(frames[0]!.info).toMatchObject({ t: 0.5, elKey: 'clip_1', sourceWidth: 1080, sourceHeight: 1920 });
-    // Inside the transition window before the cut: the second picture is B's lead-in handle.
     engine.seek(1.9);
     await vi.waitFor(() => expect(frames).toHaveLength(2));
     expect(frames[1]!.srcT).toBeCloseTo(2.9);
@@ -275,20 +272,14 @@ describe('VideoTrackEngine WebCodecs picture', () => {
     engine.setTransitions([{ start: 1.75, cut: 2, end: 2.25 }]);
     const internals = engine as unknown as { playing: boolean; pictureTime: (t: number, mediaT: number) => number };
     const pictureAt = (t: number, mediaT: number) => internals.pictureTime.call(engine, t, mediaT);
-    // Paused (seek/scrub): the requested time wins, backwards included.
     expect(pictureAt(2.1, 2)).toBe(2.1);
     internals.playing = true;
-    // Outside any window the clock is untouched.
     expect(pictureAt(1, 0.95)).toBe(1);
-    // The clock entered the window before the media: draw the media time (still outside).
     expect(pictureAt(1.8, 1.7)).toBe(1.7);
     expect(pictureAt(1.9, 1.85)).toBe(1.85);
-    // The seek onto B stalls the element at the cut while the clock runs on: hold the cut frame.
     expect(pictureAt(2.1, 2)).toBe(2);
     expect(pictureAt(2.2, 2)).toBe(2);
-    // The clock has left the window but the media has not: keep drawing the window.
     expect(pictureAt(2.3, 2.1)).toBe(2.1);
-    // Never step back inside the window.
     expect(pictureAt(2.32, 2.05)).toBe(2.1);
     expect(pictureAt(2.6, 2.4)).toBe(2.6);
     engine.dispose();
@@ -305,7 +296,7 @@ describe('VideoTrackEngine WebCodecs picture', () => {
     engine.setTimelineDuration(10);
     engine.setSource('broll', 'https://cdn.test/b.mp4', 'layer');
     engine.setLayers([{ id: 'b', elKey: 'hf-visual-b', key: 'broll', srcStart: 1, srcEnd: 3, timelineStart: 2, timelineEnd: 4 }]);
-    expect(document.querySelector('video')).toBeNull(); // a layer source has no media element
+    expect(document.querySelector('video')).toBeNull();
     await vi.waitFor(() => expect(engine.sourceState('broll').decoder).toBe('ready'));
     engine.seek(3);
     await vi.waitFor(() => expect(pushed).toHaveLength(1));
@@ -316,6 +307,25 @@ describe('VideoTrackEngine WebCodecs picture', () => {
     expect(cursors.some((cursor) => cursor.closed)).toBe(true);
     engine.dispose();
   });
+  it('decodes an overlay layer\'s first frame while it is still ahead in playback, once', async () => {
+    const { decoder, cursors } = fakeDecoder(640, 360);
+    vi.spyOn(SourceFrameDecoder, 'open').mockResolvedValue(decoder);
+    const engine = new VideoTrackEngine();
+    engine.setTimelineDuration(10);
+    engine.setSource('broll', 'https://cdn.test/b.mp4', 'layer');
+    engine.setLayers([{ id: 'b', elKey: 'hf-visual-b', key: 'broll', srcStart: 4, srcEnd: 7, timelineStart: 2, timelineEnd: 5 }]);
+    await vi.waitFor(() => expect(engine.sourceState('broll').decoder).toBe('ready'));
+    const internals = engine as unknown as { playing: boolean; pushLayers: (t: number) => void };
+    internals.playing = true;
+    internals.pushLayers.call(engine, 0.5);
+    expect(cursors.flatMap((cursor) => cursor.reads)).toEqual([]);
+    internals.pushLayers.call(engine, 1.4);
+    internals.pushLayers.call(engine, 1.6);
+    expect(cursors.flatMap((cursor) => cursor.reads)).toEqual([4]);
+    internals.playing = false;
+    engine.dispose();
+  });
+
   it('passes alpha frames to the preview, discards late masks outside the clip, and stops retrying a failed model', async () => {
     const { decoder } = fakeDecoder();
     vi.spyOn(SourceFrameDecoder, 'open').mockResolvedValue(decoder);
@@ -350,21 +360,20 @@ describe('VideoTrackEngine WebCodecs picture', () => {
 
 });
 
-describe('framing follows the frame shown', () => {
-  it('gives a frame past a camera cut the next shot\'s framing, and a frame before it the shot before', () => {
+describe('the shot of the frame shown', () => {
+  it('gives a frame past a camera cut the next shot, and a frame before it the shot before', () => {
     const engine = new VideoTrackEngine();
-    // A long recording split at camera changes (24 fps): the cut frame 5732 sits at 238.8333… s.
     engine.setSegments([
-      { key: 'main', elKey: 'main', srcStart: 229.625, srcEnd: 238.834, framing: { scale: 1, anchorX: 0.5, anchorY: 0.5, coordinateSpace: 'source-normalized' } },
-      { key: 'main', elKey: 'main', srcStart: 238.834, srcEnd: 240.917, framing: { scale: 2, anchorX: 0.4, anchorY: 0.5, coordinateSpace: 'source-normalized' } },
+      { key: 'main', elKey: 'main', srcStart: 229.625, srcEnd: 238.834 },
+      { key: 'main', elKey: 'main', srcStart: 238.834, srcEnd: 240.917 },
       { key: 'main', elKey: 'main', srcStart: 300, srcEnd: 302 },
     ]);
     const shotOf = (i: number, at: number) => (engine as unknown as { shotOfFrame(i: number, at: number): { srcStart: number } }).shotOfFrame(i, at).srcStart;
     expect(shotOf(0, 5731 / 24)).toBe(229.625);
-    expect(shotOf(0, 5732 / 24)).toBe(238.834); // still playing A, but the frame is B's
-    expect(shotOf(1, 5731 / 24)).toBe(229.625); // handed over early, but the frame is A's
+    expect(shotOf(0, 5732 / 24)).toBe(238.834);
+    expect(shotOf(1, 5731 / 24)).toBe(229.625);
     expect(shotOf(1, 5732 / 24)).toBe(238.834);
-    expect(shotOf(1, 240.95)).toBe(238.834); // the next clip is elsewhere in the source: no split
+    expect(shotOf(1, 240.95)).toBe(238.834);
     engine.dispose();
   });
 });

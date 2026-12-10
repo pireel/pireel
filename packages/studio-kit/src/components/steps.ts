@@ -1,15 +1,3 @@
-/**
- * steps — an ordered sequence, revealed at presenter rhythm.
- *
- * Variants:
- *  - list      vertical numbered list, active item accented as it lands. Default.
- *  - pipeline  horizontal nodes with connector arrows. Wide boxes.
- *  - timeline  vertical dotted spine with entries beside it.
- *
- * When the block duration is known, reveals are PACED across it (each item lands,
- * takes the accent, and settles as the next arrives) — a sequence that appears all
- * at once reads as a wall of text.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -41,15 +29,12 @@ export function renderSteps(id: string, raw: unknown, ctx: RenderCtx): RenderRes
   const n = items.length;
   const onCard = p.surface === 'card';
   const shadow = onCard ? '' : 'text-shadow:var(--sk-ink-shadow, 0 2px 14px rgb(0 0 0 / 0.35));';
-  const panel = surfaceCss(p, s); // background / outline / corners are the component's own props
+  const panel = surfaceCss(p, s);
 
-  // Presenter pacing: spread reveals across ~60% of the block life (falls back to a brisk 0.35s cadence)
   const dur = ctx.durationSec ?? 0;
   const gapT = dur > 1.5 ? Math.min(1.1, Math.max(0.3, (dur * 0.6) / n)) : 0.35;
   const at = (i: number) => Math.round((0.15 + i * gapT) * 100) / 100;
 
-  // Item text grows with the room it has: a short list in a tall box reads at heading size, a long
-  // one steps down to fit, never below the label size.
   const txPx = Math.max(s.label, Math.round(Math.min(s.head * 0.8, (ctx.box.h - s.pad * 2) / (n * 2.2))));
   const shared = `
 #${id} .wrap{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;padding:${s.pad}px;${panel}color:${inkOn(p)};font-family:${tk('--sk-font-head')};}
@@ -116,9 +101,6 @@ export function renderSteps(id: string, raw: unknown, ctx: RenderCtx): RenderRes
 </style>`;
     items.forEach((_, i) => {
       tl.push(`tl.from('#${id} .i${i}',{autoAlpha:0,y:14,duration:0.4,ease:'power3.out'},${at(i)});`);
-      // Active-item accent: lands hot, settles to ink when the next arrives (the last stays hot).
-      // Sets the ONE property — a className tween caches and rewrites the whole inline style, which
-      // clobbers the autoAlpha this element is mid-tween on and freezes it invisible.
       tl.push(`tl.set('#${id} .i${i} .tx',{color:'${tk('--sk-accent')}'},${at(i)});`);
       if (i < n - 1) tl.push(`tl.set('#${id} .i${i} .tx',{color:'${tk('--sk-fg')}'},${at(i + 1)});`);
     });

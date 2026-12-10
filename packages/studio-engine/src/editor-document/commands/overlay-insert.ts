@@ -10,7 +10,6 @@ function assetError(asset: EditorMediaAsset): string | null {
   return null;
 }
 
-/** Place one graphic identity without shifting or clearing overlapping material. */
 export function insertOverlayClip(
   document: EditorDocumentV2,
   trackId: string,

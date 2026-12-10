@@ -5,7 +5,6 @@ export type LocalAssetPreparation =
   | { ok: true; prepared: boolean; file?: File }
   | { ok: false; error: string };
 
-/** Owns source recovery for the active output; readiness is published per asset. */
 export class LocalAssetRuntime {
   readonly ready = new Set<string>();
   readonly files = new Map<string, File>();

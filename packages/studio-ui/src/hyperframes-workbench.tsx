@@ -1,33 +1,36 @@
 "use client";
 import { editorRequest } from '@pireel/studio-ui/host-request';
+import { colorIsNeutral, normalizeColor } from '@pireel/studio-engine/color-grade';
+import { ColorPanel } from './color-panel';
+import { loadLutsFor, onLutsLoaded, rememberLut, setLutProject } from './color-lut-store';
+import { gradedImageBlob } from './export-visual-media';
+import { undoFromCheckpoints } from './undo-seed';
+import { parseCube, type LutData } from '@pireel/studio-engine/color-lut';
+import { documentLuts, lutIdFor } from '@pireel/studio-engine/editor-document/luts';
+import { mediaAccept, mediaKindOfName } from './media-formats';
+import { runLocalTaskTool, serveLocalEditingTasks } from './local-editing-task';
+import { openEditorLifetime } from './editor-lifetime';
 import { brandGraphicsStyle, brandStartingSkills } from '@pireel/studio-engine/project-brand-metadata';
 import { resolveEditingRunConfig } from '@pireel/studio-engine/editing-run-config';
 import { loadCoverBrandReferences } from '@pireel/studio-ui/cover-brand-references';
 import { pickImageModel } from '@pireel/studio-engine/image-generation-settings';
-import { ScenePreviewTransport } from "@pireel/studio-ui/scene-preview-transport";
-import { whiteboardSceneReady } from '@pireel/studio-ui/whiteboard-scene-result';
-import type { SceneAgentState } from '@pireel/studio-ui/agent-startup';
 
 import { coverFrameRanges, coverFrameAtTime, overviewOrder, retainedCoverFrame, type CoverSourceFrame, type CoverFrameStripData } from '@pireel/studio-ui/cover-frame-selection';
 import { CoverSceneController, coverSceneFromDocument, withCoverScene, type CoverGenerateOptions, type CoverDraftPatch } from '@pireel/studio-ui/cover-scene';
 import { CoverSceneDialog, TimelineCoverButton, coverSceneStatus } from '@pireel/studio-ui/cover-scene-dialog';
-import { cloudBackupMedia } from '@pireel/studio-ui/cloud-media';
+import { sendToAccount } from '@pireel/studio-ui/cloud-media';
 import { extractThumbnails, extractThumbnailsFromUrl } from '@pireel/studio-engine/video-edit/thumbnails';
-import { pipLayerOwner } from '@pireel/studio-engine/pip-layout';
+import { cutawayLayout } from '@pireel/studio-engine/pip-layout';
+import { documentIndexAtTimelineSlot, timelineTrackOrder } from '@pireel/studio-engine/track-stack';
+import { stackBetween } from './timeline-canvas/targets';
+import { clipCutout } from '@pireel/studio-engine/clip-cutout';
+import { SCENE_TARGET_LUFS, loudnessGainDb } from '@pireel/studio-engine/loudness-lufs';
+import { clipMotion, clipsWithMotion } from '@pireel/studio-engine/clip-motion';
+import { ClipMotionList } from './clip-motion-list';
 import { applyProjectCover, persistProjectCover, projectCoverFromDocument, projectCoverThumbnail, ProjectCoverWriteQueue, type ProjectCover } from '@pireel/studio-ui/project-cover';
 
-/**
- * Hyperframes workbench — block-based editing (pure browser, zero server).
- *
- * Model = primary and inserted video shots (track 0) + overlay blocks on multiple tracks
- * (captions/titles/transitions). Each block is a nested Hyperframes composition fragment;
- * assemble stitches full HTML fed to <iframe srcdoc> for live render.
- *  · Import source media; speech-led edits can run ASR and map sentences to editable shots.
- *  · Multi-track timeline: click a block to select, chat on the right edits "this block" (per-block, cheap/precise).
- *  · Export via server-side headless Chrome (same assembled HTML, WYSIWYG, TODO wire up).
- */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ComponentType } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type ComponentType } from "react";
 import type { EditorCommand } from "@pireel/studio-engine/editor-document/commands/types";
 import { spineCuts, transitionAtNearestCut, transitionCut } from "@pireel/studio-engine/editor-document/transitions";
 import { useLocale } from "use-intl";
@@ -35,17 +38,17 @@ import {
   Play,
   Pause,
   FileVideo,
+  FolderOpen,
   FolderOutput,
-  Crown,
   Code2,
   Loader2,
   Wand2,
   Sparkles,
+  WandSparkles,
   Upload,
   FlaskConical,
   ScanFace,
   Image as ImageIcon,
-  ArrowLeft,
   Minus,
   Plus,
   SkipBack,
@@ -58,13 +61,10 @@ import {
   SlidersHorizontal,
   RefreshCw,
   Save,
-  SendToBack,
-  BringToFront,
   ChevronUp,
   ChevronDown,
   Layers,
   MoreHorizontal,
-  UserRound,
   AudioLines,
   Frame,
   PictureInPicture2,
@@ -76,9 +76,9 @@ import {
   Power,
   Magnet,
   Rows3,
-  Type,
   ArrowLeftRight,
 } from "lucide-react";
+import { CutoutPicker, cutoutPickerAvailable } from "@pireel/studio-ui/cutout-picker";
 import {
   Tooltip,
   TooltipContent,
@@ -98,11 +98,10 @@ import {
   type CutTransitionEffect,
   type TransitionDirection,
   type ShotFilter,
-  type ShotFramingPatch,
+  type ClipPlacement,
   type NarrativeClipPatchUpdate,
   type OverlayDocumentPatch,
-  type ShotTreatment,
-  type PersonFx,
+  type PictureSize,
   type VideoShot,
   STUDIO_FONTS_HREF,
   applyEditorCommand,
@@ -125,7 +124,6 @@ import {
   getCaptionPreset,
   isCaptionsOn,
   isSentenceCaption,
-  stripDerivedCaptions,
   mediaBlock,
   mediaTimelineClipAsVideoShot,
   narrativeClipTimelineRange,
@@ -142,19 +140,14 @@ import {
   resolveCaptionStyle,
   resolveSubCaptionStyle,
   audioClipWindow,
+  audioClipDefaults,
   audioTrimPatch,
-  patchShotFraming,
   segmentFadeFn,
   shotsContiguous,
-  shotFilterCss,
   shotGain,
   type AudioClip,
   shotId,
-  shotTransformVars,
-  IDENTITY_MEDIA_FRAMING,
-  mediaFramingTransformVars,
-  normalizeAtomicMediaFraming,
-  resolveShotMediaFraming,
+  isFullBox,
   supplementalVisualStateAt,
   DIRECTIONAL_TRANSITIONS,
   MAX_TRANSITION_SEC,
@@ -178,11 +171,9 @@ import { runtimeTranscriptsFollowingDocument } from '@pireel/studio-ui/runtime-t
 import { transcriptInputsFor, type DocumentOp } from '@pireel/studio-engine/document-transaction';
 import { applyEditorDocumentPersistenceMetadata } from '@pireel/studio-engine/project-document';
 import { DocumentCommitter, fieldCoalesce, type CommitUndo } from '@pireel/studio-ui/document-commit';
-import { sourceAnchorAt, timelineSecForAnchor } from '@pireel/studio-ui/source-anchor';
 import type { PlaybookSnapshot } from "@pireel/studio-engine/project-brand-metadata";
 import { ProjectSync, localPendingTransactionStore, type ProjectSyncDeps, type ProjectSyncSections } from '@pireel/studio-ui/project-sync';
 
-/** Constant speed of a placed video clip = source seconds per timeline second (1 = natural). */
 function clipSpeedInDocument(document: EditorDocumentV2, clipId: string): number {
   for (const track of document.timeline.tracks) {
     for (const clip of track.clips) {
@@ -207,7 +198,8 @@ import {
 } from "@pireel/studio-ui/compose-result";
 import { imageThumb } from "@pireel/ui/image-url";
 import { acceptGeneratedComponent } from "@pireel/studio-ui/compose-validation";
-import { injectPreviewRuntime } from "@pireel/studio-ui/sample-composition";
+import { injectPreviewRuntime, spinePlacementMessage, visualPlacementMessage } from "@pireel/studio-ui/sample-composition";
+import { placementAt, placementAtKeys, withPlacementKey, type PlacementKey } from "@pireel/studio-engine/placement";
 import { monotonicPlaybackSecond, playhead } from "@pireel/studio-ui/playhead";
 import {
   type AsrSegment,
@@ -222,15 +214,12 @@ import {
   uploadVideoFile,
 } from "@pireel/studio-ui/media-ai";
 import {
-  alignFileToSig,
   loadLocalVideo,
   fileOrigin,
   markFileOrigin,
   resolveAssetBytes,
   saveLocalVideo,
-  openLocalMediaPage,
 } from "@pireel/studio-ui/local-media";
-import { assetUploadQueue } from "@pireel/studio-ui/asset-upload-queue";
 import { LocalAssetRuntime } from "@pireel/studio-ui/local-asset-runtime";
 import { materializeRemoteMedia } from "@pireel/studio-ui/remote-media";
 import {
@@ -240,6 +229,7 @@ import {
 import {
   importLocalSource,
   localAssetIndexEntry,
+  localAssetKindOf,
 } from "@pireel/studio-ui/local-import-session";
 import { VideoTrackEngine } from "@pireel/studio-ui/video-track-engine";
 import { PreviewStageHost, type PreviewContentWindow, type PreviewMessageEvent } from "@pireel/studio-ui/preview-stage-host";
@@ -261,7 +251,7 @@ import { studioProviders } from "@pireel/studio-engine/providers";
 import { ensureTemplatesRegistered } from "@pireel/studio-engine/templates";
 import { DeferredEffectDisposer } from "@pireel/studio-ui/cloud-project-save";
 import { DeferredActivation } from "@pireel/studio-ui/deferred-activation";
-import { loadCurrentUser, offerMembership, useExportResolutionCap, useMemberFeatures } from "@pireel/studio-ui/current-user";
+import { loadCurrentUser, offerMembership, useExportResolutionCap } from "@pireel/studio-ui/current-user";
 import {
   StudioTimeline,
   DEFAULT_PPS,
@@ -271,6 +261,10 @@ import {
   type TimelineTrackState,
   type TimelineTransitionItem,
 } from "@pireel/studio-ui/studio-timeline";
+import {
+  TimelineClipContextMenu,
+  type TimelineClipContextTarget,
+} from "@pireel/studio-ui/timeline-clip-menu";
 import {
   isTimelineDensity,
   quantizeTimelineFrameSecond,
@@ -285,23 +279,21 @@ import type {
 } from "@pireel/studio-ui/timeline-asset-drop";
 import {
   StudioChat,
+  type ProjectFileAdded,
   type StudioChatHandle,
   type StudioElementRef,
 } from "@pireel/studio-ui/studio-chat";
 import { buildChatMentionElements, localAssetMentionRef } from "@pireel/studio-ui/chat-local-asset-mention";
+import { useProjectDocuments } from "@pireel/studio-ui/use-project-documents";
 import { resolveLocalAssetReference } from "@pireel/studio-ui/studio-tool-input-references";
 import { shouldCollapseChatForTimelineFramePick } from "@pireel/studio-ui/chat-timeline-frame-picker";
 import { ElementSourceEditor, type SourceDraft } from "@pireel/studio-ui/element-source-editor";
 import { useStableCallbacks } from "@pireel/studio-ui/use-stable-callbacks";
-import { RIGHT_DOCK_TABS, WorkbenchDockPanel, useWorkbenchColumns, type DockTab, type RightDockTab, type EditingMode } from "@pireel/studio-ui/workbench-dock";
-import {
-  type StudioDraft,
-  cacheProjectLocally,
-  loadDraft,
-  migrateLegacyDraft,
-  saveCoverThumb,
-  useDraftAutosave,
-} from "@pireel/studio-ui/use-draft-persist";
+import { ProjectTopBar, type ProjectBar } from "@pireel/studio-ui/project-top-bar";
+import { RIGHT_DOCK_TABS, WorkbenchDockPanel, useWorkbenchColumns, type DockTab, type RightDockTab } from "@pireel/studio-ui/workbench-dock";
+import { WorkSurfaceTabs, WorkSurfaceViews, useWorkSurfaceShell } from "@pireel/studio-ui/work-surface-shell";
+import { documentSigs, type WorkSurfaceTimeline } from "@pireel/studio-ui/work-surface-timeline";
+import { type StudioDraft, draftFromProject } from "@pireel/studio-ui/use-draft-persist";
 import {
   STUDIO_PROJECT_CONTEXT_SCHEMA_VERSION,
   type LocalAssetIndexEntry,
@@ -310,7 +302,8 @@ import {
 
 import { useGenerationLock } from "@pireel/studio-ui/use-generation-lock";
 import { useMediaAnalysis } from "@pireel/studio-ui/use-media-analysis";
-import { canChooseExportFile, downloadBlob, useStudioExport } from "@pireel/studio-ui/use-export";
+import { canChooseExportFile, downloadBlob, useStudioExport, type ExportClipRange } from "@pireel/studio-ui/use-export";
+import { cutRenderer } from "@pireel/studio-ui/cut-render";
 import { buildNlePackage, NleExportCanceled } from "@pireel/studio-ui/nle-export-package";
 import { toSrt } from "@pireel/studio-engine/nle-export/index";
 import { NleExportDialog, type NleExportState } from "@pireel/studio-ui/nle-export-dialog";
@@ -328,11 +321,12 @@ import {
   DialogTitle,
 } from "@pireel/ui/dialog";
 import { generatedAssetIndexEntry, generatedRecordsFromJobs, listStudioGens, startGeneration, pollCreation, type GeneratedAssetRecord } from "@pireel/studio-ui/gen-api";
-import { adoptableStockAssets } from "@pireel/studio-engine/generated-assets";
+import { adoptableStockAssets, localFileAssetIndexEntry } from "@pireel/studio-engine/generated-assets";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@pireel/ui/dropdown-menu";
 import { BatchExportDialog, type OutputBatchState } from "@pireel/studio-ui/batch-export-dialog";
@@ -341,40 +335,38 @@ import { wordsFromText } from "@pireel/studio-engine/caption-fx";
 import { AssetsPanel, type GenType, type PanelDragAsset } from "@pireel/studio-ui/assets-panel";
 import type { PanelMediaAsset } from "@pireel/studio-ui/asset-card";
 import { useStudioShell } from "@pireel/studio-ui/shell-context";
-import { workflowDocumentRevision } from "@pireel/studio-ui/editor-workflow-host";
-import { TranscriptEditor } from "@pireel/studio-ui/transcript-editor";
+import { quoteCaptionRange, TranscriptEditor } from "@pireel/studio-ui/transcript-editor";
 import { brollTargetForRange } from "@pireel/studio-ui/timeline-asset-drop";
-import type { TimelinePendingLane, TimelinePendingRange } from "@pireel/studio-ui/studio-timeline";
-import { TranscriptAddPopover, type TranscriptAddGenKind, type TranscriptAddTarget } from "@pireel/studio-ui/transcript-add-popover";
-import { generateAudioForRange, generateVisualForRange } from "@pireel/studio-ui/range-generation";
-import type { GenerationRequest } from "@pireel/studio-ui/generation-settings";
+import { setTimelineFrameSource } from "@pireel/studio-ui/timeline-frame-source";
+import { setDraggedPanelAsset } from "@pireel/studio-ui/panel-drag";
+import { TranscriptAddPopover, type TranscriptAddTarget } from "@pireel/studio-ui/transcript-add-popover";
 import { MyAssetsPanel } from "@pireel/studio-ui/my-assets-panel";
 import type { TranscriptAddKind } from "@pireel/studio-ui/script-panel";
 import { CaptionsPanel } from "@pireel/studio-ui/captions-panel";
-import { CaptionStylePanel } from "@pireel/studio-ui/caption-style-panel";
-import { EditorModeSwitch } from "@pireel/studio-ui/editor-mode-switch";
-import { PersonFxPanel, type MatteState } from "@pireel/studio-ui/person-fx-panel";
-import { ShotTreatmentPanel } from "@pireel/studio-ui/shot-treatment-panel";
+import { CaptionStylePanel, type CaptionSection } from "@pireel/studio-ui/caption-style-panel";
+import { ClipPlacementPanel, ShotTreatmentPanel, pictureClipPlacement, type PlacementMotion } from "@pireel/studio-ui/shot-treatment-panel";
 import { PipLayoutPanel } from "@pireel/studio-ui/pip-layout-panel";
 import { MusicPanel } from "@pireel/studio-ui/music-panel";
-import { AvatarPanel } from "@pireel/studio-ui/avatar-panel";
+import { VideoQualityRow, type VideoQualityAction } from "@pireel/studio-ui/video-quality-row";
+import { newLocalAssetId } from "@pireel/studio-ui/local-import-session";
 import { useAudioTracks } from "@pireel/studio-ui/use-audio-tracks";
 import { useDenoise } from "@pireel/studio-ui/use-denoise";
 import { TransitionPanel } from "@pireel/studio-ui/transition-panel";
+import { AppliedEffects, PictureEffectsPanel, effectTargets, patchEffectOn, type EffectUpdate } from "@pireel/studio-ui/picture-effects-panel";
+import { clipColorOf } from "@pireel/studio-engine/agent-surface-v3/clip-color";
+import { normalizePictureEffectRegion, type PictureEffectId, type PictureEffectRegion } from "@pireel/studio-engine/picture-effects";
 import { MediaAnimPanel } from "@pireel/studio-ui/media-anim-panel";
-import { type MatteFrame, MATTE_FPS, computeMatteTrack } from "@pireel/studio-ui/person-matte";
-import { restoreChatThreads } from "@pireel/studio-ui/chat-thread-cache";
-import { createChatThreadPersistence } from "@pireel/studio-ui/chat-thread-persistence";
-import type { StoredThread } from "@pireel/studio-ui/chat-thread-store";
+import { notePortraitSource } from "@pireel/studio-ui/portrait-frame";
+import { cachedFrameIndex, indexImage, indexProgress, indexSource, LIBRARY_STEP_SEC, LIBRARY_VIDEO_FRAMES, libraryPictureKey } from "@pireel/studio-ui/frame-search";
+import { loadLocalAssetFile } from "@pireel/studio-ui/local-media";
 import { acknowledgeAgentStartPrompt, takeAgentStartPrompt } from "@pireel/studio-ui/editor-start-prompt";
 import { documentIsEdited, fineCutClipIds } from "@pireel/studio-ui/first-pass";
 import type { WorkflowUsage } from '@pireel/studio-engine/usage';
 import { StudioBootOverlay } from "@pireel/studio-ui/studio-boot";
 import { confirm } from "@pireel/ui/confirm";
 import type { StudioToolResult } from "@pireel/studio-engine/prompts";
-import { studioToolDefFor } from "@pireel/studio-ui/v3-tool-defs";
 import { agentMediaClipRefs } from "@pireel/studio-ui/agent-element-roster";
-import { useAgentBridge } from "@pireel/studio-ui/use-agent-bridge";
+import { withInlineToolFrames } from "@pireel/studio-ui/agent-frame-upload";
 import {
   type VisualPrep,
   type VisualTimeline,
@@ -392,12 +384,11 @@ import {
   blockPatchableChange,
   canApplyBlockPatchInPlace,
   capPosOnlyChange,
-  nativeMediaBoxOnlyChange,
+  nativePlacementOnlyChange,
   previewDataEqual,
   sameExceptCapStyle,
   shiftBox,
   shotFramingOnlyChange,
-  supplementalMediaFramingOnlyChange,
   themeMountOnlyChange,
 } from "@pireel/studio-ui/comp-diff";
 import {
@@ -407,11 +398,14 @@ import {
 } from "@pireel/studio-ui/edit-overlays";
 import {
   FULL_MEDIA_CANVAS_BOX,
-  fittedMediaContentBox,
-  framedMediaContentBox,
-  framedMediaPlacementBox,
+  canvasBoxPictureRegion,
+  canvasBoxPlacement,
+  pictureCanvasGeometry,
+  pictureRegionCanvasBox,
+  pictureWindowBox,
   resolveBufferedMediaSelection,
   type MediaCanvasBox,
+  type PictureCanvasGeometry,
 } from "@pireel/studio-ui/media-box";
 import { blockDisplayTitle } from "@pireel/studio-ui/block-display-title";
 import { SceneSwitch } from "@pireel/studio-ui/scene-form-controls";
@@ -426,19 +420,18 @@ import {
   TrimButtons,
 } from "@pireel/studio-ui/workbench-controls";
 import {
-  type AgentExportJob,
   type AgentToolCtx,
+  textOnScreenNow,
   runStudioTool as runAgentStudioTool,
   runExternalTool as runAgentExternalTool,
 } from "@pireel/studio-ui/agent-tool-runner";
 import { registerStudioDevCacheTools } from "@pireel/studio-ui/dev-cache-tools";
 import { SlipTwoUpOverlay } from "@pireel/studio-ui/slip-two-up-overlay";
 
-// Console entry in all builds (pireelStudioDev.clearReviewCache / clearTtsCache): module scope on
-// purpose — available as soon as any workbench chunk loads, no component lifecycle involved.
 registerStudioDevCacheTools();
 import { useCaptionsOps } from "@pireel/studio-ui/use-captions-ops";
-import { stillClipFromImage, useClipInsert } from "@pireel/studio-ui/use-clip-insert";
+import { playableAssetFile, useClipInsert } from "@pireel/studio-ui/use-clip-insert";
+import { referencedLocalMedia as referencedLocalMediaOf } from "@pireel/studio-ui/export-parts";
 import { useElementOps } from "@pireel/studio-ui/use-element-ops";
 import { isBlockContentSyncable } from "@pireel/studio-ui/component-content-sync";
 import { useBoxDrag } from "@pireel/studio-ui/use-box-drag";
@@ -463,19 +456,18 @@ import {
   fitEditableBoxIntoSafeArea,
   withEditableBlockGeometry,
 } from "@pireel/studio-ui/editable-block-geometry";
-import { webFontStylesheetUrls } from '@pireel/studio-engine/font-library';
+import { userFontIdOf, webFontStylesheetUrls } from '@pireel/studio-engine/font-library';
+import { refreshUserFonts } from '@pireel/studio-ui/user-fonts';
+import { googleFontsUrl } from '@pireel/studio-engine/google-fonts';
 import { blockPropsSchema, componentPropsCarry, componentPropsFontIds, componentPropsLiveMessage, parseComponentProps, resolveComponentProps } from '@pireel/studio-engine/component-props';
 import { nextPropsSlots } from '@pireel/studio-ui/component-props-ui';
 import { ComponentPropsPanel } from '@pireel/studio-ui/component-props-panel';
-import { ensureWebFontStylesheets } from '@pireel/studio-ui/web-fonts';
+import { ensureWebFontStylesheets, loadFont } from '@pireel/studio-ui/web-fonts';
 
-// The workbench calls semantic template helpers during its first render. Keep the
-// registration call in this concrete client entry as well as the engine barrel:
-// production tree-shaking can flatten a re-export barrel before evaluating it.
 ensureTemplatesRegistered();
 
-const RAIL_NAV_W = 48; // right-side tool navigation
-const UNDO_CAP = 20; // undo snapshot stack cap (each = canonical V2 document, incl. custom block payloads)
+const RAIL_NAV_W = 48;
+const UNDO_CAP = 20;
 
 const firstNarrativeDurationSec = (
   document: EditorDocumentV2,
@@ -486,29 +478,23 @@ const firstNarrativeDurationSec = (
     : null;
 };
 
-/** Contextual tool panels (single instance, mutually exclusive, docked over the rail content). Generation is a primary-nav tab. */
 type FloatKind =
   | "script"
-  | "person"
   | "shot"
+  | "color"
   | "layout"
   | "code"
   | "props"
+  | "text"
   | "anim"
   | "captions";
 
-/** Consecutive caption-derivation passes allowed to start from the effect's own publish before it stops relaying. */
 const CAPTION_DERIVE_MAX_CHAIN = 8;
 
-/** Bridge tools that report/choose the active output; they re-anchor the agent instead of being gated by it. */
 const OUTPUT_ANCHOR_TOOLS = new Set(["get_state", "manage_project"]);
 
-/** The cover signature last uploaded for a project, remembered across opens (null when unknown). */
-/** Interactions that could change the timeline; scrolling (wheel, scrollbar, touch pan) is not one. */
 const TIMELINE_EDIT_EVENTS = ['pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu', 'keydown', 'dragstart', 'dragover', 'drop'] as const;
 
-/** While the agent edits, the timeline stays scrollable but takes no edits: the events above stop at
- *  its container before any handler sees them (stopping propagation leaves native scrolling alone). */
 function useScrollOnlyWhile(locked: boolean) {
   const [element, setElement] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -534,9 +520,9 @@ function readCoverPushedSig(key: string): string | null {
 export function HyperframesWorkbench({
   projectId,
   agentView = false,
-  initialWorkflowId,
-  scene,
+  toolHost = false,
   backHref,
+  project,
   accountMenu,
   themeToggle,
   CreditsBalance,
@@ -544,37 +530,22 @@ export function HyperframesWorkbench({
 }: {
   projectId: string;
   agentView?: boolean;
-  initialWorkflowId?: string;
-  scene?: 'whiteboard';
-  /** Host-provided return route when the editor replaces the global navigation. */
+  toolHost?: boolean;
   backHref?: string;
-  /** Hosted account controls; omitted by standalone editors. */
+  project?: ProjectBar | null;
   accountMenu?: ReactNode;
   themeToggle?: ReactNode;
   CreditsBalance?: ComponentType<{ busy: boolean }>;
-  /** The host's shared top-bar controls (pricing, theme, credits…); replaces themeToggle and CreditsBalance. */
   AccountControls?: ComponentType<{ busy: boolean }>;
 }) {
   const shell = useStudioShell();
+  useLayoutEffect(() => openEditorLifetime(), [projectId]);
   const SoundPicker = shell.curatedAssets?.SoundPicker;
-  const [sceneDetails, setSceneDetails] = useState(false);
-  const [sceneState, setSceneState] = useState<SceneAgentState>('idle');
-  const sceneModeRef = useRef(false);
-  useEffect(() => openLocalMediaPage(), [projectId]);
-  const [workflowOpen, setWorkflowOpen] = useState(!!initialWorkflowId);
-  const [workflowEntryId] = useState(initialWorkflowId === "talking-head" ? "captions" : initialWorkflowId ?? "captions");
-  const WorkflowEntry = shell.WorkflowEntry;
-  const MaterialEntry = shell.MaterialEntry;
-  const [workflowBusy, setWorkflowBusy] = useState(false);
-  const workflowBusyRef = useRef(false);
-  const workflowOpenRef = useRef(workflowOpen);
-  workflowOpenRef.current = workflowOpen;
-  const locale = useLocale(); // note/reply language follows UI locale (on-screen text follows the narration script language)
+  const locale = useLocale();
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const starter = useMemo(() => emptyComposition(), []);
   const livePersistenceMetadataRef = useRef<LiveProjectPersistenceMetadata>({});
-  // V2 is the live authority. Composition is a read-only render projection.
   const {
     composition: comp,
     compositionRef: compRef,
@@ -590,18 +561,10 @@ export function HyperframesWorkbench({
     initialComposition: starter,
     persistenceMetadataRef: livePersistenceMetadataRef,
   });
-  const whiteboardScene = scene === 'whiteboard' || comp.skillId === 'whiteboard-explainer';
-  sceneModeRef.current = whiteboardScene;
-  useEffect(() => { if (whiteboardScene && sceneState === 'attention') setSceneDetails(true); }, [whiteboardScene, sceneState]);
-  // Every document change goes through one committer: it applies the operations, publishes,
-  // takes the undo boundary and hands the transaction to sync. Undo is a snapshot stack of
-  // canonical V2 documents; runtime media URLs live outside history.
   const undoStackRef = useRef<EditorDocumentV2[]>([]);
-  const redoStackRef = useRef<EditorDocumentV2[]>([]); // undone states; any new edit discards the whole redo line
-  const reclaimWritershipRef = useRef<() => void>(() => {});
+  const redoStackRef = useRef<EditorDocumentV2[]>([]);
+  const [, setUndoSeeded] = useState(0);
   const projectSyncRef = useRef<ProjectSync | null>(null);
-  /** Pull the cloud copy and rebase pending edits onto it; set once the sync queue exists below. */
-  const adoptCloudProjectRef = useRef<() => Promise<boolean>>(async () => false);
   const committerRef = useRef<DocumentCommitter | null>(null);
   if (!committerRef.current || committerRef.current.projectId !== projectId) {
     committerRef.current = new DocumentCommitter({
@@ -611,23 +574,16 @@ export function HyperframesWorkbench({
       undoStack: undoStackRef,
       redoStack: redoStackRef,
       undoCap: UNDO_CAP,
-      onBeforeMutation: () => reclaimWritershipRef.current(),
       onTransaction: (transaction) => projectSyncRef.current?.record(transaction),
     });
   }
   const committer = committerRef.current;
   const commit = committer.commit.bind(committer) as DocumentCommitter['commit'];
-  /** Undo boundary for gestures that commit per frame (drags) and snapshot once at gesture start. */
   const pushUndoSnapshot = () => committer.pushUndoSnapshot();
-  // The persisted local-image locator is deliberately not a browser URL. The sandboxed canvas
-  // resolves it from a File message; the parent timeline needs its own object URL. Keep that runtime
-  // URL map outside EditorDocument so autosave never persists session-only blob addresses.
   const [localImagePreviewUrls, setLocalImagePreviewUrls] = useState<
     ReadonlyMap<string, string>
   >(new Map());
   const localImagePreviewUrlsRef = useRef<Map<string, string>>(new Map());
-  /** Overlay edits. `none` (default) is for live drafts and derived fixes; the user's own edits
-   *  pass a step, or a coalesce key when the control writes on every tick. */
   const patchOverlays = useCallback(
     (updates: readonly OverlayDocumentPatch[], undo: CommitUndo = "none"): boolean => {
       if (!updates.length) return false;
@@ -659,6 +615,8 @@ export function HyperframesWorkbench({
     () => supplementalVisualMedia(renderPlan),
     [renderPlan],
   );
+  const supplementalVisualsRef = useRef(supplementalVisuals);
+  supplementalVisualsRef.current = supplementalVisuals;
   const firstAsset = firstNarrativeAsset(editorDocument);
   const firstAssetDurationSec = firstAsset?.metadata.durationSec ?? null;
   const disabledClipIds = useMemo(
@@ -672,8 +630,7 @@ export function HyperframesWorkbench({
       ),
     [renderPlan],
   );
-  /** Device-local video assets carry no metadata.durationSec (registration never probes bytes).
-   *  Probe it lazily from the resolved playable URL — metadata preload only, one per asset. */
+  const motionClipIds = useMemo(() => clipsWithMotion(editorDocument), [editorDocument]);
   const probedSourceDurationsRef = useRef(new Map<string, number>());
   const [probedSourceDurationsRev, setProbedSourceDurationsRev] = useState(0);
   useEffect(() => {
@@ -684,7 +641,7 @@ export function HyperframesWorkbench({
       const assetId = entry.clip.assetId;
       if (editorDocument.assets[assetId]?.metadata.durationSec != null) continue;
       if (probedSourceDurationsRef.current.has(assetId)) continue;
-      probedSourceDurationsRef.current.set(assetId, 0); // in-flight marker: never probe twice
+      probedSourceDurationsRef.current.set(assetId, 0);
       const probe = document.createElement("video");
       probe.preload = "metadata";
       probe.onloadedmetadata = () => {
@@ -702,8 +659,6 @@ export function HyperframesWorkbench({
     }
   }, [renderPlan, editorDocument]);
 
-  /** Source total duration per primary SHOT id (shot ids ARE narrative clip ids) — the slip
-   *  gesture/panel needs the full source extent, which the legacy VideoShot projection lacks. */
   const shotSourceDurations = useMemo(() => {
     const out = new Map<string, number>();
     const primary = editorDocument.timeline.tracks.find(
@@ -719,18 +674,15 @@ export function HyperframesWorkbench({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorDocument, probedSourceDurationsRev]);
 
-  const timelineComp = useMemo(() => {
-    const derived = new Set(editorDocument.timeline.tracks.filter((track) => track.role === "pipLayer").flatMap((track) => track.clips.map((clip) => clip.id)));
-    return derived.size ? { ...comp, blocks: comp.blocks.filter((block) => !derived.has(block.id)) } : comp;
-  }, [comp, editorDocument]);
+  const timelineOrder = useMemo(
+    () => timelineTrackOrder(editorDocument).map((track) => track.id),
+    [editorDocument],
+  );
   const timelineTrackStates = useMemo<TimelineTrackState[]>(
     () =>
-      // Layout layers are derived on every commit; the timeline shows the picture that owns them.
-      renderPlan.tracks.filter((track) => track.role !== "pipLayer").map((track) => ({
+      renderPlan.tracks.map((track) => ({
         trackId: track.id,
-        timelineIndex: editorDocument.timeline.tracks.findIndex(
-          (candidate) => candidate.id === track.id,
-        ),
+        timelineIndex: timelineOrder.indexOf(track.id),
         type: track.type,
         ...(track.role ? { role: track.role } : {}),
         stackOrder: track.stackOrder,
@@ -772,6 +724,7 @@ export function HyperframesWorkbench({
                           ? { sourceDurationSec: entry.asset.metadata.durationSec }
                           : {}),
                         enabled: entry.clip.enabled,
+                        ...(clipColorOf(entry.clip)?.effects?.length ? { effects: true } : {}),
                       },
                     ]
                   : [],
@@ -780,7 +733,7 @@ export function HyperframesWorkbench({
           : {}),
       })),
     [
-      editorDocument.timeline.tracks,
+      timelineOrder,
       localImagePreviewUrls,
       renderPlan,
     ],
@@ -791,18 +744,11 @@ export function HyperframesWorkbench({
   renderPlanRef.current = renderPlan;
   const primaryHiddenRef = useRef(primaryNarrative.hidden);
   primaryHiddenRef.current = primaryNarrative.hidden;
-  // Native visual-lane selection is independent from legacy shot/block projections: a clip remains
-  // selectable while it is off the semantic primary lane, and moving it back can hand selection to
-  // the shot channel without losing identity.
   const [selectedVisualClipId, setSelectedVisualClipId] = useState<
     string | null
   >(null);
   const selectedVisualClipIdRef = useRef<string | null>(null);
   selectedVisualClipIdRef.current = selectedVisualClipId;
-  // Block selection: selectedId = primary (anchor; floating toolbar/panels only act on a single block);
-  // selectedBlockIds = full multi-select set (⌘-click/marquee, used for bulk delete). setSelectedId is wrapped
-  // as a setter: every existing single-select site auto-normalizes the multi-select set to {id}/empty, no per-site
-  // change; multi-select gestures (toggleBlockSelect/selectBlocksBox) set both directly.
   const [selectedId, setSelectedIdRaw] = useState<string | null>(null);
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(
     () => new Set(),
@@ -841,10 +787,6 @@ export function HyperframesWorkbench({
   );
   const selectedBlockIdsRef = useRef<Set<string>>(selectedBlockIds);
   selectedBlockIdsRef.current = selectedBlockIds;
-  // Shot selection: selectedShotId = primary (anchor; framing/matte panels only act on a single shot);
-  // selectedShotIds = full multi-select set (⌘-click/marquee, used for bulk delete). setSelectedShotId is wrapped
-  // as a setter: every existing single-select call site auto-normalizes the multi-select set to {id}/empty, no
-  // per-site change; multi-select gestures use dedicated functions that set both directly.
   const [selectedShotId, setSelectedShotIdRaw] = useState<string | null>(null);
   const [selectedShotIds, setSelectedShotIds] = useState<Set<string>>(
     () => new Set(),
@@ -856,20 +798,13 @@ export function HyperframesWorkbench({
   }, []);
   const selectedShotIdsRef = useRef<Set<string>>(selectedShotIds);
   selectedShotIdsRef.current = selectedShotIds;
-  // Audio-lane selection (timeline chip ↔ audio settings; Del deletes, and the toolbar's split/trim act on it).
-  // Declared alongside the other selection state so every selection path can clear it — the three are mutually
-  // exclusive: whatever the user picks last owns the toolbar.
   const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
-  /** The sound effect whose replacement the host's sound picker is choosing. */
   const [replacingSound, setReplacingSound] = useState<AudioClip | null>(null);
   const selectedAudioIdRef = useRef<string | null>(null);
   selectedAudioIdRef.current = selectedAudioId;
-  // Picking a component or a shot drops the audio selection (the reverse lives in onSelectAudio, which clears
-  // both sets in the same batch — so this effect sees an empty selection there and leaves the audio alone).
   useEffect(() => {
     if (selectedId || selectedShotIds.size) setSelectedAudioId(null);
   }, [selectedId, selectedShotIds]);
-  /** ⌘/Ctrl click: toggle a shot in/out of the multi-select set; anchor follows the last-interacted shot. */
   const toggleShotSelect = useCallback((id: string) => {
     setSelectedVisualClipId(null);
     setSelectedId(null);
@@ -883,20 +818,17 @@ export function HyperframesWorkbench({
       return next;
     });
   }, []);
-  /** Marquee: set hit shots as the multi-select set (empty hit = clear selection); anchor is the first. */
   const selectShotsBox = useCallback((ids: string[]) => {
     setSelectedVisualClipId(null);
     setSelectedId(null);
     setSelectedShotIds(new Set(ids));
     setSelectedShotIdRaw(ids[0] ?? null);
   }, []);
-  /** ⌘/Ctrl click a block: toggle in/out of the multi-select set (symmetric with shot multi-select; no single primary in multi-select mode, panels step aside). */
   const toggleBlockSelect = useCallback(
     (id: string) => {
       setSelectedVisualClipId(null);
       setSelectedShotId(null);
       setSelectedIdRaw((cur) => {
-        // First ⌘-click of another block from single-select: fold the previous primary into the multi-select set
         if (cur && cur !== id)
           setSelectedBlockIds((prev) => new Set(prev).add(cur));
         return null;
@@ -910,7 +842,6 @@ export function HyperframesWorkbench({
     },
     [setSelectedShotId],
   );
-  /** Marquee blocks: set hit blocks as the multi-select set (can span multiple block tracks; empty hit = clear). */
   const selectBlocksBox = useCallback(
     (ids: string[]) => {
       setSelectedVisualClipId(null);
@@ -920,41 +851,21 @@ export function HyperframesWorkbench({
     },
     [setSelectedShotId],
   );
-  // Timeline hover-preview jumped outside the selected block's time window → hide the edit box with the frame (else the border pins onto an unrelated frame)
   const [scrubHideSel, setScrubHideSel] = useState(false);
   const [scrubActive, setScrubActive] = useState(false);
-  /** Timeline hover drives a temporary canvas clock without moving the playhead. Selection
-   * geometry only needs per-frame React updates when the selected clip actually has box keyframes. */
   const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
-  // Body-drag center snap guides: persistent DOM, toggle display directly — zero setState on the drag path.
-  // (Previously via state: every flip near the midline re-rendered the whole tree, the source of the "stutter mid-drag".)
-  const guideVRef = useRef<HTMLDivElement | null>(null); // vertical midline
-  const guideHRef = useRef<HTMLDivElement | null>(null); // horizontal midline
+  const guideVRef = useRef<HTMLDivElement | null>(null);
+  const guideHRef = useRef<HTMLDivElement | null>(null);
   const setGuideVis = useCallback((cx: boolean, cy: boolean) => {
     if (guideVRef.current)
       guideVRef.current.style.display = cx ? "block" : "none";
     if (guideHRef.current)
       guideHRef.current.style.display = cy ? "block" : "none";
   }, []);
-  // Body-drag/handle-drag in progress (mount the shield + empty-block action layer steps aside). The selection box
-  // **no longer steps aside**: unified with caption-handle ghost semantics — baseline solid line stays put,
-  // dashed ghost follows the pointer, content doesn't update live, one commit on release
   const [bodyDragging, setBodyDragging] = useState(false);
-  // In-place text edit echo: text changed via the iframe 'edit' message is already current in the active doc — a
-  // slots-only commit of that block can skip the rebuild (rebuilding is wasted echo and flickers once). Record the
-  // block id, consumed when the patch classifier hits
   const iframeEditEchoRef = useRef<Set<string>>(new Set());
-  // Motion-card clicks already replace the active block timeline before playing the one-shot
-  // preview. The ensuing V2 projection must not apply the same patch again and interrupt it.
   const mediaTimelineEchoRef = useRef<Map<string, string>>(new Map());
-  // Back-buffer swap pending: in-place patches only hit the **active** doc; if applied while a swap is pending they'd
-  // be clobbered by the incoming generation — inside this window the patch path steps aside and falls back to a full
-  // doc rebuild (rebuild composes the latest comp, always correct)
   const pendingSwitchRef = useRef(false);
-  // A live back-buffer is not ready to debut until its video canvas has received the current frame.
-  // Ping/pong proves only that the runtime listener exists; switching on pong alone exposed the
-  // untouched white canvas during rapid Agent rebuilds. The resident decoder primes this exact
-  // buffer first, then the delivery callback performs the atomic swap.
   const previewFramePrimeRef = useRef<{
     idx: 0 | 1;
     doc: string;
@@ -962,18 +873,13 @@ export function HyperframesWorkbench({
     timer: ReturnType<typeof setTimeout> | null;
     onDelivered: () => void;
   } | null>(null);
-  // Full doc rebuild in progress (write back-buffer → handshake → swap): show an "updating frame" indicator in the
-  // stage corner, covering all structural changes uniformly — manual insert / AI block landing / theme mount, etc.
-  // (users reported no feedback in the gap between insert and display)
   const [rebuilding, setRebuilding] = useState(false);
-  // Landing skeleton for a just-inserted block (normalized coords): before the rebuild settles, draw a dashed box + spinner where the block will appear
   const [pendingInsert, setPendingInsert] = useState<{
     x: number;
     y: number;
     w: number;
     h: number;
   } | null>(null);
-  // Drag ghost dashed box: persistent DOM, sets style directly (zero setState, like the snap guides); input is a normalized box
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const setGhostRect = useCallback(
     (g: { x: number; y: number; w: number; h: number } | null) => {
@@ -993,20 +899,13 @@ export function HyperframesWorkbench({
     },
     [],
   );
-  // Full-screen shield cursor during parent-side handle drag (shield rendered at the stage): set the resize cursor per drag type
   const dragCursorRef = useRef("default");
-  const [bgOpen, setBgOpen] = useState(false); // background-color popover on the floating toolbar
-  // Image slot clicked inside a custom block (preview bridge reports index + normalized rect): show the image-specific
-  // toolbar hugging the image. Only rendered when blockId === currently selected block, so it lapses naturally on
-  // deselect, no need to clear along every selection path
+  const [bgOpen, setBgOpen] = useState(false);
   const [imgSel, setImgSel] = useState<{
     blockId: string;
     index: number;
     rect: { x: number; y: number; w: number; h: number };
   } | null>(null);
-  // Media block loading has two phases: upload = file uploading; swap = stored, awaiting the buffered swap after
-  // rebuild + CDN image load (the known window where the frame is unchanged for a few seconds after insert/swap —
-  // show "loading" instead of dead silence). Badge reuses the "generating" style
   const [mediaBusy, setMediaBusy] = useState<Record<string, "upload" | "swap">>(
     {},
   );
@@ -1018,7 +917,6 @@ export function HyperframesWorkbench({
         else delete next[id];
         return next;
       });
-      // swap-phase 20s fallback: if the swap never arrives (offline/load failure), the badge must not hang forever
       if (phase === "swap") {
         setTimeout(
           () =>
@@ -1036,9 +934,9 @@ export function HyperframesWorkbench({
     [],
   );
   const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const stageBoxRef = useRef<HTMLDivElement | null>(null); // stage canvas layer (boxW×boxH): used by the rotate handle to compute block center
-  const rotateOverlayRef = useRef<HTMLDivElement | null>(null); // selection box root: directly set its transform during rotate drag (handle follows pointer, zero re-render)
-  const rotateLabelRef = useRef<HTMLSpanElement | null>(null); // angle number next to the rotate handle: set textContent directly while dragging
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const rotateOverlayRef = useRef<HTMLDivElement | null>(null);
+  const rotateLabelRef = useRef<HTMLSpanElement | null>(null);
   const [tSec, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [timelineFramePickActive, setTimelineFramePickActive] = useState(false);
@@ -1050,7 +948,6 @@ export function HyperframesWorkbench({
     () => timelineDirectorScenesFromDocument(editorDocument),
     [editorDocument],
   );
-  // Debug instruments (analysis/face/source) are admin-only: no entry rendered for normal users
   const [isAdmin, setIsAdmin] = useState(false);
   useEffect(() => {
     let alive = true;
@@ -1063,40 +960,28 @@ export function HyperframesWorkbench({
       alive = false;
     };
   }, []);
-  // Right-panel categories (selected via the vertical toolbar): chat / image / video / blocks / upload / captions / frame (code = source drill-down of the selected block)
-  const [codeBlockId, setCodeBlockId] = useState<string | null>(null); // which block the source editor is viewing
-  const [codeLoop, setCodeLoop] = useState(false); // source editor "loop preview" toggle
-  const loopRangeRef = useRef<{ start: number; end: number } | null>(null); // loop window (final time); clock reports out-of-range → jump back
+  const [codeBlockId, setCodeBlockId] = useState<string | null>(null);
+  const [codeLoop, setCodeLoop] = useState(false);
+  const loopRangeRef = useRef<{ start: number; end: number } | null>(null);
   const codeOrigRef = useRef<{
     id: string;
     templateId: string;
     slots: Block["slots"];
-  } | null>(null); // baseline at source open; restore if closed without applying
-  const codeDraftRef = useRef<SourceDraft | null>(null); // last uncommitted draft pushed to stage (before restore, confirm current content is still it — don't overwrite side-channel edits like chat)
-  // Generation lock (genIds/markGenerating/genLockToast) — see use-generation-lock.ts
+  } | null>(null);
+  const codeDraftRef = useRef<SourceDraft | null>(null);
   const { genIds, genIdsRef, markGenerating, genLockToast } =
     useGenerationLock();
   const [visual, setVisual] = useState<VisualTimeline | null>(null);
   const [videoFile, setVideoFile] = useState<File | null>(null);
-  // Draft restore: read once on open (later autosave overwrites storage, but the offer holds a snapshot)
-  const [draftOffer, setDraftOffer] = useState<StudioDraft | null>(() =>
-    typeof window === "undefined" ? null : loadDraft(projectId),
-  );
-  const pendingRestoreRef = useRef<StudioDraft | null>(null); // blocks restored, awaiting reconnection to the original video
-  const [chatEpoch, setChatEpoch] = useState(0); // +1 after loading server sessions; remounts StudioChat with that snapshot
-  const [initialChatThreads, setInitialChatThreads] = useState<readonly unknown[] | undefined>(undefined);
+  const pendingRestoreRef = useRef<StudioDraft | null>(null);
   const migrationWriteBlockedRef = useRef(false);
   const blockForDocumentMigration = () => {
     if (migrationWriteBlockedRef.current) return;
     migrationWriteBlockedRef.current = true;
     toast.error(t("workbench.projectMigrationSaveBlocked"));
   };
-  // Single-writer demotion: set when the bridge kicks this tab (close 4000 = another window took
-  // over as the active surface). A displaced tab stops cloud autosave (its 409 rebase-retry is
-  // forbidden — a stale tab must never clobber the writer), refreshes itself on focus, and
-  // reclaims writership on the next local edit intent (undo snapshot = the edit-intent signal).
-  const [displaced, setDisplaced] = useState(false);
-  const displacedRef = useRef(false);
+  const folderGoneNoticeRef = useRef<string | null>(null);
+  const saveFailingNoticeRef = useRef<string | null>(null);
   const cloudSaveQueueRef = useRef<ProjectSync | null>(null);
   const cloudSaveQueueProjectRef = useRef(projectId);
   const cloudAutosaveActivationRef = useRef<{
@@ -1115,61 +1000,20 @@ export function HyperframesWorkbench({
   const cloudSaveQueueDisposerRef = useRef<DeferredEffectDisposer | null>(null);
   if (!cloudSaveQueueDisposerRef.current)
     cloudSaveQueueDisposerRef.current = new DeferredEffectDisposer();
-  const bridgeReclaimRef = useRef<() => void>(() => {});
-  const reclaimWritership = () => {
-    if (!displacedRef.current) return;
-    displacedRef.current = false;
-    setDisplaced(false);
-    bridgeReclaimRef.current(); // evicts the other tab; whatever it wrote replays under this tab's pending intents
-    void cloudSaveQueueRef.current?.flush(); // a failed pre-displacement save stays pending until this tab can write again
-    toast.info(t("workbench.reclaimedWritership"));
-  };
-  reclaimWritershipRef.current = reclaimWritership;
   const [busyImport, setBusyImport] = useState(false);
   const [asrSentences, setAsrSentences] = useState<AsrSegment[] | null>(null);
-  /** Insert-source transcripts (key = shot.src, sentence times = that source file's own timeline). All sources transcribed when opening the captions / smart-cut panels. */
   const [clipAsr, setClipAsr] = useState<Record<string, AsrSegment[]>>({});
   const [filmstrip, setFilmstrip] = useState<FilmstripFrame[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    migrateLegacyDraft();
-    setInitialChatThreads(undefined);
-    const store = studioProviders().chats;
-    void (store?.list(projectId) ?? Promise.resolve([]))
-      .then((threads) => {
-        if (cancelled) return;
-        setInitialChatThreads(restoreChatThreads(projectId, (Array.isArray(threads) ? threads : []) as StoredThread[]));
-        setChatEpoch((value) => value + 1);
-      })
-      .catch(() => {
-        if (!cancelled) setInitialChatThreads(restoreChatThreads(projectId, []));
-      });
-    return () => { cancelled = true; };
-  }, [projectId]);
-  const chatPersistence = useMemo(() => createChatThreadPersistence({
-    getStore: () => studioProviders().chats,
-    onFailure: (localSaved, error) => {
-      console.error("[studio] chat save failed", error);
-      toast.error(t(localSaved ? "workbench.syncFailedTryAgain" : "chatGen.checkpointFailed"));
-    },
-  }), []);
-  const persistChatThread = useCallback((value: unknown) => {
-    void chatPersistence(projectId, value as StoredThread);
-  }, [projectId, chatPersistence]);
-  const [pps, setPps] = useState(DEFAULT_PPS); // timeline zoom (px/sec), controlled by the ruler slider
+  const [pps, setPps] = useState(DEFAULT_PPS);
   const [timelineSnapEnabled, setTimelineSnapEnabled] = useState(true);
-  // Timeline row density. A remembered choice wins; otherwise it starts compact so the canvas
-  // gets the room.
   const [timelineDensity, setTimelineDensityState] = useState<TimelineDensity>(() => {
     try {
       const stored = typeof localStorage !== "undefined" ? localStorage.getItem(TIMELINE_DENSITY_STORAGE_KEY) : null;
       if (isTimelineDensity(stored)) return stored;
     } catch {
-      /* storage unavailable: fall through to the default */
     }
     return "compact";
   });
-  // Collapsed timeline: only the transport bar stays; the tracks fold away so the preview gets the room.
   const [timelineCollapsed, setTimelineCollapsed] = useState(() => {
     try {
       return typeof localStorage !== "undefined" && localStorage.getItem(TIMELINE_COLLAPSED_STORAGE_KEY) === "1";
@@ -1182,7 +1026,6 @@ export function HyperframesWorkbench({
       try {
         localStorage.setItem(TIMELINE_COLLAPSED_STORAGE_KEY, current ? "0" : "1");
       } catch {
-        /* storage unavailable: the choice lasts for this session */
       }
       return !current;
     });
@@ -1193,37 +1036,24 @@ export function HyperframesWorkbench({
       try {
         localStorage.setItem(TIMELINE_DENSITY_STORAGE_KEY, next);
       } catch {
-        /* storage unavailable: the choice lives for this page only */
       }
       return next;
     });
   }, []);
-  // Primary auto-snap acts on the user's own drags (the timeline packs the dragged clip) and when
-  // the magnet is switched on. It is NOT a standing invariant re-applied after every document
-  // change: a ripple insert or delete on another sync-locked lane deliberately opens or closes room
-  // on the spine too, and an effect that re-packed the spine afterwards undid exactly that half of
-  // the edit — narration, captions and B-roll moved, the picture snapped back, and the receipt
-  // (honest at commit time) no longer matched the timeline. A clip an agent places at an explicit
-  // frame is likewise left where it was put.
-  const [locateSignal, setLocateSignal] = useState(0); // increment = scroll timeline to the playhead
-  // near=true: only scroll when the playhead would be off-screen (jumps made from another panel), vs the
-  // transport readout, which always centres because that IS the request.
+  const [locateSignal, setLocateSignal] = useState(0);
   const [locateNear, setLocateNear] = useState(false);
   const locateTimeline = (near = false) => {
     setLocateNear(near);
     setLocateSignal((n) => n + 1);
   };
-  const [editingMode, setEditingMode] = useState<EditingMode>(agentView ? "captions" : "chat");
-  const selectEditingMode = (mode: EditingMode) => {
-    timelineFramePickAutoClosedChatRef.current = false;
-    setTimelineFramePickActive(false);
-    setEditingMode(mode);
-  };
-  const [libTab, setLibTab] = useState<RightDockTab>("assets");
+  const [libTab, setLibTab] = useState<RightDockTab>(agentView ? "caption-style" : "assets");
   const [libCollapsed, setLibCollapsed] = useState(false);
-  const leftPanelVisible = whiteboardScene ? sceneDetails : !(timelineFramePickActive && timelineFramePickAutoClosedChatRef.current);
-  const { rowRef: workspaceRowRef, widths: columnWidths, resize: resizeColumn } = useWorkbenchColumns(leftPanelVisible, !libCollapsed && !whiteboardScene);
+  const [captionSection, setCaptionSection] = useState<CaptionSection>("script");
+  const leftPanelVisible = !(timelineFramePickActive && timelineFramePickAutoClosedChatRef.current);
+  const { rowRef: workspaceRowRef, widths: columnWidths, resize: resizeColumn } = useWorkbenchColumns(leftPanelVisible, !libCollapsed);
   const setLibCollapsedManual = setLibCollapsed;
+  const surfaces = useWorkSurfaceShell(projectId);
+  const surfaceAway = surfaces.away;
   const selectedDisplayTextBlock = useMemo(
     () => selectedId
       ? comp.blocks.find((block) => block.id === selectedId && block.templateId === "title") ?? null
@@ -1238,23 +1068,31 @@ export function HyperframesWorkbench({
     [comp.blocks, selectedId],
   );
   const selectedCustomBlockId = selectedCustomBlock?.id ?? null;
-  // Contextual inspectors occupy the right tools column; the editing mode stays on the left.
   const [floatWin, setFloatWinRaw] = useState<FloatKind | null>(null);
+  const [cutoutPick, setCutoutPick] = useState<{ clipId: string; frame: number } | null>(null);
   const floatWinRef = useRef<FloatKind | null>(null);
   const contextDockVisible = !libCollapsed && !!floatWin;
+  const transcriptOpen = !libCollapsed && !floatWin && libTab === "caption-style" && captionSection === "script";
+  const effectsListOpen = !libCollapsed && (floatWin ? floatWin === "shot" || floatWin === "color" : libTab === "effects");
+  const effectSelection = selectedVisualClipId ? [selectedVisualClipId] : [...selectedShotIds];
+  const effectSelectionKey = effectSelection.join("|");
+  const [effectEdit, setEffectEdit] = useState<PictureEffectId | null>(null);
+  const [effectArea, setEffectArea] = useState(0);
+  const editEffect = (id: PictureEffectId | null, area = 0) => {
+    setEffectEdit(id);
+    setEffectArea(area);
+  };
+  useEffect(() => setEffectEdit(null), [effectSelectionKey, effectsListOpen]);
 
   const [genRefreshTick, setGenRefreshTick] = useState(0);
-  /** The rail was "auto-expanded just to dock a panel" — collapse it back after the panel closes (leave user-expanded ones alone). */
   const libAutoExpandedRef = useRef(false);
   const [area, setArea] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [showGeom, setShowGeom] = useState(false); // debug: overlay face/safe-zone geometry on the preview to verify the algorithm
-  const [liveGeom, setLiveGeom] = useState<SafeZone | null>(null); // live single-frame detection (measure whichever frame you scrub to)
+  const [showGeom, setShowGeom] = useState(false);
+  const [liveGeom, setLiveGeom] = useState<SafeZone | null>(null);
 
   const duration = renderPlan.durationSec;
   const hasVideoTrack = renderPlan.narrative.length > 0;
   const hasContent = renderPlan.durationFrames > 0;
-  // The zoom runs from the whole timeline filling the lanes (the slider's left end) to single
-  // frames (its right end): fitting is a place on the slider, not a zoom apart from it.
   const [timelineHost, setTimelineHost] = useState<HTMLElement | null>(null);
   const [timelineViewPx, setTimelineViewPx] = useState(0);
   useEffect(() => {
@@ -1266,14 +1104,10 @@ export function HyperframesWorkbench({
     return () => observer.disconnect();
   }, [timelineHost]);
   const timelineFitPps = fitPps(duration, timelineViewPx);
-  /** The slider's left end: the fit. A video of a few seconds would fit at a zoom with nothing left
-   *  above it, so its left end stops at half the maximum. */
   const minPps = timelineFitPps == null ? MIN_PPS : Math.min(timelineFitPps, MAX_PPS / 2);
-  // At the left end the timeline stays fitted while the window is resized or the video gets
-  // longer or shorter; anywhere else the zoom is the user's and only kept above the left end.
   const zoomFittedRef = useRef(false);
   useEffect(() => {
-    if (timelineFitPps == null) return; // nothing to fit, or the timeline is folded away: the zoom waits
+    if (timelineFitPps == null) return;
     if (zoomFittedRef.current ? pps !== minPps : pps < minPps) setPps(minPps);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the left end itself moves
   }, [minPps]);
@@ -1291,8 +1125,6 @@ export function HyperframesWorkbench({
     !!selectedVisualClipId ||
     selectedBlockIds.size > 0 ||
     selectedShotIds.size > 0;
-  // Canvas ratio: seeded by the FIRST inserted source (insertClipCore), overridable here; other
-  // sources contain-fit into it (frame shim letterboxes, never crops).
   const CANVAS_RATIOS = [
     { id: "9:16", w: 1080, h: 1920 },
     { id: "16:9", w: 1920, h: 1080 },
@@ -1331,13 +1163,7 @@ export function HyperframesWorkbench({
     }
     applyCanvasRatio(sourceCanvasSize.width, sourceCanvasSize.height);
   };
-  // Preview box scale: computed after `bufs` below (stage geometry follows the ACTIVE doc's canvas
-  // dims, not the live comp — a ratio switch must change shape atomically WITH the buffer swap,
-  // otherwise the old content flashes stretched into the new shape for the rebuild window).
   const activeStageSizeRef = useRef({ width: 0, height: 0 });
-  /** Floating toolbar positioning — single source of truth, shared by drag-follow (direct DOM writes) and React
-   *  render; the two must produce identical numbers to avoid jumps. Pure follow, no clamping (edge-docking feel was
-   *  rejected); avoiding truncation is structural: the toolbar mounts outside the stage's clipping layer. */
   const toolbarXY = useCallback(
     (box?: { x: number; y: number; w: number; h: number } | null) => {
       const { width: W, height: H } = activeStageSizeRef.current;
@@ -1348,7 +1174,6 @@ export function HyperframesWorkbench({
     },
     [],
   );
-  // Debug overlay: geometry (face/safe-zone) of the frame segment at the playhead; normalized coords overlaid as % on the preview (= full-canvas scale)
   const geomSeg =
     showGeom && visual
       ? (visual.segments.find(
@@ -1357,16 +1182,7 @@ export function HyperframesWorkbench({
         visual.segments.at(-1) ??
         null)
       : null;
-  // Geometry for the overlay: prefer **live single frame** (measure whichever frame you scrub to, accurate), else fall back to **segment aggregate**
   const dbgGeom = showGeom ? (liveGeom ?? geomSeg?.geom ?? null) : null;
-  // Preview doc **doesn't bake fitScale** (autofit applied live via the hf:fit message): otherwise every measured
-  // write-back mutates the doc → rebuild → reload → re-measure, and near a boundary this loops into a "flicker every
-  // few seconds". Export still uses the full comp.
-  //
-  // Preview media images **feed only the 1280 thumbnail direct link**, not multi-MB originals: large photos (phone
-  // originals) pend forever downloading in srcdoc, and every structural rebuild re-downloads all media images → piles
-  // of pending; thumbnails open instantly. Export still uses full-comp originals (previewCompOf only affects the
-  // preview doc). Video is untouched (streams while playing, no stall).
   const previewCompOf = (c: Composition): Composition => ({
     ...c,
     blocks: c.blocks.map((b) => {
@@ -1383,7 +1199,6 @@ export function HyperframesWorkbench({
       };
     }),
   });
-  // Debug HTML is built only while open; high-frequency native drag patches must not stitch it every frame.
   const assembled = useMemo(
     () =>
       showCode
@@ -1397,7 +1212,6 @@ export function HyperframesWorkbench({
     [renderComposition, showCode, renderVideoPlacements, supplementalVisuals],
   );
 
-  // Test hook: readable snapshot of the narration script + visual analysis (also on window.__studio for devtools)
   const debugText = useMemo(() => {
     const out: string[] = [`# transcript (${asrSentences?.length ?? 0} lines)`];
     (asrSentences ?? []).forEach((s, i) =>
@@ -1407,7 +1221,7 @@ export function HyperframesWorkbench({
       "",
       `# visual analysis (${visual?.segments.length ?? 0} segments · ${visual?.cuts.length ?? 0} source cuts)`,
     );
-    out.push(`geometry pass (MediaPipe): ${geomNote()}`);
+    out.push(`geometry pass (last run): ${geomNote()}`);
     if (visual) out.push(`geometry pass: ${visual.geomNote ?? "—"}`);
     const pct = (n: number) => Math.round(n * 100);
     const fmtRect = (r: { x: number; y: number; w: number; h: number }) =>
@@ -1431,14 +1245,10 @@ export function HyperframesWorkbench({
       visual,
     };
   }, [asrSentences, visual]);
-  // Preview double-buffering: after a comp change the new doc mounts in a **background stage** (seek/restore
-  // selection); it swaps atomically only when ready, keeping the old frame visible to the last moment —
-  // eliminates the full-reload white flash (especially visible when a run of images completes).
   const [bufs, setBufs] = useState<{
     docs: [string, string];
     dims: [{ w: number; h: number }, { w: number; h: number }];
     active: 0 | 1;
-    /** Per-buffer doc revision: the stage element is keyed on it so a cleared slot gets a fresh host. */
     revs: [number, number];
   }>(() => ({
     docs: [injectPreviewRuntime(assembleHtml(starter)), ""],
@@ -1451,22 +1261,18 @@ export function HyperframesWorkbench({
   }));
   const bufsRef = useRef(bufs);
   bufsRef.current = bufs;
-  // Mount each buffer's document in its stage host (an empty doc clears the stage).
   useEffect(() => {
     for (const idx of [0, 1] as const) {
       const host = stageHostsRef.current[idx];
       if (host && host.srcdoc !== bufs.docs[idx]) host.srcdoc = bufs.docs[idx];
     }
   }, [bufs.docs, bufs.revs]);
-  // Preview stages: two in-page Shadow DOM hosts (double buffer), driven through the same message
-  // protocol the sandboxed iframes used. See preview-stage-host.ts for the trust model.
   const stageHostsRef = useRef<(PreviewStageHost | null)[]>([null, null]);
   const previewMessageRef = useRef<((event: PreviewMessageEvent) => void) | null>(null);
-  /** The document whose swap handshake last completed (the load path must not start it again). */
   const switchDoneDocRef = useRef<string>("");
   const onBufLoadRef = useRef<((idx: 0 | 1) => void) | null>(null);
   const attachStageHost = useCallback((idx: 0 | 1, el: HTMLDivElement | null) => {
-    if (!el) return; // the host disposes when its slot is replaced or the workbench unmounts
+    if (!el) return;
     const previous = stageHostsRef.current[idx];
     if (previous?.element === el) return;
     previous?.dispose();
@@ -1479,7 +1285,6 @@ export function HyperframesWorkbench({
   useEffect(() => () => {
     for (const host of stageHostsRef.current) host?.dispose();
   }, []);
-  // Stage geometry = the ACTIVE buffer's canvas (see the note at the old fit site above)
   const activeDims = bufs.dims[bufs.active];
   const stageGeometry = previewStageGeometry({
     areaW: area.w,
@@ -1488,7 +1293,7 @@ export function HyperframesWorkbench({
     canvasH: activeDims.h,
   });
   const fit = stageGeometry.fit;
-  const fitRef = useRef(fit); // used in the (mounted-once) message handler to convert comp px → stage px
+  const fitRef = useRef(fit);
   fitRef.current = fit;
   const boxW = stageGeometry.width;
   const boxH = stageGeometry.height;
@@ -1503,7 +1308,6 @@ export function HyperframesWorkbench({
   playingRef.current = playing;
   const timelineFramePickActiveRef = useRef(false);
   timelineFramePickActiveRef.current = timelineFramePickActive;
-  // Read/write the latest state while pipeline tools run async (setState is async; multi-step tool runs rely on refs for the latest)
   const videoFileRef = useRef<File | null>(null);
   videoFileRef.current = videoFile;
   const asrRef = useRef<AsrSegment[] | null>(null);
@@ -1516,25 +1320,15 @@ export function HyperframesWorkbench({
   }, [projectId]);
   const visualRef = useRef<VisualTimeline | null>(null);
   visualRef.current = visual;
-  // BYO visual analysis (inspect_media brief then labels): the prepared-brief intermediate state awaiting the agent's labels
   const visualBriefRef = useRef<VisualPrep | null>(null);
-  /** Land visual analysis results (shared by BYO submit and cache hit; same as stepVisual's finalization). */
   const applyVisualResult = (vis: VisualTimeline) => {
     visualRef.current = vis;
     setVisual(vis);
-    // Attach the background-derived palette to the composition.
     if (vis.palette) {
       commit({ op: "command", input: { command: { type: "appearance.patch", patch: { palette: vis.palette } } } }, { origin: "system", undo: "none" });
     }
   };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  /** Source video bytes unavailable on this device (OPFS miss + no cloud copy — browser switch or
-   *  cleared storage). The stage still renders and cloud-backed content (captions/blocks) stays
-   *  editable; a placeholder in the preview tells the user to re-pick the original file. */
-  // Per-asset missing-source architecture: there is NO project-level missing state — each asset
-  // (panel card / timeline strip) reflects its own source's reachability. Only the sig anchor needs
-  // hygiene: when nothing references the main source anymore, drop it (autosave would otherwise
-  // re-persist a stale anchor forever).
   useEffect(() => {
     if (
       videoSigRef.current &&
@@ -1543,14 +1337,11 @@ export function HyperframesWorkbench({
     )
       videoSigRef.current = null;
   }, [editorDocument, videoFile]);
-  const objectUrlRef = useRef<string | null>(null); // current blob: preview URL, revoked on swap/unmount
-  // Person matte: when enabled, the fully-budgeted mask track (source-time indexed, webp-compressed in memory; invalidated on video swap)
-  // Parent-side video track engine (canvas render mode): decode/clock/audio stay resident, frames pushed to the iframe canvas
+  const objectUrlRef = useRef<string | null>(null);
   const videoEngineRef = useRef<VideoTrackEngine | null>(null);
   useEffect(() => {
     const eng = new VideoTrackEngine();
     videoEngineRef.current = eng;
-    // Diagnostics handle: engine.sourceState(key) from the console when a picture goes missing.
     (window as unknown as { __studioVideoEngine?: VideoTrackEngine }).__studioVideoEngine = eng;
     eng.onFrame = (frame, info, frame2) => {
       const pendingPrime = previewFramePrimeRef.current;
@@ -1564,12 +1355,8 @@ export function HyperframesWorkbench({
         previewFramePrimeRef.current = null;
       }
       const targetIdx = prime?.idx ?? bufsRef.current.active;
-      // Ordinarily push to the active buffer. During a pending structural rebuild, one current frame
-      // is deliberately delivered to the proven-live back-buffer before it is allowed to debut.
-      // frame2 = the "other side" shadow frame within a transition window (true dual-stream: before cut = B's lead-in, after cut = A's tail)
       const w = stageHostsRef.current[targetIdx]?.contentWindow;
       if (!w) {
-        // No target window (iframe torn down mid-decode): close instead of leaking the bitmaps
         frame.close();
         frame2?.close();
         return;
@@ -1591,8 +1378,6 @@ export function HyperframesWorkbench({
             type: "hf:frame",
             frame,
             ...(frame2 ? { frame2 } : {}),
-            ...(info.framing ? { framing: info.framing } : {}),
-            ...(info.framing2 ? { framing2: info.framing2 } : {}),
             ...(info.baked ? { baked: true } : {}),
             ...(info.sourceWidth ? { sourceWidth: info.sourceWidth } : {}),
             ...(info.sourceHeight ? { sourceHeight: info.sourceHeight } : {}),
@@ -1617,18 +1402,13 @@ export function HyperframesWorkbench({
           frame.close();
           frame2?.close();
         } catch {
-          /* ignore */
         }
       }
     };
     eng.onBlank = (t) => {
-      // A blank inside a placed, enabled clip is not a gap: the engine has no playable source
-      // there (dropped, errored, or never registered). Say which clip so a white canvas is traceable.
       const covering = renderPlanRef.current.narrative.find(
         (entry) => entry.clip.enabled && t >= entry.startSec - 1e-6 && t < entry.endSec - 1e-6,
       );
-      // Boot: the document is on screen before its device bytes are attached (resolvedSource is
-      // still empty while the runtime is being prepared); that blank clears itself and is not a fault.
       const preparing = covering && !covering.resolvedSource
         && !localRuntimeReadyAssetIdsRef.current.has(covering.clip.assetId);
       if (covering && !preparing) {
@@ -1655,8 +1435,6 @@ export function HyperframesWorkbench({
         queueMicrotask(prime.onDelivered);
       }
     };
-    // Overlay video layers: frames land on the layer's own canvas in the on-screen document. A pending
-    // back-buffer gets them after the swap, when the post-swap refresh re-pushes every layer.
     eng.onLayerFrame = (layer, frame) => {
       const w = stageHostsRef.current[bufsRef.current.active]?.contentWindow;
       if (!w) {
@@ -1669,16 +1447,12 @@ export function HyperframesWorkbench({
         try {
           frame.close();
         } catch {
-          /* ignore */
         }
       }
     };
     eng.onLayerBlank = (layer) => {
       stageHostsRef.current[bufsRef.current.active]?.contentWindow?.postMessage({ type: "hf:layerClear", id: layer.elKey }, "*");
     };
-    // A resident element that failed to load (observed: a File handed out by the device cache whose
-    // backing file changed → net::ERR_UPLOAD_FILE_CHANGED) leaves its clips blank until the source
-    // is set again. Re-read the bytes from the device cache and re-seat the source, at most twice.
     const sourceRecoveries = new Map<string, number>();
     eng.onSourceError = (key, error) => {
       const attempts = sourceRecoveries.get(key) ?? 0;
@@ -1689,7 +1463,6 @@ export function HyperframesWorkbench({
       const asset = clip && clip.kind === "narrative" ? document.assets[clip.assetId] : undefined;
       const stale = clipFilesRef.current.get(key);
       const source = eng.sourceState(key);
-      // With the WebCodecs decoder up, an element error costs sound until the reload, not picture.
       const pictureUnaffected = source.decoder === "ready";
       const report = (readable: string) => (pictureUnaffected ? console.info : console.warn)(
         pictureUnaffected ? "[studio] sound element failed to load; picture unaffected (decoder ready)" : "[studio] video source failed to load", {
@@ -1702,16 +1475,12 @@ export function HyperframesWorkbench({
         attempts,
         source,
       });
-      // First response is immediate and synchronous: rebuild the pipeline from the bytes the engine
-      // already holds, so the very next seek finds a live element (no dead window, no cleared canvas).
       if (attempts === 0 && eng.reloadSource(key)) {
         sourceRecoveries.set(key, 1);
         eng.refresh();
         report("reloaded in place");
         return;
       }
-      // Read a few bytes of the File the element was built from: a File whose backing changed
-      // (device cache rewritten, handle invalidated) fails here with the browser's own reason.
       if (stale) stale.slice(0, 64).arrayBuffer().then(() => report("yes"), (e: unknown) => report(`no: ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}`));
       else report("no file in registry");
       if (!asset?.locator.localSig || attempts >= 3) return;
@@ -1730,9 +1499,8 @@ export function HyperframesWorkbench({
       if (!playingRef.current) return;
       tRef.current = t;
       playhead.set(t);
-      postPreview({ type: "hf:seekTimelines", t }); // align overlay layers (GSAP/captions) every frame
+      postPreview({ type: "hf:seekTimelines", t });
     };
-    // Transition pre-bake provider: cut → decoded frame group (bakesRef maintained by the effect below)
     eng.bakeProvider = (cut) => {
       for (const e of bakesRef.current.values()) {
         if (Math.abs(e.cut - cut) < 0.05 && e.bitmaps && e.baked)
@@ -1758,24 +1526,14 @@ export function HyperframesWorkbench({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Mask tracks stored per **source** (multi-source main track: one per source file, key = 'main' | shot.src): matte whichever file a segment's source points to
-  const matteTrackRef = useRef<Map<string, MatteFrame[]>>(new Map());
-  const matteAbortRef = useRef<AbortController | null>(null);
-  const [matteState, setMatteState] = useState<MatteState>({
-    status: "idle",
-    done: 0,
-    total: 0,
-  });
-  const chatRef = useRef<StudioChatHandle | null>(null); // lets workbench actions coordinate with the active chat thread
-  // Agent activity gates output switching (chat turn streaming, or a bridge tool executing).
-  const [chatBusy, setChatBusy] = useState(false);
+  const chatRef = useRef<StudioChatHandle | null>(null);
   const [coverApplying, setCoverApplying] = useState(false);
   const [coverSceneOpen, setCoverSceneOpen] = useState(false);
   const [coverSceneBusy, setCoverSceneBusy] = useState(false);
   const coverApplyingRef = useRef(false);
   const applyingCoverUrlRef = useRef<string | null>(null);
   const [bridgeToolsInFlight, setBridgeToolsInFlight] = useState(0);
-  const manualEditingLocked = coverSceneBusy || coverApplying || chatBusy || bridgeToolsInFlight > 0 || workflowBusy;
+  const manualEditingLocked = coverSceneBusy || coverApplying || bridgeToolsInFlight > 0;
   const manualEditingLockedRef = useRef(manualEditingLocked);
   manualEditingLockedRef.current = manualEditingLocked;
   const timelineGuardRef = useScrollOnlyWhile(manualEditingLocked);
@@ -1784,22 +1542,8 @@ export function HyperframesWorkbench({
     setTimelineHost(node);
   }, [timelineGuardRef]);
   const bridgeOutputAnchorRef = useRef<{ id: string; title: string } | null>(null);
-  // Export (state + submit/poll/cancel) — see use-export.ts
-  /** Files for locally-inserted clips (key = blob URL; the two split halves share one src so they share naturally):
-   *  same "keep local, don't upload" mode as the main video, injected into preview via hf:clipFile and read directly
-   *  by client export. After refresh the blob is invalid; revived from the OPFS local library by srcSig (see draft restore). */
   const clipFilesRef = useRef<Map<string, File>>(new Map());
-  /** The main video's **effective sig**: usually = fileSig(videoFile); when fetched from cloud, the original sig
-   *  (a fetched File's name/mtime change so fileSig drifts — sync layer/cache keys all read this, never recompute). */
   const videoSigRef = useRef<string | null>(null);
-  /** Transient cloud byte index: sig → R2 key. Successful backups are folded into V2 asset locators. */
-  const cloudMediaRef = useRef<{
-    video?: { sig: string; key: string };
-    clips?: Record<string, { key: string }>;
-  }>({});
-  const [cloudMediaRev, setCloudMediaRev] = useState(0);
-  /** Metadata-only index of project-local assets. Unlike cloudMediaRef, this never implies the bytes
-   *  are in R2 — it exists so another browser can render restore cards and ask for the originals. */
   const localAssetIndexRef = useRef<LocalAssetIndexEntry[]>([]);
   const localAssetIndexKnownRef = useRef(false);
   const localAssetIndexMutationRevRef = useRef(0);
@@ -1817,19 +1561,7 @@ export function HyperframesWorkbench({
     localAssetIndexKnownRef.current = true;
     setLocalAssetIndexRev((value) => value + 1);
   }, []);
-  /** The index as persisted: the in-memory entries plus every cloud key the upload queue reported
-   * this session. Keys are merged here (not written into the in-memory index) so a finished upload
-   * never hands the panel a new registry — the next save carries the key to every other device. */
-  const persistedLocalAssets = (): LocalAssetIndexEntry[] => {
-    const clips = cloudMediaRef.current.clips ?? {};
-    const video = cloudMediaRef.current.video;
-    return localAssetIndexRef.current.map((entry) => {
-      if (entry.cloudKey) return entry;
-      const key = clips[entry.contentSig]?.key ?? (video?.sig === entry.contentSig ? video.key : undefined)
-        ?? assetUploadQueue().state(entry.contentSig)?.key;
-      return key ? { ...entry, cloudKey: key } : entry;
-    });
-  };
+  const persistedLocalAssets = (): LocalAssetIndexEntry[] => localAssetIndexRef.current;
   const changeLocalAssetIndex = useCallback(
     (entries: LocalAssetIndexEntry[]) => {
       localAssetIndexMutationRevRef.current += 1;
@@ -1838,8 +1570,6 @@ export function HyperframesWorkbench({
     [setLocalAssetIndex],
   );
 
-  /** Resolve a persisted image identity: device cache first, then the cloud rendezvous (written
-   * back into the cache so later capture/export is stable). Never mints a cloud URL. */
   const resolveLocalImageFile = useCallback(
     async (sig: string): Promise<File | null> => {
       const direct = await loadLocalVideo(sig);
@@ -1847,9 +1577,6 @@ export function HyperframesWorkbench({
       const entry = localAssetIndexRef.current.find(
         (item) => item.contentSig === sig && item.kind === "image",
       );
-      // The document's own image carries its stored copy too. The media directory may not list it
-      // yet when the canvas first asks (a cloud project opened on a device that never had the
-      // bytes), and this is asked once per document load: without it the canvas kept a broken image.
       const asset = Object.values(editorDocumentRef.current.assets).find(
         (item) => item.kind === "image" && item.locator.localSig === sig,
       );
@@ -1883,10 +1610,7 @@ export function HyperframesWorkbench({
         label: asset.label ?? entry?.label ?? sig,
       }, { projectId });
       if (file) void saveLocalVideo(file, sig).catch(() => {});
-      if (file && asset.kind === "video" && (file.type.startsWith("image/") || /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(file.name))) {
-        return stillClipFromImage(file, file.name);
-      }
-      return file;
+      return playableAssetFile(asset, file);
     },
     remoteIsLive: (asset) => {
       const source = resolveAssetUrl(asset);
@@ -1896,11 +1620,11 @@ export function HyperframesWorkbench({
       if (asset.kind === "image") return;
       const url = URL.createObjectURL(file);
       clipFilesRef.current.set(url, file);
+      if (asset.locator.localSig) notePortraitSource(url, asset.locator.localSig);
       rememberAssetUrl(asset.id, url);
     },
     changed: (_assetId, status) => {
       if (status === 'ready') {
-        // Publish this source immediately, before waiting for any other download.
         committer.republish();
         localAssetIndexRef.current = [...localAssetIndexRef.current];
         setLocalAssetIndexRev((value) => value + 1);
@@ -1917,14 +1641,7 @@ export function HyperframesWorkbench({
     (asset: EditorMediaAsset, _options?: { asPrimary?: boolean }) => localAssetRuntime.prepare(asset),
     [localAssetRuntime],
   );
-  const referencedLocalMedia = useCallback((document: EditorDocumentV2) => {
-    const ids = new Set(document.timeline.tracks.flatMap((track) => track.clips.flatMap((clip) =>
-      "assetId" in clip && clip.assetId ? [clip.assetId] : [],
-    )));
-    return [...ids].map((id) => document.assets[id]).filter((asset): asset is EditorMediaAsset =>
-      Boolean(asset?.locator.localSig) && asset.kind !== "image",
-    );
-  }, []);
+  const referencedLocalMedia = useCallback((document: EditorDocumentV2) => referencedLocalMediaOf(document), []);
   useEffect(() => {
     void localAssetRuntime.prepareAll(referencedLocalMedia(editorDocument));
   }, [editorDocument, localAssetIndexRev, localAssetRuntime, referencedLocalMedia]);
@@ -1939,56 +1656,16 @@ export function HyperframesWorkbench({
         ? [clip.id] : [];
     }),
   )), [editorDocument, localAssetRuntime, localRuntimeRev]);
-  /** The same sources by signature, for the media panel's cards and the notice over the picture.
-   *  Only what the timeline plays: media that is merely in the library is never fetched here, and
-   *  would read as loading for ever. */
   const loadingSourceSigs = useMemo(() => new Set(referencedLocalMedia(editorDocument).flatMap((asset) =>
     localAssetRuntime.status(asset) === 'loading' ? [asset.locator.localSig!] : [],
   )), [editorDocument, localAssetRuntime, localRuntimeRev, referencedLocalMedia]);
-  // Persistence metadata is folded into V2 synchronously without coupling the live-document module
-  // to workbench feature refs. No transcripts here: this is a render-time snapshot, and the runtime
-  // transcript copies follow the document one effect later (see "Runtime transcript refs follow the
-  // document" below) — folding them from here re-imposed the stale copy over a document-side edit.
   livePersistenceMetadataRef.current = {
-    ...(cloudMediaRef.current.video || cloudMediaRef.current.clips
-      ? { cloudMedia: cloudMediaRef.current }
-      : {}),
     ...(localAssetIndexKnownRef.current
       ? { localAssets: persistedLocalAssets() }
       : {}),
     videoSig: videoSigRef.current,
     videoDurationSec: firstNarrativeDurationSec(editorDocumentRef.current),
   };
-  /** Back up media to the cloud rendezvous through the tab-wide queue (content-addressed, dup =
-   * instant, retried in the background). The queue's onUploaded handler below records the key. */
-  const backupMediaToCloud = (
-    file: File,
-    sig: string,
-    _kind: "video" | "clip",
-  ) => {
-    assetUploadQueue().enqueue({ projectId, sig, file });
-  };
-  // The ONE place an upload result becomes project state: the transient cloud index, folded into
-  // V2 locators AND the project asset index at persistence (project-document.ts). The in-memory
-  // index is deliberately NOT rewritten here: replacing it would hand the panel a new registry and
-  // re-render every card for a field only the next save needs; the queue's own state already tells
-  // the card the upload is done.
-  useEffect(
-    () =>
-      assetUploadQueue().onUploaded(({ sig, key }) => {
-        // Uploads outlive project navigation. Only the project that references this content
-        // should record its key; other projects reconcile completed queue state when reopened.
-        if (videoSigRef.current !== sig &&
-          !localAssetIndexRef.current.some((entry) => entry.contentSig === sig) &&
-          !Object.values(editorDocumentRef.current.assets).some((asset) => asset.locator.localSig === sig)) return;
-        cloudMediaRef.current = videoSigRef.current === sig
-          ? { ...cloudMediaRef.current, video: { sig, key } }
-          : { ...cloudMediaRef.current, clips: { ...cloudMediaRef.current.clips, [sig]: { key } } };
-        setCloudMediaRev((v) => v + 1);
-      }),
-    [],
-  );
-  /** Export-time audio/denoise payload getters; filled by useBgm/useDenoise below (hook order: they need consts defined later). */
   const audioExportRef = useRef<
     (() => Promise<{ clip: AudioClip; file: File }[] | null>) | null
   >(null);
@@ -2016,36 +1693,24 @@ export function HyperframesWorkbench({
       const cover = projectCoverFromDocument(document);
       return cover ? (await materializeRemoteMedia(cover.url, { name: 'cover.png', type: 'image/png' })).file : null;
     },
-    // Read at export time; projectOutputs is declared further down.
     outputTitle: () => projectOutputs.outputsRef.current.active.title,
-  });
-  // Agent export task (export action:start / action:status): compose + browser download runs via exportVideo, this only tracks task state;
-  // exportPct mirrored into a ref for the progress query inside runStudioTool (the switch closure can't read state)
-  const agentExportRef = useRef<AgentExportJob>({
-    running: false,
-    filename: null,
-    error: null,
+    projectId,
   });
   const exportPctRef = useRef(0);
   exportPctRef.current = exportPct;
-  // Export dialog: options persist (remembers last choice within this session), only runs on confirm
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportRange, setExportRange] = useState<ExportClipRange | null>(null);
+  const [clipContextMenu, setClipContextMenu] = useState<TimelineClipContextTarget | null>(null);
   const [exportOpts, setExportOpts] =
     useState<ExportRenderOpts>(DEFAULT_RENDER_OPTS);
-  // A free account's largest export (the sizes above it carry a crown); the export itself holds to it too.
   const exportCap = useExportResolutionCap();
 
-  // Timeline duration is independent from the video segment table: an empty primary track may
-  // still contain graphics/audio, and those regions need a real parent-side playback clock.
   useEffect(() => {
     videoEngineRef.current?.setTimelineDuration(duration);
   }, [duration]);
-  // Engine segment table + other sources: refeed the whole table whenever shots change (split/trim/insert/delete); push the current frame when paused
   useEffect(() => {
     const eng = videoEngineRef.current;
     if (!eng) return;
-    // Every narrative shot carries its own source. The lane engine keeps one resident decoder per
-    // source URL and never creates a privileged "main" decoder.
     const shotsById = new Map(
       videoTrackShots(comp).map((shot) => [shot.id, shot]),
     );
@@ -2058,9 +1723,6 @@ export function HyperframesWorkbench({
       if (!s.src) continue;
       let f = clipFilesRef.current.get(s.src);
       if (!f && s.src.startsWith("blob:")) {
-        // A session URL whose File is not in the registry (re-asserted through another path, or
-        // minted outside the import/insert flows). Fall back to the bytes held for the asset before
-        // dropping the source: a dropped source blanks the canvas at this clip.
         const assetId = entry.clip.assetId;
         const held =
           localRuntimeFilesRef.current.get(assetId) ??
@@ -2081,10 +1743,6 @@ export function HyperframesWorkbench({
       eng.setSource(s.src, f ?? (s.src.startsWith("blob:") ? null : s.src));
     }
     const shapeChanged = eng.setSegments(
-      // Same envelope the export mixer builds (segmentFadeFn): the shot's own fades × micro-fades on edges
-      // that meet a non-contiguous neighbour. Preview drives it off the rAF clock, so a 30 ms ramp lands as
-      // two or three volume steps rather than a smooth curve — coarse, but it's the same treatment at the
-      // same seams, which is what keeps preview honest about the export.
       entries.map(({ shot: s, entry }, i) => {
         const prev = shots[i - 1];
         const next = shots[i + 1];
@@ -2106,10 +1764,8 @@ export function HyperframesWorkbench({
           timelineStart: entry.startSec,
           timelineEnd: entry.endSec,
           gain: primaryNarrative.muted ? 0 : shotGain(s),
-          ...(s.preciseFraming?.coordinateSpace === "source-normalized"
-            ? { framing: s.preciseFraming }
-            : {}),
           ...(fade ? { fadeAt: fade } : {}),
+          ...(s.filter && !colorIsNeutral(s.filter) ? { color: s.filter } : {}),
         };
       }),
     );
@@ -2119,10 +1775,7 @@ export function HyperframesWorkbench({
         : transitionWindows(comp.transitions, shots, renderVideoPlacements).flatMap((tr) =>
             tr.cut == null ? [] : [{ start: tr.start, cut: tr.cut, end: tr.end }],
           ),
-    ); // windows that hand over at a cut need the other side decoded; the rest play on the live frame
-    // Overlay video layers decode in the same engine: register each layer's bytes (a File for a
-    // device-local source, the URL otherwise) and hand over the layer table. The picture of a layer
-    // never depends on a media element, so a layer whose bytes are missing simply stays blank.
+    );
     const primaryFile = videoFileRef.current;
     const primaryAssetId = firstNarrativeAssetId(editorDocumentRef.current);
     const primaryAsset = primaryAssetId ? editorDocumentRef.current.assets[primaryAssetId] : undefined;
@@ -2134,14 +1787,16 @@ export function HyperframesWorkbench({
       eng.setSource(layer.key, file ?? (layer.key.startsWith("blob:") ? null : layer.key), "layer");
     }
     eng.setLayers(layers);
-    // A level-only respec keeps the frame it already shows — re-pushing one per pointer move while dragging
-    // a volume slider is work nobody can see.
     if (shapeChanged && !playingRef.current) eng.refresh();
   }, [comp, primaryNarrative, renderVideoPlacements, supplementalVisuals, resolveAssetUrl]);
-  /** Transition pre-bake cache (same idea as Premiere's "render preview"): baked in the background to a webp frame
-   *  sequence, decoded to bitmaps only near the window and discarded once past; the signature includes cut/duration/
-   *  effect/direction/both sides' source times and file fingerprints — any relevant edit auto-invalidates. While baking,
-   *  or if it can't bake (file missing), playback falls back to the shadow-decode path. */
+  useEffect(() => onLutsLoaded(() => videoEngineRef.current?.regrade()), []);
+  useEffect(() => setLutProject(projectId ?? null), [projectId]);
+  useEffect(() => {
+    void loadLutsFor(
+      [...videoTrackShots(comp).map((shot) => shot.filter), ...supplementalVisuals.map((visual) => visual.filter)],
+      editorDocumentRef.current,
+    );
+  }, [comp, supplementalVisuals]);
   const bakesRef = useRef<
     Map<
       string,
@@ -2165,7 +1820,7 @@ export function HyperframesWorkbench({
     const spans = videoShotTimelineSpans(shots, renderVideoPlacements);
     const specs: (BakeSpec & { sig: string })[] = [];
     for (const tr of transitionWindows(c.transitions, shots, renderVideoPlacements)) {
-      if (tr.cut == null) continue; // plays on the live frame: nothing to bake
+      if (tr.cut == null) continue;
       const iB = spans.findIndex(
         (sp, i) => i >= 1 && Math.abs(sp.editedStart - tr.cut!) < 0.05,
       );
@@ -2178,16 +1833,8 @@ export function HyperframesWorkbench({
       const boxB = renderVideoPlacements.find(
         (placement) => placement.shotId === B.id,
       )?.box;
-      const fullBox = (box: MediaCanvasBox | undefined) =>
-        !box ||
-        (Math.abs(box.x) < 1e-6 &&
-          Math.abs(box.y) < 1e-6 &&
-          Math.abs(box.w - 1) < 1e-6 &&
-          Math.abs(box.h - 1) < 1e-6);
-      // The low-priority bake path still rasterizes a composition-sized source before the layer's
-      // CSS placement. For independent/off-canvas media boxes, keep the live dual-decoder path;
-      // otherwise the baked window would briefly resurrect the old canvas-stretch bug.
-      if (!fullBox(boxA) || !fullBox(boxB)) continue;
+      if (!isFullBox(boxA) || !isFullBox(boxB)) continue;
+      if (A.placementKeys?.length || B.placementKeys?.length || !previewDataEqual(A.crop ?? null, B.crop ?? null)) continue;
       const rateA = segmentSourceRate(
         A,
         spans[iB - 1]!.editedStart,
@@ -2201,14 +1848,6 @@ export function HyperframesWorkbench({
       const fileA = A.src ? clipFilesRef.current.get(A.src) : videoFile;
       const fileB = B.src ? clipFilesRef.current.get(B.src) : videoFile;
       if (!fileA || !fileB) continue;
-      const framingA =
-        A.preciseFraming?.coordinateSpace === "source-normalized"
-          ? A.preciseFraming
-          : undefined;
-      const framingB =
-        B.preciseFraming?.coordinateSpace === "source-normalized"
-          ? B.preciseFraming
-          : undefined;
       const sig = [
         tr.cut.toFixed(2),
         tr.start.toFixed(2),
@@ -2223,12 +1862,9 @@ export function HyperframesWorkbench({
         fileSig(fileB),
         c.width,
         c.height,
-        framingA
-          ? `${framingA.scale}:${framingA.anchorX}:${framingA.anchorY}`
-          : "-",
-        framingB
-          ? `${framingB.scale}:${framingB.anchorX}:${framingB.anchorY}`
-          : "-",
+        JSON.stringify(A.crop ?? null),
+        JSON.stringify(A.filter ?? null),
+        JSON.stringify(B.filter ?? null),
       ].join("|");
       specs.push({
         sig,
@@ -2243,8 +1879,11 @@ export function HyperframesWorkbench({
         fileB,
         bStart: B.srcStart,
         rateB,
-        ...(framingA ? { framingA } : {}),
-        ...(framingB ? { framingB } : {}),
+        ...(A.crop ? { crop: A.crop } : {}),
+        ...(A.filter ? { colorA: A.filter } : {}),
+        ...(B.filter ? { colorB: B.filter } : {}),
+        startA: spans[iB - 1]!.editedStart,
+        startB: spans[iB]!.editedStart,
         split: isSourceSplit(A, B, fileA === fileB),
         compW: c.width,
         compH: c.height,
@@ -2257,7 +1896,6 @@ export function HyperframesWorkbench({
         bakesRef.current.delete(sig);
       }
     }
-    // Start only 600ms after editing settles; bake serially one by one (a new gen yields immediately), don't hog the main thread during editing
     const timer = window.setTimeout(() => {
       void (async () => {
         for (const sp of specs) {
@@ -2295,7 +1933,6 @@ export function HyperframesWorkbench({
     primaryNarrative.hidden,
     renderVideoPlacements,
   ]);
-  // Decode when near / release when past (playhead-driven, provider reads synchronously; decodes 0.5× bitmaps, a 1s transition ≈ 60MB transient)
   useEffect(() => {
     const tick = () => {
       const t = playhead.get();
@@ -2322,22 +1959,18 @@ export function HyperframesWorkbench({
     return () => unsub();
   }, []);
 
-  const filmstripGenRef = useRef(0); // swap generation: invalidates old-video frame-extraction callbacks (extractFilmstrip has no abort)
-  const filmstripRef = useRef<FilmstripFrame[]>([]); // mirror of filmstrip, to revoke frame blob URLs on unmount
+  const filmstripGenRef = useRef(0);
+  const filmstripRef = useRef<FilmstripFrame[]>([]);
   filmstripRef.current = filmstrip;
-  // Drag by holding a block body in preview: snapshot the box baseline on drag-start; boxDrag's dx/dy (comp px) are all relative to that baseline
   const boxDragRef = useRef<{
     id: string;
     box: { x: number; y: number; w: number; h: number };
   } | null>(null);
 
 
-  // Revoke every workbench-owned blob URL on unmount. Inserted sources stay alive while
-  // the project is open (including after deletion, because undo may restore them), but no
-  // project-local File URL should survive closing the workbench.
   useEffect(
     () => () => {
-      filmstripGenRef.current += 1; // late extraction callbacks revoke their own new frames
+      filmstripGenRef.current += 1;
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
       filmstripRef.current.forEach((f) => URL.revokeObjectURL(f.url));
       for (const url of clipFilesRef.current.keys()) {
@@ -2351,7 +1984,6 @@ export function HyperframesWorkbench({
     [],
   );
 
-  // Preview control: every command goes to the active stage as a message (the same protocol the sandboxed iframe used; the stage host delivers it in-page)
   const postLocalImages = useCallback(
     (win: PreviewContentWindow | null | undefined, markup: string) => {
       for (const sig of localImageLocatorSigs(markup)) {
@@ -2360,7 +1992,6 @@ export function HyperframesWorkbench({
           try {
             win?.postMessage({ type: "hf:imageFile", sig, file }, "*");
           } catch {
-            /* iframe may have swapped while OPFS resolved */
           }
         });
       }
@@ -2374,8 +2005,6 @@ export function HyperframesWorkbench({
       file: File;
     }) => {
       if (asset.kind !== "image") return;
-      // Heal legacy handle-only imports when their bytes become readable again. New image imports
-      // are already pinned in local-import-session; this repeat is idempotent by sig and size.
       void saveLocalVideo(asset.file, asset.sig);
       if (!localImagePreviewUrlsRef.current.has(asset.sig)) {
         localImagePreviewUrlsRef.current.set(
@@ -2384,8 +2013,6 @@ export function HyperframesWorkbench({
         );
         setLocalImagePreviewUrls(new Map(localImagePreviewUrlsRef.current));
       }
-      // Active/background buffers can be at different rebuild phases. Sending to both is safe and
-      // closes the race where the one-time load injection ran before the local bytes arrived.
       for (const frame of stageHostsRef.current) {
         try {
           frame?.contentWindow?.postMessage(
@@ -2393,7 +2020,6 @@ export function HyperframesWorkbench({
             "*",
           );
         } catch {
-          /* a swapping buffer receives the same file from alignBackground */
         }
       }
     },
@@ -2412,7 +2038,6 @@ export function HyperframesWorkbench({
               : "";
         if (markup) postLocalImages(win, markup);
       } catch {
-        /* iframe not ready */
       }
     },
     [postLocalImages],
@@ -2431,14 +2056,12 @@ export function HyperframesWorkbench({
       tRef.current = v;
       playhead.set(v);
       setT(v);
-      postPreview({ type: "hf:seek", t: v }); // position overlay layers / PiP (video frames belong to the engine)
+      postPreview({ type: "hf:seek", t: v });
       videoEngineRef.current?.seek(v);
     },
     [postPreview],
   );
 
-  // Measure the preview area and recompute the shared canvas/overlay fit, including
-  // the vertical selection-chrome gutter (tracks window and panel changes).
   useEffect(() => {
     const el = previewAreaRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -2450,47 +2073,34 @@ export function HyperframesWorkbench({
     return () => ro.disconnect();
   }, []);
 
-  // composition change → debounced re-assemble, written into the **background buffer** (onBufLoad swaps atomically once loaded).
-  // Re-assembly (assembleHtml full-string stitch) sits in the debounce callback: per-frame native patches like
-  // box drag / in-place text edit cost zero build while dragging, stitched once 300ms after release.
-  // **Caption pure-position (xPct/yPct) changes skip the rebuild**: hf:capStyle already wrote left/bottom directly into
-  // the active doc (identical to the re-baked value), so a rebuild would only needlessly reload the video. Font size (scale)/
-  // box width (wPct)/preset can't skip — segmentation is derived live from box width ÷ font size, so a rebuild must
-  // re-segment (the instant path gives the feel first, then a seamless swap-in after the 300ms debounce).
   const lastBuiltCompRef = useRef<Composition | null>(null);
-  // In-place swap paths bypass the full rebuild, so the active preview document never gets the
-  // <link>s assemble.ts bakes for library ("花字") fonts — push them explicitly before swapping nodes.
   const postWebFonts = (pcomp: Composition) => {
-    const hrefs = webFontStylesheetUrls([
+    const fontIds = [
       pcomp.captionStyle?.font,
       pcomp.captionStyle?.sub?.font,
       ...pcomp.blocks.map((block) => block.slots?.fontFamily),
       ...pcomp.blocks.flatMap((block) => componentPropsFontIds(block)),
-    ]);
+    ];
+    for (const id of fontIds) if (userFontIdOf(id)) void loadFont(id as string);
+    const hrefs = webFontStylesheetUrls(fontIds);
     if (hrefs.length) postPreview({ type: "hf:fonts", hrefs });
   };
   const lastBuiltRenderInputsRef = useRef<{
     videoPlacements: typeof renderVideoPlacements;
     supplementalVisuals: typeof supplementalVisuals;
   } | null>(null);
-  // Measurement font ready: the parent doc loads the **same** design font as the preview doc — caption segmentation's
-  // canvas measureText runs in the parent doc, and if the parent lacks the font it falls back to a system font, so
-  // Latin widths don't match the iframe's real render (hit this: English segments measured too narrow, overflowed and
-  // wrapped). Setting canvas font doesn't trigger a font download, so fonts.load must be explicit; once ready, tick
-  // once to force a rebuild (the first segmentation may have used the fallback font and must be recomputed with the real one).
   const [fontsTick, setFontsTick] = useState(0);
   useEffect(() => {
     if (typeof document === "undefined") return;
     if (!document.querySelector("link[data-studio-fonts]")) {
       const l = document.createElement("link");
       l.rel = "stylesheet";
-      l.href = STUDIO_FONTS_HREF;
+      l.href = googleFontsUrl(STUDIO_FONTS_HREF);
       l.setAttribute("data-studio-fonts", "1");
       document.head.appendChild(l);
     }
-    // Library ("花字") stylesheets in the parent too: caption segmentation measures here, and the
-    // font picker sets each name in its own face. Chunked CSS — only rendered glyph blocks load.
     ensureWebFontStylesheets();
+    void refreshUserFonts();
     let alive = true;
     void Promise.all([
       document.fonts.load("700 40px 'Noto Sans SC'"),
@@ -2507,10 +2117,6 @@ export function HyperframesWorkbench({
   }, []);
   const builtFontsTickRef = useRef(0);
   useEffect(() => {
-    // captionStyle-only commit (ghost release / A±) = discrete action: **zero-debounce immediate rebuild** (release
-    // should show the result, per user; A± rapid-click coalescing is done in stepScale, not here); the 300ms long
-    // debounce is only for per-frame streams like box drag. Font-ready tick = structural change (re-measure
-    // and re-segment), doesn't take the skip path.
     const fontsChanged = builtFontsTickRef.current !== fontsTick;
     const previousRenderInputs = lastBuiltRenderInputsRef.current;
     const renderInputsChanged =
@@ -2527,8 +2133,6 @@ export function HyperframesWorkbench({
       lastBuiltCompRef.current,
       renderComposition,
     );
-    // Ratio changes also rebase native media boxes. They are still one discrete action and must not
-    // fall back to the 300ms drag debounce merely because the projected placements changed too.
     const canvasChanged =
       !!lastBuiltCompRef.current &&
       (lastBuiltCompRef.current.width !== renderComposition.width ||
@@ -2561,20 +2165,19 @@ export function HyperframesWorkbench({
         };
         if (
           !fontsChanged &&
-          nativeMediaBoxOnlyChange(
+          nativePlacementOnlyChange(
             lastBuiltCompRef.current,
             renderComposition,
             previousRenderInputs,
             { videoPlacements: renderVideoPlacements, supplementalVisuals },
           )
         ) {
-          // Direct manipulation already painted every pointer frame. Commit the native geometry and
-          // timeline in place; swapping the iframe here would show “updating canvas” after every drag.
           if (
             !previewDataEqual(
               previousRenderInputs?.videoPlacements,
               renderVideoPlacements,
-            )
+            ) ||
+            !previewDataEqual(lastBuiltCompRef.current?.shots, renderComposition.shots)
           ) {
             postPreview({
               type: "hf:vidTimeline",
@@ -2587,47 +2190,14 @@ export function HyperframesWorkbench({
           }
           for (let index = 0; index < supplementalVisuals.length; index++) {
             const visual = supplementalVisuals[index]!;
+            const before = previousRenderInputs?.supplementalVisuals[index];
             if (
-              previewDataEqual(
-                previousRenderInputs?.supplementalVisuals[index]?.box,
-                visual.box,
-              )
+              previewDataEqual(before?.box, visual.box) &&
+              previewDataEqual(before?.crop, visual.crop) &&
+              previewDataEqual(before?.radius, visual.radius)
             )
               continue;
-            postPreview({
-              type: "hf:mediaBox",
-              id: `hf-visual-${visual.clipId}`,
-              box: visual.box ?? FULL_MEDIA_CANVAS_BOX,
-            });
-          }
-          markBuilt();
-          return;
-        }
-        if (
-          !fontsChanged &&
-          supplementalMediaFramingOnlyChange(
-            lastBuiltCompRef.current,
-            renderComposition,
-            previousRenderInputs,
-            { videoPlacements: renderVideoPlacements, supplementalVisuals },
-          )
-        ) {
-          for (let index = 0; index < supplementalVisuals.length; index++) {
-            const visual = supplementalVisuals[index]!;
-            if (
-              previewDataEqual(
-                previousRenderInputs?.supplementalVisuals[index]?.mediaFraming,
-                visual.mediaFraming,
-              )
-            )
-              continue;
-            postPreview({
-              type: "hf:shotVars",
-              target: `#hf-visual-${visual.clipId}`,
-              vars: mediaFramingTransformVars(
-                visual.mediaFraming ?? IDENTITY_MEDIA_FRAMING,
-              ),
-            });
+            postPreview(visualPlacementMessage(visual.clipId, visual, !visual.keyframes?.placement?.some((key) => key.box)));
           }
           markBuilt();
           return;
@@ -2637,7 +2207,6 @@ export function HyperframesWorkbench({
           !renderInputsChanged &&
           themeMountOnlyChange(lastBuiltCompRef.current, renderComposition)
         ) {
-          // Instant recolor: push the new palette vars into the live doc (root vars + stage background)
           postPreview({
             type: "hf:setVars",
             css: themeVarsCss(getTheme(comp.theme), comp.palette),
@@ -2660,9 +2229,6 @@ export function HyperframesWorkbench({
           capOnly &&
           !pendingSwitchRef.current
         ) {
-          // Caption global style (preset/scale/width/color/plate/bold/sub): re-assemble ONLY the
-          // sentence-caption nodes with the new resolved style and swap them in place — segmentation
-          // re-runs inside the render, so even size/width changes stay off the rebuild path
           const pcomp = previewCompOf(renderComposition);
           postWebFonts(pcomp);
           for (const cb of pcomp.blocks) {
@@ -2678,35 +2244,22 @@ export function HyperframesWorkbench({
           markBuilt();
           return;
         }
-        // Block-level in-place patch path: geometry (move/scale/rotate) / time window (timeline block trim) / appearance
-        // (bg/border/radius/opacity) / in-place text echo / pure delete — commit the final value once into the active
-        // doc, skipping the full doc rebuild (rebuild = double-buffer swap = video reload, the source of "flicker per edit").
-        // When a swap is pending, step aside and rebuild (see the ref comment).
         if (
           !fontsChanged &&
           !renderInputsChanged &&
           patchable &&
           !pendingSwitchRef.current &&
-          // A patch edits the document on screen; with none mounted it would be dropped silently.
           stageHostsRef.current[bufsRef.current.active]?.mounted
         ) {
           const echo = iframeEditEchoRef.current;
-          // Existing nodes replace in their current parent/stack position. New nodes still need a
-          // global insertion index; person-matte/supplemental layers make that index ambiguous.
-          const fxSplit =
-            hasVideoTrack && (comp.shots ?? []).some((sh) => sh.personMatte);
           if (
             canApplyBlockPatchInPlace(patchable, {
               hasSupplementalVisuals: supplementalVisuals.length > 0,
-              hasPersonMatte: fxSplit,
             })
           ) {
-            // Same comp variant the doc was assembled from (image thumbs, fitScale reset) — patched bytes must match a rebuild
             const pcomp = previewCompOf(renderComposition);
             const pblockOf = (id: string) =>
               pcomp.blocks.find((x) => x.id === id);
-            // DOM order = native global track order. Structural patches with supplemental visual
-            // tracks take the full rebuild path above because their insertion indexes are interleaved.
             const sorted = [...pcomp.blocks].sort(
               (x, y) => x.trackIndex - y.trackIndex,
             );
@@ -2725,7 +2278,6 @@ export function HyperframesWorkbench({
                 ...(withIndex ? { index: domIndexOf(id) } : {}),
               });
             };
-            // removes first: insertion indexes are computed against the post-remove DOM
             for (const r of patchable.removed)
               postPreview({ type: "hf:remove", id: r.id });
             for (const p of patchable.pairs) {
@@ -2778,8 +2330,6 @@ export function HyperframesWorkbench({
                   duration: p.b.durationSec,
                 });
               if (p.kitProps) {
-                // Re-render THIS kit block with the same sizing context the assembler would bake,
-                // and swap it into the active doc — a props tweak must not cost a doc rebuild
                 const kb = p.b;
                 const kslots = {
                   ...kb.slots,
@@ -2797,8 +2347,6 @@ export function HyperframesWorkbench({
                 });
               }
               if (p.props) {
-                // Tuned editable properties: rewrite the container's inline values in place, formatted
-                // exactly as the assembler would bake them — no node swap, no timeline rebuild.
                 const pb = p.b;
                 const specs = parseComponentProps(blockPropsSchema(pb)).specs;
                 if (specs.length) {
@@ -2821,7 +2369,6 @@ export function HyperframesWorkbench({
                     ? blockBgCss(nb.bg, customHasSurface(nb.templateId, inner))
                     : "",
                   border: nb.border ? `3px solid ${nb.border}` : null,
-                  // radius must match assemble exactly: explicit value wins, default radius when there's a surface/border
                   radius:
                     typeof nb.radius === "number" && nb.radius > 0
                       ? `${nb.radius}px`
@@ -2839,7 +2386,6 @@ export function HyperframesWorkbench({
               (x, y) => domIndexOf(x.id) - domIndexOf(y.id),
             ))
               sendNode(nb.id, true);
-            // Only what the patch touched can fit differently now.
             const refit = [
               ...patchable.added.map((block) => block.id),
               ...patchable.pairs
@@ -2852,9 +2398,6 @@ export function HyperframesWorkbench({
           }
         }
         if (!fontsChanged && !renderInputsChanged && framingOnly) {
-          // Only framing (treatment/treatSize) changed: don't rebuild the doc (rebuild = a blank video-canvas frame,
-          // flickers on rapid switching); swap the vid timeline in place (identical to what a rebuild would bake), the
-          // instant value was already applied via hf:shotVars
           postPreview({
             type: "hf:vidTimeline",
             body: videoFrameTimelineBody(
@@ -2876,11 +2419,11 @@ export function HyperframesWorkbench({
           ),
         );
         if (doc !== bufsRef.current.docs[bufsRef.current.active]) {
-          pendingSwitchRef.current = true; // swap pending: patch path steps aside
+          pendingSwitchRef.current = true;
           setRebuilding(true);
         }
         setBufs((s) => {
-          if (s.docs[s.active] === doc) return s; // identical to the on-screen doc: don't churn
+          if (s.docs[s.active] === doc) return s;
           const back = s.active === 0 ? 1 : 0;
           const docs = [...s.docs] as [string, string];
           docs[back] = doc;
@@ -2913,12 +2456,6 @@ export function HyperframesWorkbench({
     supplementalVisuals,
   ]);
 
-  // Pending background-buffer swap: ping/pong handshake state. The load event isn't trustworthy — the empty load of a
-  // cleared buffer (srcdoc='') arrives late, and font blocking can make a half-loaded doc fire load first, which once
-  // swapped the frame to a "deaf doc": all playback commands vanished (observed: cascading double-swaps after zoom,
-  // play sent to active with no clock response). Now a swap only executes after a live response (pong) from the target
-  // doc's runtime; a deaf doc at worst keeps the frame on the old generation and warns repeatedly in console, but never
-  // swallows playback.
   const switchPingRef = useRef<{
     idx: 0 | 1;
     doc: string;
@@ -2943,7 +2480,7 @@ export function HyperframesWorkbench({
     const ping = () => {
       if (switchPingRef.current !== st) return;
       if (bufsRef.current.docs[idx] !== doc || bufsRef.current.active === idx) {
-        switchPingRef.current = null; // doc replaced by a newer generation / already the active buffer: this handshake is void
+        switchPingRef.current = null;
         return;
       }
       st.tries++;
@@ -2958,7 +2495,6 @@ export function HyperframesWorkbench({
           "*",
         );
       } catch {
-        /* not ready */
       }
       if (st.tries < 10) st.timer = setTimeout(ping, 1200);
       else {
@@ -2974,8 +2510,25 @@ export function HyperframesWorkbench({
     ping();
   }, []);
 
-  /** Align a freshly-booted doc to the current playhead/selection/fit — the same set of messages the
-   *  load handler used to send, now shared by the load path and the runtime boot beacon. */
+  const postGradedImages = useCallback(
+    (w: PreviewContentWindow | null | undefined) => {
+      for (const visual of supplementalVisualsRef.current) {
+        if (visual.kind !== "image" || !visual.filter || colorIsNeutral(visual.filter)) continue;
+        void loadLutsFor([visual.filter], editorDocumentRef.current)
+          .then(() => gradedImageBlob(visual))
+          .then((blob) => {
+            const current = supplementalVisualsRef.current.find((candidate) => candidate.clipId === visual.clipId);
+            if (!blob || current?.filter !== visual.filter) return;
+            try {
+              w?.postMessage({ type: "hf:imageGraded", id: `hf-visual-${visual.clipId}`, blob }, "*");
+            } catch {
+            }
+          });
+      }
+    },
+    [editorDocumentRef],
+  );
+
   const alignBackground = useCallback(
     (idx: 0 | 1) => {
       const w = stageHostsRef.current[idx]?.contentWindow;
@@ -2983,46 +2536,34 @@ export function HyperframesWorkbench({
         try {
           w?.postMessage(msg, "*");
         } catch {
-          /* not ready */
         }
       };
-      // Every video picture (primary lane and overlay layers) arrives from the parent engine as frames;
-      // the document carries no media element and no File has to cross the sandbox.
       postLocalImages(
         w,
-        // The full document also covers media-slot images and the person-background layer; scanning
-        // only custom-block innerHtml left those local locators unresolved after a buffer swap.
         bufsRef.current.docs[idx],
       );
+      postGradedImages(w);
       post({ type: "hf:seek", t: tRef.current });
       post({ type: "hf:primaryVisibility", hidden: primaryHiddenRef.current });
       post({ type: "hf:selectBlock", blockId: selectedIdRef.current });
-      // Force-show mechanism retired: a selected block's visibility is guaranteed by "select → move playhead to its
-      // settled moment" (parent selectedId effect); the seeked playhead on load is itself a visible moment, so no need
-      // to replay a force-show message to the new doc.
-      // fitScale isn't in the doc → after load, push the known autofit scale in
       const fits: Record<string, number> = {};
       for (const b of compRef.current.blocks)
         if (b.fitScale && b.fitScale < 0.999) fits[b.id] = b.fitScale;
       if (Object.keys(fits).length) post({ type: "hf:fit", fits });
     },
-    [postLocalImages],
+    [postLocalImages, postGradedImages],
   );
 
-  /** A buffer finished loading: inject video/seek/restore selection; if it's the background buffer, start the ping handshake (swap only after pong). */
   const onBufLoad = useCallback(
     (idx: 0 | 1) => {
-      if (!bufsRef.current.docs[idx]) return; // empty load of a cleared old buffer (srcdoc=''), ignore
+      if (!bufsRef.current.docs[idx]) return;
       if (idx !== bufsRef.current.active) {
-        // The runtime's boot beacon usually starts (and, in-page, often completes) the handshake
-        // before this load event fires; a second handshake for the same document would swap twice.
         const doc = bufsRef.current.docs[idx];
         if (switchPingRef.current?.doc === doc || switchDoneDocRef.current === doc) return;
         alignBackground(idx);
         startSwitchPing(idx, doc);
         return;
       }
-      // The active buffer's own load (first load / video swap): resume playback if playing
       alignBackground(idx);
       if (playingRef.current) {
         try {
@@ -3031,7 +2572,6 @@ export function HyperframesWorkbench({
             "*",
           );
         } catch {
-          /* not ready */
         }
       }
     },
@@ -3039,9 +2579,6 @@ export function HyperframesWorkbench({
   );
   onBufLoadRef.current = onBufLoad;
 
-  // In-preview edit bridge: write a block's slot back (supports items.N array paths).
-  // custom blocks (LLM-generated components) have no semantic slots — the key is the text of [data-edit=key] inside
-  // innerHtml, patched back via DOMParser: double-click in-place edit is zero-token, instant, no regeneration needed.
   const setSlot = useCallback(
     (blockId: string, key: string, value: string) => {
       if (genIdsRef.current.has(blockId)) {
@@ -3085,27 +2622,17 @@ export function HyperframesWorkbench({
         if (block.slots[key] === value) return;
         slots = { ...block.slots, [key]: value };
       }
-      // Typing writes per keystroke: one field's run of edits is one undo step.
       patchOverlays([{ clipId: blockId, block: { slots } }], { coalesce: `slot:${blockId}:${key}` });
     },
     [patchOverlays, genIdsRef],
   );
 
-  // Draft autosave (1s debounce; don't write on an empty canvas)
-  // First-frame thumbnail (project list card cover): use the earliest visible media in the actual
-  // deliverable. A secondary visual lane can be the whole edit, so primary-track presence must not
-  // decide whether an output owns a cover.
   const coverThumbRef = useRef<string | null>(null);
-  // Cover BYTES travel their own debounced channel (providers.projects.saveCover → R2 key in the
-  // row); the JSON save payload never carries base64 — it multiplied every project PUT/GET/list.
   const coverCloudTimerRef = useRef<number | null>(null);
-  // Remembered across opens: the cover is redrawn on every boot and would otherwise be re-uploaded
-  // (~140KB) each time the project is opened.
   const coverPushedStorageKey = `studio:cover-pushed:${projectId}`;
   const coverCloudPushedSigRef = useRef<string | null>(readCoverPushedSig(coverPushedStorageKey));
   const projectCover = projectCoverFromDocument(editorDocument);
   const coverWriteQueue = useMemo(() => new ProjectCoverWriteQueue(async (cover, sig) => {
-    if (displacedRef.current) throw new Error('cover_apply_failed');
     const selected = projectCoverFromDocument(editorDocumentRef.current);
     if (selected && sig !== selected.url && sig !== applyingCoverUrlRef.current) return;
     if (coverApplyingRef.current && sig !== applyingCoverUrlRef.current) return;
@@ -3114,7 +2641,7 @@ export function HyperframesWorkbench({
     try {
       if (sig) localStorage.setItem(coverPushedStorageKey, sig);
       else localStorage.removeItem(coverPushedStorageKey);
-    } catch { /* Optional upload deduplication. */ }
+    } catch {}
   }), [projectId, coverPushedStorageKey, editorDocumentRef]);
   const scheduleCoverCloudPush = useCallback((cover: Blob | null, sig: string | null) => {
     if (!studioProviders().projects.saveCover || sig === coverCloudPushedSigRef.current || coverApplyingRef.current) return;
@@ -3126,8 +2653,6 @@ export function HyperframesWorkbench({
       void coverWriteQueue.write(cover, sig).catch(() => {});
     }, 2_500);
   }, [coverWriteQueue, editorDocumentRef]);
-  // Cover clearing must wait for hydration: the first render is intentionally empty even when a
-  // saved project has video. Once ready, an empty primary track is authoritative user state.
   const [bootDataReady, setBootDataReady] = useState(false);
   const coverVisual = useMemo(() => renderPlan.tracks
     .filter((track) => !track.hidden && track.type === "visual")
@@ -3180,9 +2705,6 @@ export function HyperframesWorkbench({
   const projectOutputs = useProjectOutputs(getActiveOutputState);
   const coverScene = coverSceneFromDocument(editorDocument);
   const coverOutputId = projectOutputs.outputs.active.id;
-  /** Frames of a recording for the cover. From the file when it is on this device; otherwise read
-   *  from where it is kept, a few bytes around each frame. Picking a cover frame used to bring the
-   *  whole recording down first: half a gigabyte before the strip showed anything. */
   const coverFrames = useCallback(async (assetId: string, times: number[], options: Parameters<typeof extractThumbnails>[2]) => {
     const asset = editorDocumentRef.current.assets[assetId];
     if (!asset || asset.kind !== 'video') throw new Error('cover_source_unavailable');
@@ -3201,18 +2723,15 @@ export function HyperframesWorkbench({
       if (projectOutputs.outputsRef.current.active.id !== coverOutputId) throw new Error('cover_output_changed');
       return editorDocumentRef.current;
     },
-    context: () => ({ ...chatRef.current?.coverContext?.(coverOutputId), locale: localeRef.current }),
+    context: () => ({ locale: localeRef.current }),
     save: async (scene) => {
-      if (projectOutputs.outputsRef.current.active.id !== coverOutputId || displacedRef.current) throw new Error('cover_output_changed');
+      if (projectOutputs.outputsRef.current.active.id !== coverOutputId) throw new Error('cover_output_changed');
       const result = committer.commit({ op: 'document.replace', input: { document: withCoverScene(editorDocumentRef.current, scene) } }, { origin: 'system', undo: 'none' });
       if (!result.ok) throw new Error('cover_save_failed');
       await projectSyncRef.current?.flush();
     },
     candidates: async (assetId, times, signal) => {
       const wanted = [...times].sort((a, b) => a - b);
-      // Several moments to choose among are taken at keyframes inside each clip's own footage, and
-      // each candidate is the very frame that was looked at. One moment is the creator's own choice
-      // and is read exactly.
       const several = wanted.length > 1;
       const ranges = coverFrameRanges(editorDocumentRef.current).filter(range => range.assetId === assetId);
       const kept = wanted.map((sec): readonly [number, number] => {
@@ -3245,7 +2764,7 @@ export function HyperframesWorkbench({
         if (!frames[0]) throw new Error('cover_source_unavailable');
         signal?.throwIfAborted();
         const frame = new File([frames[0].blob], 'cover-source.jpg', { type: 'image/jpeg' });
-        const stored = await cloudBackupMedia(frame, await durableFileSig(frame), { signal });
+        const stored = await sendToAccount(frame, await durableFileSig(frame), { signal });
         if (!stored) throw new Error('cover_source_unavailable');
         const response = await editorRequest('/api/studio/media', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'get', key: stored.key }), signal });
         const data = await response.json().catch(() => ({})) as { url?: string };
@@ -3272,20 +2791,17 @@ export function HyperframesWorkbench({
     if (coverScene?.phase !== 'generating' && coverScene?.phase !== 'starting') return;
     let alive = true; let timer: number;
     const poll = async () => {
-      try { await coverController.refresh(); } catch { /* A switched output resumes its own scene later. */ }
+      try { await coverController.refresh(); } catch {}
       if (alive && ['generating', 'starting'].includes(coverSceneFromDocument(editorDocumentRef.current)?.phase ?? '')) timer = window.setTimeout(() => void poll(), 4000);
     };
     timer = window.setTimeout(() => void poll(), 4000);
     return () => { alive = false; window.clearTimeout(timer); };
   }, [coverController, coverScene?.phase, coverScene?.jobId, editorDocumentRef]);
-  /** Opening the cover readies its draft without a model, looking at the frame under the playhead
-   *  the first time; `rewrite` is the creator asking for the prompt to be written. */
   const prepareCoverScene = useCallback(async (rewrite = false) => {
     setCoverSceneBusy(true);
     try {
       if (rewrite) return await coverController.prepare({ rewrite: true });
       const document = editorDocumentRef.current;
-      // At the very start the playhead is just where it rests, not a choice of frame.
       const looking = tRef.current > 0.2 ? coverFrameAtTime(coverFrameRanges(document), tRef.current, document.canvas.fps) : null;
       return await coverController.open(looking);
     }
@@ -3298,16 +2814,10 @@ export function HyperframesWorkbench({
     try { if (!frames[0]) throw new Error('cover_source_unavailable'); return frames[0].blob; }
     finally { frames.forEach(frame => URL.revokeObjectURL(frame.url)); }
   }, [editorDocumentRef, coverFrames]);
-  /** The strip the cover's frame is chosen along. It is usable at once (its ranges are the
-   *  document's) and its pictures arrive one by one. They are keyframes near each spot, kept
-   *  inside the clip's own footage: the strip is for finding one's way, and the frame chosen is read
-   *  exactly when it is chosen. Exact pictures decoded seconds of footage each. */
   const loadCoverFrames = useCallback(async (onUpdate?: (data: CoverFrameStripData) => void, signal?: AbortSignal): Promise<CoverFrameStripData> => {
     const document = editorDocumentRef.current; const ranges = coverFrameRanges(document); const fps = document.canvas.fps;
     const durationSec = Math.max(0, ...ranges.map(range => range.endSec));
     const count = Math.min(24, Math.max(8, Math.ceil(durationSec / 5)));
-    // Read spread over the whole video first, then in between: a recording that is not on this
-    // device gives a picture about every second, and the strip is an overview after a handful.
     const anchors = overviewOrder(count).map(i => coverFrameAtTime(ranges, Math.max(0, durationSec - 1 / fps) * i / Math.max(1, count - 1), fps)).filter((frame): frame is CoverSourceFrame => !!frame);
     const grouped = new Map<string, CoverSourceFrame[]>();
     for (const frame of anchors) grouped.set(frame.assetId, [...(grouped.get(frame.assetId) ?? []), frame]);
@@ -3352,11 +2862,11 @@ export function HyperframesWorkbench({
       await applyProjectCover(cover, {
         load: async (url) => projectCoverThumbnail((await materializeRemoteMedia(url, { name: 'cover.png', type: 'image/png' })).file),
         save: (blob, sig) => coverWriteQueue.write(blob, sig),
-        current: () => !displacedRef.current && projectOutputs.outputsRef.current.active.id === outputId,
+        current: () => projectOutputs.outputsRef.current.active.id === outputId,
         document: () => editorDocumentRef.current,
         commit: (document) => {
           const result = committer.commit({ op: 'document.replace', input: { document } }, { origin: 'user' });
-          if (result.ok) { coverTransactionId = projectSyncRef.current?.pendingTransactions.at(-1)?.id; coverThumbRef.current = cover.url; saveCoverThumb(projectId, cover.url); }
+          if (result.ok) { coverTransactionId = projectSyncRef.current?.pendingTransactions.at(-1)?.id; coverThumbRef.current = cover.url; }
           return result.ok;
         },
         persist: () => persistProjectCover(projectSyncRef.current, coverTransactionId, cover, () => editorDocumentRef.current),
@@ -3367,8 +2877,6 @@ export function HyperframesWorkbench({
       setCoverApplying(false);
     }
   }, [committer, coverWriteQueue, projectId, projectOutputs.outputsRef, editorDocumentRef]);
-  /** A frame of the video as the cover, nothing generated: read at full size, kept where covers are
-   *  kept, then applied the way a generated cover is. */
   const applyCoverFrame = useCallback(async (frame: CoverSourceFrame): Promise<ProjectCover> => {
     if (!retainedCoverFrame(editorDocumentRef.current, frame)) throw new Error('cover_image_unavailable');
     const frames = await coverFrames(frame.assetId, [frame.sourceSec], { width: 1920, quality: 0.92 }).catch((cause) => { throw new Error('cover_image_unavailable', { cause }); });
@@ -3386,7 +2894,6 @@ export function HyperframesWorkbench({
     const chosen = projectCover;
     if (chosen) {
       coverThumbRef.current = chosen.url;
-      saveCoverThumb(projectId, chosen.url);
       let alive = true;
       if (chosen.url !== coverCloudPushedSigRef.current && !coverApplyingRef.current) {
         void materializeRemoteMedia(chosen.url, { name: 'cover.png', type: 'image/png' }).then(async ({ file }) => {
@@ -3396,13 +2903,9 @@ export function HyperframesWorkbench({
       }
       return () => { alive = false; };
     }
-    // A cover describes the current deliverable, not the reusable source kept in the media
-    // library. Removing the final timeline video must therefore clear the cover even though
-    // videoFile intentionally remains available for inserting again later.
     if (!hasCoverVisual) {
       if (!bootDataReady) return;
       coverThumbRef.current = null;
-      saveCoverThumb(projectId, null);
       scheduleCoverCloudPush(null, null);
       return;
     }
@@ -3425,7 +2928,6 @@ export function HyperframesWorkbench({
       const drawH = mediaHeight * scale;
       cv.getContext("2d")!.drawImage(media, (w - drawW) / 2, (h - drawH) / 2, drawW, drawH);
       coverThumbRef.current = cv.toDataURL("image/jpeg", 0.8);
-      saveCoverThumb(projectId, coverThumbRef.current);
       const sig = coverThumbRef.current;
       cv.toBlob((blob) => {
         if (blob) scheduleCoverCloudPush(blob, sig);
@@ -3463,7 +2965,6 @@ export function HyperframesWorkbench({
         drawCover(video, video.videoWidth, video.videoHeight);
         video.removeAttribute("src");
       } catch {
-        /* the cover is a bonus, a failed grab doesn't block saving */
       } finally {
         if (objectUrl) URL.revokeObjectURL(objectUrl);
       }
@@ -3472,51 +2973,6 @@ export function HyperframesWorkbench({
       alive = false;
     };
   }, [bootDataReady, coverVisual, editorDocument.canvas.height, editorDocument.canvas.width, hasCoverVisual, projectId, videoFile, projectCover, scheduleCoverCloudPush, editorDocumentRef]);
-  // Autosave runs regardless (pure side effect: debounced draft write); the toolbar no longer shows a "project/saved" time
-  // videoSigRef first: in the missing-media state (no File on this device) the draft's sig anchor
-  // must survive autosave — writing null would wipe the cloud row's reconnect anchor.
-  // Persist-side comp: derived caption blocks are STRIPPED (transcript + captionStyle.on carry the
-  // caption state); only strippable when a transcript exists to re-derive from. The draft also carries
-  // the transcripts so a zero-backend reopen (OSS shell / offline) can re-derive the caption layer.
-  const canDeriveCaptions =
-    (asrSentences?.length ?? 0) > 0 || Object.keys(clipAsr).length > 0;
-  const compForSave = useMemo(
-    () => stripDerivedCaptions(comp, canDeriveCaptions),
-    [comp, canDeriveCaptions],
-  );
-  const documentForSave = useMemo(
-    () => persistableDocument(canDeriveCaptions),
-    // Context-only changes must rebuild the embedded V2 transcripts/plan/asset locators too.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      persistableDocument,
-      compForSave,
-      editorDocument,
-      asrSentences,
-      clipAsr,
-      cloudMediaRev,
-      localAssetIndexRev,
-      videoFile,
-    ],
-  );
-  useDraftAutosave(
-    compForSave,
-    videoSigRef.current ?? (videoFile ? fileSig(videoFile) : null),
-    projectId,
-    documentForSave,
-    coverThumbRef,
-    () => ({
-      schemaVersion: STUDIO_PROJECT_CONTEXT_SCHEMA_VERSION,
-      outputs: projectOutputs.outputsRef.current,
-      ...(localAssetIndexKnownRef.current
-        ? { localAssets: persistedLocalAssets() }
-        : {}),
-    }),
-    projectOutputs.outputs,
-  );
-
-  // autofit: preview measures each block's overflow → write back Block.fitScale (for export), and push hf:fit to the
-  // active buffer to apply live (fitScale isn't in the preview doc, so the write-back doesn't trigger a rebuild — see the assembled comment)
   const applyFits = useCallback(
     (fits: Record<string, number>) => {
       const updates = compRef.current.blocks.flatMap(
@@ -3534,12 +2990,10 @@ export function HyperframesWorkbench({
     [patchOverlays, postPreview],
   );
 
-  /* ---------- Block source editor: the stage is the live preview; only "Apply" commits, close/switch-away reverts ---------- */
   const stopCodeLoop = () => {
     loopRangeRef.current = null;
     setCodeLoop(false);
   };
-  /** Settle the uncommitted draft: restore to baseline. Only act if the block's current content is still our last pushed draft (not changed by a side channel like chat). */
   const revertCodeDraft = () => {
     const orig = codeOrigRef.current;
     const last = codeDraftRef.current;
@@ -3564,15 +3018,14 @@ export function HyperframesWorkbench({
       },
     ]);
   };
-  /** The single entry for contextual tool panels: open/switch/close all go through here — leaving code settles the draft first.
-   *  Docking semantics: a panel takes the whole rail column — expand
-   *  if collapsed; auto-collapse on close if it was expanded only for the panel. */
   const setFloatWin = (requested: FloatKind | null) => {
-    if (requested === "script" || requested === "captions") {
-      setEditingMode("captions");
-      return;
+    const transcript = requested === "script" || requested === "captions";
+    if (transcript) {
+      setCaptionSection("script");
+      setLibTab("caption-style");
+      setLibCollapsed(false);
     }
-    const next = requested;
+    const next = transcript ? null : requested;
     const prev = floatWinRef.current;
     if (prev === next) return;
     if (prev === "code") {
@@ -3589,33 +3042,22 @@ export function HyperframesWorkbench({
     floatWinRef.current = next;
     setFloatWinRaw(next);
   };
-  // Selecting a bespoke component opens its inspector, the way a native text block opens the text panel.
   useEffect(() => {
     if (selectedCustomBlockId) {
       setFloatWin("props");
       setLibCollapsed(false);
-    } else if (floatWinRef.current === "props") {
+    } else if (selectedDisplayTextBlockId) {
+      setFloatWin("text");
+      setLibCollapsed(false);
+    } else if (floatWinRef.current === "props" || floatWinRef.current === "text") {
       setFloatWin(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCustomBlockId]);
-  useEffect(() => {
-    if (!selectedDisplayTextBlockId) return;
-    setFloatWin(null);
-    setLibTab("text");
-    setLibCollapsed(false);
-    // Re-open only when the selected text block changes; setFloatWin intentionally owns
-    // contextual-panel settlement but is not stable across renders.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDisplayTextBlockId]);
-  // The source-editor entry is removed (per user 2026-07-17; edit components via "AI edit"/chat). The panel machinery
-  // (FloatKind 'code'/ElementSourceEditor/draft settlement) is kept; to restore the entry later: set the baseline
-  // codeOrigRef + setCodeBlockId(id) + setFloatWin('code'), and pin the playhead to a stable frame.
+  }, [selectedCustomBlockId, selectedDisplayTextBlockId]);
   const { openChat, restoreChatAfterTimelineFramePick } = useStableCallbacks({
     openChat: () => {
       timelineFramePickAutoClosedChatRef.current = false;
       setTimelineFramePickActive(false);
-      setEditingMode("chat");
     },
     restoreChatAfterTimelineFramePick: () => {
       setTimelineFramePickActive(false);
@@ -3624,32 +3066,19 @@ export function HyperframesWorkbench({
       openChat();
     },
   });
-  /** Open a tool panel (docked in the full asset rail column). The anchor param is kept for signature compatibility
-   *  across entries but no longer used for positioning after docking; clicking outside doesn't close it (a docked
-   *  panel is a persistent region, not a popover) — toggling is on the trigger button itself. */
   const openFloatAt = (kind: FloatKind, _anchor?: DOMRect | null) => {
     setFloatWin(kind);
   };
-  /** Generation has ONE entry: the chat. Arm the intent (kind + parameters) in the composer; the
-   * agent runs the generation tool and the output lands in the project media directory. */
   const openGeneration = (type: GenType = "image", prompt?: string) => {
     openChat();
     chatRef.current?.beginGeneration(type, prompt);
   };
-  // The person panel depends on a selected shot (its entry is disabled without one): if the selection is lost while open → just close it
-  useEffect(() => {
-    if (floatWin === "person" && !selectedShotId) setFloatWin(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [floatWin, selectedShotId]);
-  // The framing panel doesn't auto-open on selection; it opens from the selected video's border toolbar.
-  // Close it if the corresponding shot selection is cleared.
   useEffect(() => {
     if (!selectedShotId && !selectedVisualClipId && floatWin === "shot")
       setFloatWin(null);
-    if (!selectedVisualClipId && floatWin === "layout") setFloatWin(null);
+    if (!selectedVisualClipId && (floatWin === "layout" || floatWin === "color")) setFloatWin(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedShotId, selectedVisualClipId, floatWin]);
-  /** Open framing settings from the selected video's canvas-border toolbar. */
   const openShotSettings = (sid: string) => {
     const media = editorDocumentRef.current.timeline.tracks.some(
       (track) =>
@@ -3661,9 +3090,6 @@ export function HyperframesWorkbench({
     else selectShot(sid);
     setFloatWin("shot");
   };
-  /** The cut the transition panel is anchored to (final seconds; opened from the timeline boundary hotspot). */
-  /** Transition lane: items placed by time (no cut needed). Selecting one targets the Transitions
-   *  panel at it; with nothing selected a panel pick lands at the playhead. */
   const [selectedTransitionId, setSelectedTransitionId] = useState<string | null>(null);
   const selectedTransitionIdRef = useRef(selectedTransitionId);
   selectedTransitionIdRef.current = selectedTransitionId;
@@ -3687,8 +3113,6 @@ export function HyperframesWorkbench({
     if (!result.ok) toast.error(editorErrorMessage(result.error));
     return result.ok;
   };
-  /** A panel pick lands on the spine cut nearest the playhead, centred on it; a transition already
-   *  on that cut is replaced. */
   const pickTransition = (effect: CutTransitionEffect, direction?: TransitionDirection) => {
     const document = editorDocumentRef.current;
     const fps = document.canvas.fps;
@@ -3708,7 +3132,10 @@ export function HyperframesWorkbench({
     const startFrame = placed.kind === "insert"
       ? placed.startFrame
       : placed.timing?.startFrame ?? document.timeline.transitions?.find((transition) => transition.id === id)?.startFrame;
-    if (!playing && startFrame !== undefined) applyT(startFrame / fps);
+    if (startFrame === undefined) return;
+    setPlaying(false);
+    applyT(startFrame / fps);
+    locateTimeline(true);
   };
   const timelineTransitions = useMemo((): TimelineTransitionItem[] => {
     const fps = editorDocument.canvas.fps;
@@ -3727,7 +3154,6 @@ export function HyperframesWorkbench({
   }, [editorDocument]);
   const changeTransitionTiming = (id: string, next: { startSec: number; durationSec: number }) => {
     const fps = editorDocumentRef.current.canvas.fps;
-    // Round both edges, not the length: a window centred on a cut stays centred in frames.
     const startFrame = Math.max(0, Math.round(next.startSec * fps));
     const endFrame = Math.round((next.startSec + next.durationSec) * fps);
     commitTransition({ type: "transitions.patch", id, patch: { startFrame, durationFrames: Math.max(1, endFrame - startFrame) } });
@@ -3738,7 +3164,6 @@ export function HyperframesWorkbench({
     if (commitTransition({ type: "transitions.remove", ids: [id] })) setSelectedTransitionId(null);
     return true;
   };
-  // The media-anim panel depends on "a selected, filled media block": if selection is lost / switched to another block → auto-close back to chat
   useEffect(() => {
     if (floatWin !== "anim") return;
     const b = selectedId
@@ -3750,7 +3175,6 @@ export function HyperframesWorkbench({
       !!(b.slots.media as { url?: string } | undefined)?.url;
     if (!ok) setFloatWin(null);
   }, [floatWin, selectedId]);
-  /** Write back media block animation (enter/exit/duration; enter defaults to fade, matching the render side). */
   const setBlockAnim = (
     bid: string,
     patch: Partial<{ enter: string; exit: string; dur: number }>,
@@ -3760,7 +3184,6 @@ export function HyperframesWorkbench({
     );
     if (!block) return null;
     const anim = {
-      enter: "fade",
       ...((block.slots.anim ?? {}) as object),
       ...patch,
     } as { enter?: string; exit?: string; dur?: number };
@@ -3779,8 +3202,6 @@ export function HyperframesWorkbench({
       ], { coalesce: `anim:${bid}:${Object.keys(patch).join(",")}` })
     )
       return null;
-    // Install the persisted timeline before the one-shot preview. This keeps the media node
-    // alive and prevents the zero-delay composition patch from replacing it mid-animation.
     const timelineBody = renderBlock(nextBlock).timelineBody;
     postPreview({
       type: "hf:blockTimeline",
@@ -3790,7 +3211,6 @@ export function HyperframesWorkbench({
     mediaTimelineEchoRef.current.set(bid, timelineBody);
     return anim;
   };
-  /** Push the draft live to the stage (the editor already passed the hard-lint error gate). */
   const handleCodeDraft = (id: string, draft: SourceDraft) => {
     if (genIdsRef.current.has(id)) return;
     codeDraftRef.current = draft;
@@ -3804,17 +3224,11 @@ export function HyperframesWorkbench({
       },
     ]);
   };
-  /** Slots for a source-editor draft: the draft's markup and timeline over the block's other slots
-   *  (authored duration, display font), with tuned property values kept only where the new markup
-   *  still declares the key. */
   const sourceDraftSlots = (id: string, draft: SourceDraft): Record<string, unknown> => {
     const block = compRef.current.blocks.find((x) => x.id === id);
     const { props, ...rest } = block?.slots ?? {};
-    // Source editing changes markup/timeline, not the properties schema — keep the existing schema
-    // (it rides along in `rest`) and prune the tuned values against it.
     return { ...rest, innerHtml: draft.innerHtml, timelineBody: draft.timelineBody, ...componentPropsCarry(block ? blockPropsSchema(block) : undefined, props) };
   };
-  /** Commit: write back + advance the baseline to the applied state (closing after this no longer reverts). */
   const handleCodeApply = (id: string, draft: SourceDraft) => {
     if (genIdsRef.current.has(id)) {
       toast.info(t("workbench.elementGeneratingApplyAfter"));
@@ -3828,7 +3242,6 @@ export function HyperframesWorkbench({
     };
     codeDraftRef.current = null;
   };
-  /** In-editor "AI edit": run compose with the current draft as the base (includes the lint-fix loop), holding the generation lock. */
   const runCodeAi = async (
     b: Block,
     instruction: string,
@@ -3872,7 +3285,6 @@ export function HyperframesWorkbench({
       markGenerating([b.id], false);
     }
   };
-  /** "Loop preview": repeatedly play the block's time window, for tuning animation. */
   const toggleCodeLoop = (on: boolean) => {
     const b = codeBlockId
       ? compRef.current.blocks.find((x) => x.id === codeBlockId)
@@ -3893,13 +3305,11 @@ export function HyperframesWorkbench({
     playhead.set(start);
     setT(start);
     if (playingRef.current) postPreview({ type: "hf:play", t: start });
-    else setPlaying(true); // the play effect starts from tRef
+    else setPlaying(true);
   };
 
-  // Listen to the iframe bridge: select → select block; edit → in-place write-back to slot; fit → autofit scale factor; clock → playback clock
   useEffect(() => {
     function onMsg(e: PreviewMessageEvent) {
-      // Only the two preview stages reach this handler; the check still tells the on-screen stage from the one being prepared
       const fromActive =
         e.source === stageHostsRef.current[bufsRef.current.active]?.contentWindow;
       const fromBack =
@@ -3932,18 +3342,14 @@ export function HyperframesWorkbench({
         rect?: { x: number; y: number; w: number; h: number };
       } | null;
       if (!d || d.source !== "hf") return;
-      // fit is accepted from both buffers (the background buffer measures the new content); interaction/position only from the active buffer
       if (d.type === "fit" && d.fits) {
         applyFits(d.fits);
         return;
       }
-      // In-place patched node finished loading its media → clear the block's loading badge
-      // (the buffer-swap clear never fires for in-place patches)
       if (d.type === "hf:mediaReady" && d.blockId) {
         setMediaBusyPhase(String(d.blockId), null);
         return;
       }
-      // Measured caption-line rect (hf:measure reply): the selection box uses it to hug the real caption area
       if (d.type === "measure" && fromActive && d.rect) {
         if (d.sub)
           setCapSubMeasure({
@@ -3959,17 +3365,12 @@ export function HyperframesWorkbench({
           });
         return;
       }
-      // pong accepted from both buffers: the background buffer's swap-handshake reply + the active buffer's playback-probe evidence
       if (d.type === "pong") {
         const st = switchPingRef.current;
         if (st && d.nonce === st.nonce && fromBack) {
-          // Target doc confirmed live. Do not swap yet: its video canvas is still untouched. Prime
-          // the current picture into this exact buffer, then debut it on successful frame delivery.
           switchPingRef.current = null;
           if (st.timer) clearTimeout(st.timer);
           const { idx, doc } = st;
-          // The in-page stage answers within a microtask, so a second delivery can arrive before
-          // React has re-rendered the buffer state: commit exactly once per handshake.
           let committed = false;
           const commitSwitch = () => {
             if (
@@ -3981,14 +3382,12 @@ export function HyperframesWorkbench({
             committed = true;
             switchDoneDocRef.current = doc;
             try {
-              // teardown (includes pause): the old doc immediately releases media loads/decoder sessions, doesn't wait for async GC after srcdoc is cleared
               stageHostsRef.current[
                 bufsRef.current.active
               ]?.contentWindow?.postMessage({ type: "hf:teardown" }, "*");
             } catch {
-              /* ignore */
             }
-            pendingSwitchRef.current = false; // swap settled: in-place patch path resumes
+            pendingSwitchRef.current = false;
             setRebuilding(false);
             setPendingInsert(null);
             console.info("[studio] buf switch", {
@@ -4004,18 +3403,12 @@ export function HyperframesWorkbench({
               revs[cleared] += 1;
               return { ...s, docs, active: idx, revs };
             });
-            // Replay the alignment now that the pong PROVED this doc listens: the load-time hf:seek can hit a
-            // deaf half-loaded doc (the known pit) and vanish — a paused boot then leaves caption timelines at
-            // their initial hidden state (main segments gsap-hidden, sub line visible) until the first
-            // hover/play seek (user-reported: captions missing after refresh until mousing over the timeline).
             const w = stageHostsRef.current[idx]?.contentWindow;
             try {
               w?.postMessage({ type: "hf:seek", t: tRef.current }, "*");
-              // Re-assembly interrupted playback (e.g. AI edited a block) → resume from the current playhead
               if (playingRef.current)
                 w?.postMessage({ type: "hf:play", t: tRef.current }, "*");
             } catch {
-              /* ignore */
             }
           };
           const prime = {
@@ -4041,8 +3434,6 @@ export function HyperframesWorkbench({
               prime.timer = setTimeout(requestPrime, 300);
               return;
             }
-            // Preserve the old complete frame instead of revealing an unprimed canvas. A later
-            // document change starts a fresh generation; this one has already failed ten seeks.
             previewFramePrimeRef.current = null;
             pendingSwitchRef.current = false;
             setRebuilding(false);
@@ -4054,11 +3445,6 @@ export function HyperframesWorkbench({
           };
           requestPrime();
         } else if (d.nonce === "boot" && fromBack) {
-          // Runtime boot beacon (scripts parsed, gsap loaded, listener installed): start the swap handshake
-          // NOW instead of waiting for the iframe load event. The load event waits for every eager media
-          // image in the doc, which kept "updating…" stuck on image-heavy comps and re-requested all
-          // thumbnails before the swap could settle. The ping handshake still proves liveness before swap;
-          // images that are still loading just pop in after.
           const idx = bufsRef.current.active === 0 ? 1 : 0;
           if (!switchPingRef.current && bufsRef.current.docs[idx]) {
             alignBackground(idx);
@@ -4067,94 +3453,15 @@ export function HyperframesWorkbench({
         }
         return;
       }
-      // Person matte: the iframe requests the pre-budgeted mask by **source time** (the track is computed in full when enabled).
-      // Answered from both buffers (the background buffer starts requesting during warm-up, so the person doesn't flash
-      // blank at the swap); if the track isn't ready return null and the iframe side backs off and re-asks. webp is
-      // decoded on demand to an ImageBitmap and transferred, keeping only the compressed form in memory.
-      if (d.type === "personMaskAt") {
-        const src = e.source as { postMessage(message: unknown, targetOrigin?: string, transfer?: Transferable[]): void } | null;
-        if (!src) return;
-        const t = typeof d.t === "number" ? d.t : 0;
-        // Multi-source: the iframe reports "which main-track element + its source file's time"; fetch the track by source, decide the segment by that source's shot toggle
-        const elKey = typeof d.el === "string" ? d.el : "main";
-        const shots = compRef.current.shots ?? [];
-        let trackKey = "main";
-        let inOn = false;
-        if (elKey === "main") {
-          inOn = shots.some(
-            (s) =>
-              !s.src &&
-              s.personMatte &&
-              t >= s.srcStart - 0.05 &&
-              t < s.srcEnd + 0.05,
-          );
-        } else {
-          const sh = shots.find((s) => `clip_${s.id}` === elKey);
-          trackKey = sh?.src ?? "";
-          inOn =
-            !!sh?.personMatte &&
-            !!sh &&
-            t >= sh.srcStart - 0.05 &&
-            t < sh.srcEnd + 0.05;
-        }
-        const track = matteTrackRef.current.get(trackKey);
-        if (!inOn || !track?.length) {
-          try {
-            src.postMessage({ type: "hf:personMask", mask: null }, "*");
-          } catch {
-            /* ignore */
-          }
-          return;
-        }
-        let lo = 0;
-        let hi = track.length - 1;
-        while (lo < hi) {
-          const mid = (lo + hi + 1) >> 1;
-          if (track[mid]!.t <= t) lo = mid;
-          else hi = mid - 1;
-        }
-        const cand = track[lo]!;
-        const next = track[lo + 1];
-        const pick =
-          next && Math.abs(next.t - t) < Math.abs(cand.t - t) ? next : cand;
-        // If the nearest frame is too far (this segment has matte on but isn't fully budgeted yet) return empty too, don't substitute another segment's mask
-        if (Math.abs(pick.t - t) > 2 / MATTE_FPS) {
-          try {
-            src.postMessage({ type: "hf:personMask", mask: null }, "*");
-          } catch {
-            /* ignore */
-          }
-          return;
-        }
-        createImageBitmap(pick.blob).then(
-          (mask) => {
-            try {
-              src.postMessage({ type: "hf:personMask", mask }, "*", [mask]);
-            } catch {
-              mask.close();
-            }
-          },
-          () => {
-            try {
-              src.postMessage({ type: "hf:personMask", mask: null }, "*");
-            } catch {
-              /* ignore */
-            }
-          },
-        );
-        return;
-      }
       if (!fromActive) return;
       if (d.type === "select") {
-        // Clicking a block during playback = wanting to edit it: pause first (clicking blank still only deselects, doesn't interrupt playback)
         if (d.blockId && playingRef.current) setPlaying(false);
-        setSelectedAudioId(null); // a click on the stage is "somewhere else" for the audio lane, hit or miss
+        setSelectedAudioId(null);
         setSelectedId(d.blockId ?? null);
-        setCapSelPart(d.part === "sub" ? "sub" : "main"); // caption sub-target: main line / translation line each get their own handles
-        setImgSel(null); // if the same click hit an image, the imgSel message right after refills it
+        setCapSelPart(d.part === "sub" ? "sub" : "main");
+        setImgSel(null);
         if (d.blockId) setSelectedShotId(null);
         else {
-          // Clicking the video area (not a block) = select the shot at the playhead (per user); pure deselect only when there are no shots
           const c = compRef.current;
           const shots = c.shots ?? [];
           let cur: string | null = null;
@@ -4171,18 +3478,16 @@ export function HyperframesWorkbench({
                 break;
               }
             }
-            cur ??= shots[shots.length - 1]!.id; // playhead at the very end: count it as the last shot
+            cur ??= shots[shots.length - 1]!.id;
           }
           setSelectedShotId(cur);
         }
       } else if (d.type === "selectVisual" && typeof d.clipId === "string") {
-        // Native media lives outside the HTML block model. Select its V2 clip directly so the
-        // canvas placement shell edits the same box used by preview/export.
         if (playingRef.current) setPlaying(false);
         setSelectedVisualClipId(d.clipId);
-        setSelectedId(null);
         setSelectedShotIds(new Set());
         setSelectedShotIdRaw(null);
+        setSelectedId(null);
         setSelectedAudioId(null);
         setImgSel(null);
       } else if (
@@ -4191,28 +3496,23 @@ export function HyperframesWorkbench({
         typeof d.index === "number" &&
         d.rect
       ) {
-        // Image slots are only for custom blocks (LLM-generated components); media-slot block images use the block-level toolbar
         const b = compRef.current.blocks.find((x) => x.id === d.blockId);
         if (b && b.templateId === "custom" && !genIdsRef.current.has(b.id))
           setImgSel({ blockId: d.blockId, index: d.index, rect: d.rect });
       } else if (d.type === "edit" && d.blockId && d.key) {
-        iframeEditEchoRef.current.add(d.blockId); // in-place text edit: active doc is already current, this block's slots commit can skip the rebuild
+        iframeEditEchoRef.current.add(d.blockId);
         setSlot(d.blockId, d.key, d.value ?? "");
       } else if (d.type === "boxDragStart" && d.blockId) {
-        // Drag baseline snapshot (the move itself is a translate inside the iframe, zero React re-render; this only records the start point for commit).
-        // Don't commit for a block that's generating (its box was already snapshotted to the worker, a drag would be overwritten by the result).
         const b = compRef.current.blocks.find((x) => x.id === d.blockId);
         boxDragRef.current =
           b?.box && !genIdsRef.current.has(b.id)
             ? { id: b.id, box: b.box }
             : null;
-        setImgSel(null); // once the block moves the image rect is stale — hide the image toolbar, re-show on click
-        setGuideVis(false, false); // if the previous drag was interrupted by a doc rebuild, clear the guides here as a fallback
-        dragCursorRef.current = ""; // body/grip drag doesn't mount the shield: the capture element is resident (in-iframe block / toolbar grip), events aren't lost
+        setImgSel(null);
+        setGuideVis(false, false);
+        dragCursorRef.current = "";
         setBodyDragging(!!boxDragRef.current);
       } else if (d.type === "boxDrag") {
-        // Zero setState during drag: guides/ghost/toolbar all write DOM directly (React doesn't write back unchanged
-        // style props, so they aren't clobbered; on commit React recomputes with the same toolbarXY, identical values → zero jump, zero re-render)
         setGuideVis(!!d.snapX, !!d.snapY);
         if (
           boxDragRef.current &&
@@ -4223,7 +3523,7 @@ export function HyperframesWorkbench({
           const c = compRef.current;
           const gx = st.box.x + d.dx / c.width;
           const gy = st.box.y + d.dy / c.height;
-          setGhostRect({ x: gx, y: gy, w: st.box.w, h: st.box.h }); // body-drag ghost: content stays, the dashed box follows the pointer
+          setGhostRect({ x: gx, y: gy, w: st.box.w, h: st.box.h });
           if (toolbarRef.current) {
             const p = toolbarXY({ ...st.box, x: gx, y: gy });
             toolbarRef.current.style.left = `${p.left}px`;
@@ -4231,8 +3531,6 @@ export function HyperframesWorkbench({
           }
         }
       } else if (d.type === "boxDragEnd") {
-        // One-shot commit: baseline + iframe's final (snapped) displacement → translate the whole block (box and contentBox move together).
-        // No boundary clamping: blocks may be dragged off-canvas, the out-of-bounds part is cut by canvas overflow (per user)
         const st = boxDragRef.current;
         if (
           st &&
@@ -4261,10 +3559,8 @@ export function HyperframesWorkbench({
         setGhostRect(null);
         setBodyDragging(false);
       } else if (d.type === "playBlocked") {
-        // Browser refused to start playback (autoplay permission/decode issue): must be visible, this was once the silent culprit of "playhead moves but frame freezes"
         console.warn("[studio] video play() rejected by the browser", d);
       } else if (d.type === "key" && typeof d.key === "string") {
-        // Shortcut forwarded from the iframe (separate focus context) → replayed as a window keydown, goes through the unified shortcut handler
         window.dispatchEvent(
           new KeyboardEvent("keydown", {
             key: d.key,
@@ -4275,9 +3571,7 @@ export function HyperframesWorkbench({
           }),
         );
       } else if (d.type === "clock" && typeof d.t === "number") {
-        // Self-driven playback position reported by the iframe (after canvas-ization the parent is the sole clock; this path is only still used by the source editor's loop preview)
         if (playingRef.current) {
-          // Source editor "loop preview": past the block's time-window end → jump back to start and replay (one-shot command, self-drive continues)
           const lr = loopRangeRef.current;
           if (lr && d.t >= lr.end - 0.03) {
             tRef.current = lr.start;
@@ -4292,7 +3586,6 @@ export function HyperframesWorkbench({
       } else if (d.type === "ended") {
         const lr = loopRangeRef.current;
         if (lr && playingRef.current) {
-          // Loop window at the very end of the final cut: treat ended as a loop point too
           tRef.current = lr.start;
           playhead.set(lr.start);
           postPreview({ type: "hf:play", t: lr.start });
@@ -4312,7 +3605,6 @@ export function HyperframesWorkbench({
     };
   }, [setSlot, applyFits, postPreview, toolbarXY]);
 
-  // Safe-zone debug: when enabled, run one live detection on the **current frame** whenever the playhead settles (debounced; frequent t changes during playback auto-skip until it stops)
   useEffect(() => {
     if (!showGeom || !videoFile) {
       setLiveGeom(null);
@@ -4332,9 +3624,6 @@ export function HyperframesWorkbench({
     };
   }, [showGeom, videoFile, tSec]);
 
-  /** Block id force-shown in edit mode: when a component/media block is selected, force-show its animation end state;
-   *  captions (which have their own capEdit force-show) and transitions (to-tween base state = invisible, force-show
-   *  is meaningless) opt out → null = show per timeline state. */
   const focusIdOf = useCallback((id: string | null) => {
     if (!id) return null;
     const b = compRef.current.blocks.find((x) => x.id === id);
@@ -4342,40 +3631,29 @@ export function HyperframesWorkbench({
     const k = blockKind(b);
     return k === "caption" || k === "transition" ? null : id;
   }, []);
-  // Selection change (timeline click / canvas click / agent focus) → sync iframe highlight + **select means visible**:
-  // the "select = force-show" mechanism is retired (root-cause fixed per user 2026-07-13) — runtime reverse-reconstruction
-  // of the "settled state" fights every initial-state style in generated code (inline tl.from / CSS-rule base + tl.to /
-  // inline transform combos, observed three in a row) — a whack-a-mole you can't win. Instead: when a selected block
-  // hasn't entered/settled or has already exited at the current playhead, move the playhead to its settled moment —
-  // the frame is the real playback render, zero special-casing for any animation style. If the block is already visible
-  // (clicked on canvas, playhead in its settled window) don't move the playhead; captions use the separate capEdit mechanism; don't move during playback.
   useEffect(() => {
     postPreview({ type: "hf:selectBlock", blockId: selectedId });
     if (!selectedId || playingRef.current) return;
-    if (!focusIdOf(selectedId)) return; // ignore captions/transitions
+    if (!focusIdOf(selectedId)) return;
     const b = compRef.current.blocks.find((x) => x.id === selectedId);
     if (!b) return;
     const settle = Math.min(
       Math.max(0.45, b.durationSec * 0.2),
       Math.max(0.01, b.durationSec - 0.06),
-    ); // same as seekBlockSettled
+    );
     const t = tRef.current;
     if (t < b.startSec + settle - 1e-3 || t >= b.startSec + b.durationSec)
       applyT(b.startSec + settle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, bufs.active, postPreview, focusIdOf]);
 
-  // After a buffer swap: if focus is still on the retired background buffer, the keyboard feeds a dead doc (bridge
-  // forwarding is dropped by fromActive → shortcuts all fail, observed: seek/space unresponsive) — hand focus to the new active buffer
   useEffect(() => {
     const act = stageHostsRef.current[bufs.active];
     const other = stageHostsRef.current[bufs.active === 0 ? 1 : 0];
     if (act && other && document.activeElement === other.element) act.focus();
-    // The new doc's #vidEl canvas is empty: push the current frame right after the swap (during playback the next frame arrives naturally)
     videoEngineRef.current?.refresh();
   }, [bufs.active]);
 
-  // Buffer swap done = new media debuted with the new doc → clear all "loading" badges (the upload phase is cleared by each flow)
   useEffect(() => {
     setMediaBusy((m) => {
       const entries = Object.entries(m).filter(([, p]) => p !== "swap");
@@ -4385,13 +3663,7 @@ export function HyperframesWorkbench({
     });
   }, [bufs.active]);
 
-  // Global shortcuts (editor muscle memory): Space play/pause · arrow keys nudge the selected block's position (with
-  // no selected block, ←→ steps the playhead) · Delete/Backspace deletes the selected block or scene · Escape closes
-  // the source panel / deselects. All yield when the cursor is in an input/editable area; don't intercept Enter: focus
-  // often sits on a toolbar button, and Enter would do "button trigger + block delete" together, making blocks vanish.
-  // deleteSelection etc. read the latest per-render closures via keysRef.
   const keysRef = useRef<{
-    /** Delete whatever is selected; false when nothing deletable is. */
     deleteSelection: () => boolean;
     closeCode: () => void;
     closeFloat: () => void;
@@ -4408,8 +3680,6 @@ export function HyperframesWorkbench({
     redo: () => {},
     floatWin: null,
   });
-  // Audible media must begin inside the click/keydown activation itself. Deferring the first
-  // video.play() to the React effect loses browser user activation on stricter autoplay policies.
   const beginPlayback = useCallback(() => {
     if (tRef.current >= duration - 0.02) {
       tRef.current = 0;
@@ -4421,9 +3691,6 @@ export function HyperframesWorkbench({
   }, [duration, postPreview]);
   const togglePlaybackFromUserGesture = useCallback(() => {
     if (playingRef.current) {
-      // Close the async clock-message window immediately. setPlaying(false) does not update the
-      // ref until React renders, so a queued iframe clock could otherwise rewind the playhead after
-      // the user had already paused.
       playingRef.current = false;
       videoEngineRef.current?.pause();
       postPreview({ type: "hf:pause" });
@@ -4436,9 +3703,7 @@ export function HyperframesWorkbench({
   }, [beginPlayback, postPreview]);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (workflowOpenRef.current) return;
-      if (sceneModeRef.current && ['Delete', 'Backspace', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
-      // The preview stage is a shadow tree: an in-place text edit inside it shows up here as the host.
+      if (surfaces.awayRef.current) return;
       let el = document.activeElement as HTMLElement | null;
       while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement as HTMLElement;
       const typing =
@@ -4458,11 +3723,11 @@ export function HyperframesWorkbench({
         }
         if (typing) return;
         if (keysRef.current.floatWin === "code") {
-          keysRef.current.closeCode(); // source panel open: close it first (revert unapplied draft), keep selection
+          keysRef.current.closeCode();
           return;
         }
         if (keysRef.current.floatWin) {
-          keysRef.current.closeFloat(); // any panel: Esc closes it first, keep selection
+          keysRef.current.closeFloat();
           return;
         }
         setSelectedId(null);
@@ -4470,7 +3735,6 @@ export function HyperframesWorkbench({
         setSelectedVisualClipId(null);
         return;
       }
-      // ⌘Z/Ctrl+Z: undo (operations with snapshots — trims, script cuts, block deletes, panel inserts, etc.); ⇧⌘Z: redo
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
@@ -4484,7 +3748,6 @@ export function HyperframesWorkbench({
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === " ") {
-        // Focus often sits on a button, so bare Space would re-trigger it — hijack uniformly to play/pause
         const c = compRef.current;
         if (!hasTimelineContent(c)) return;
         e.preventDefault();
@@ -4495,7 +3758,6 @@ export function HyperframesWorkbench({
         const id = selectedIdRef.current;
         const b = id ? compRef.current.blocks.find((x) => x.id === id) : null;
         if (b?.box && !genIdsRef.current.has(b.id)) {
-          // Nudge the selected block's position: 5px/step, Shift=20px (in comp px)
           e.preventDefault();
           const step = e.shiftKey ? 20 : 5;
           const dx =
@@ -4507,11 +3769,10 @@ export function HyperframesWorkbench({
           if (!dx && !dy) return;
           patchOverlays([
             { clipId: b.id, block: { box: shiftBox(b, dx, dy).box } },
-          ], { coalesce: `nudge:${b.id}` }); // a held arrow key repeats: one run is one step
+          ], { coalesce: `nudge:${b.id}` });
           return;
         }
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-          // No nudgeable selected block: ←→ steps the playhead (0.1s, Shift=1s); pause first during playback (stepping = wanting frame-by-frame)
           e.preventDefault();
           if (playingRef.current) setPlaying(false);
           const step =
@@ -4537,9 +3798,10 @@ export function HyperframesWorkbench({
     restoreChatAfterTimelineFramePick,
     togglePlaybackFromUserGesture,
   ]);
+  useEffect(() => {
+    if (surfaceAway && playingRef.current) togglePlaybackFromUserGesture();
+  }, [surfaceAway, togglePlaybackFromUserGesture]);
 
-  // Agent range-play sentinel (play {toSec}): auto-pause when the playhead reaches it. Cleared on ANY pause —
-  // a manual resume must not inherit an old stop point.
   const playStopAtRef = useRef<number | null>(null);
   useEffect(() => {
     if (!playing) {
@@ -4555,23 +3817,16 @@ export function HyperframesWorkbench({
     });
   }, [playing]);
 
-  // Playback (canvas render mode): **the parent engine is the sole clock** — decode elements are resident in the parent,
-  // not churned by doc rebuilds, so the whole "decode zombie / clock freeze / lost command" watchdog family retires with
-  // the root cause. The iframe receives only two things: hf:frame (video frame drawn into the #vidEl canvas) +
-  // hf:seekTimelines (overlay layers aligned per frame); hf:play/hf:pause are still sent — in-doc PiP media start/stop as usual (no self-driven clock under __parentClock).
   useEffect(() => {
     if (!playing) {
       videoEngineRef.current?.pause();
       postPreview({ type: "hf:pause" });
-      setT(tRef.current); // stopped: sync the coarse-grained t (for low-frequency consumers like debug overlay/liveGeom)
+      setT(tRef.current);
       return;
     }
-    // Button/Space starts the resident decoder synchronously inside the user gesture. Agent-driven
-    // playback has no such direct entry and starts here. Never restart an already-playing decoder.
     if (!videoEngineRef.current?.isPlaying) beginPlayback();
   }, [playing, beginPlayback, postPreview]);
 
-  /* ---------- Pick a local video (no upload, blob preview) + ASR ---------- */
   function activateNarrativeSourceRuntime(source: {
     file: File;
     url: string;
@@ -4581,34 +3836,27 @@ export function HyperframesWorkbench({
     objectUrlRef.current = source.url;
     if (!fileOrigin(source.file)) markFileOrigin(source.file, "pick");
     clipFilesRef.current.set(source.url, source.file);
-    // Retained only as a legacy panel cache for the last file picked by the user. Playback and
-    // source identity are driven exclusively by clip asset URLs.
     videoFileRef.current = source.file;
     setVideoFile(source.file);
     videoSigRef.current = source.sig;
   }
 
-  /** opts.asSig: a cloud-fetched File has a changed name/mtime so fileSig won't match the original sig — substitute the
-   *  original sig, otherwise the draft-reconnect check fails and it's wiped as a "new project" (OPFS persistence/cloud backup also use the original sig). */
   async function pickVideoFile(file: File, opts?: VideoPickOptions) {
-    if (
-      !file.type.startsWith("video/") &&
-      !/\.(mp4|mov|webm|m4v)$/i.test(file.name)
-    ) {
+    if (!file.type.startsWith("video/") && mediaKindOfName(file.name) !== "video") {
       toast.error(t("workbench.chooseVideoFile"));
       return;
     }
     const sig = opts?.asSig ?? await durableFileSig(file);
+    await studioProviders().localBytes.remember(file);
     setBusyImport(true);
     try {
       const p = await probeVideoFile(file);
       const dims = normalizeDims(p.width, p.height);
-      // Adding the first main-source clip to a graphics/audio-only edit is an insertion, not a
-      // project replacement. Preserve the work already built on the empty visual track.
       const preserveEmptyTrackEdit =
         !hasVideoTrackContent(compRef.current) &&
         hasTimelineContent(compRef.current);
       const url = URL.createObjectURL(file);
+      notePortraitSource(url, sig);
       activateNarrativeSourceRuntime({
         file,
         url,
@@ -4618,18 +3866,10 @@ export function HyperframesWorkbench({
 
       void saveLocalVideo(file, sig).then((stored) => {
         if (!stored) toast.info(t("workbench.localPersistenceUnavailable"));
-      }); // device cache: draft restore reopens instantly on this device
-      // Cloud rendezvous: the queue uploads in the background (content-addressed, duplicate = instant)
-      // so the project reopens on any device and offline agents can reach the bytes.
-      assetUploadQueue().enqueue({ projectId, sig, file, label: file.name });
+      });
 
       const dur = p.durationSec || 30;
       const pr = pendingRestoreRef.current;
-      // Swap video: clear media-analysis products so tools do not reuse observations from another source.
-      // NOT on a same-video draft-restore reconnect: V2 document hydration already restored the
-      // transcript, and wiping here would leave the captions/script panels empty while the timeline
-      // showed captions — the products belong to this very video, keep them (user hit this).
-      // reconnect: per-asset restore of the main source mid-session — same preserve semantics as a draft reconnect
       const currentPrimaryId =
         firstNarrativeAssetId(editorDocumentRef.current);
       const currentPrimarySig = currentPrimaryId
@@ -4650,10 +3890,7 @@ export function HyperframesWorkbench({
       }
       resetExport();
       if (sameVideoRestore) {
-        // Draft restore: re-picked the same original video — only reconnect the video, keep restored blocks/shots
         pendingRestoreRef.current = null;
-        // Reconnect only the source bytes. The draft's canvas may have been deliberately changed
-        // (set_canvas); restoring the source dimensions here used to silently erase that edit.
         const assetId =
           firstNarrativeAssetId(editorDocumentRef.current);
         if (assetId) rememberAssetUrl(assetId, url);
@@ -4661,11 +3898,7 @@ export function HyperframesWorkbench({
         if (successNotices.reconnected)
           toast.success(t("workbench.originalVideoReconnectedDraft"));
       } else {
-        if (pr) pendingRestoreRef.current = null; // picked a different video = give up reconnecting, treat as new project
-        // A real source swap keeps the historical "new edit" behavior; filling an empty track keeps
-        // graphics/audio and the canvas settings that the user established before importing footage.
-        // A swapped source starts from a blank document at the footage's size (an explicit
-        // replace, so the server starts there too); an empty track keeps the user's setup.
+        if (pr) pendingRestoreRef.current = null;
         const ops: DocumentOp[] = preserveEmptyTrackEdit
           ? []
           : [{ op: "document.replace", input: { document: emptyEditorDocumentV2({
@@ -4680,11 +3913,11 @@ export function HyperframesWorkbench({
             srcSig: sig,
             srcStart: 0,
             srcEnd: dur,
-            treatment: "full",
           },
           atSec: 0,
-          sourceWidth: dims.width,
-          sourceHeight: dims.height,
+          assetLabel: file.name,
+          sourceWidth: p.width,
+          sourceHeight: p.height,
           configureCanvas: !preserveEmptyTrackEdit,
           mode: "overwrite",
         } });
@@ -4720,8 +3953,6 @@ export function HyperframesWorkbench({
     }
   }
 
-  // Extract audio → upload → ASR (in-memory + persistent cache by file fingerprint, transcribe each video once)
-  // Current video metadata. Read the latest via ref.
   function currentVideo() {
     const c = compRef.current;
     const document = editorDocumentRef.current;
@@ -4750,7 +3981,7 @@ export function HyperframesWorkbench({
         const resolved = entry
           ? await resolveAssetBytes(entry, { projectId })
           : asset.locator.cloudKey
-            ? await studioProviders().vault.fetch(asset.locator.localSig, { cloudKey: asset.locator.cloudKey, label: asset.label })
+            ? await studioProviders().accountMedia.fetch(asset.locator.localSig, { cloudKey: asset.locator.cloudKey, label: asset.label })
             : null;
         if (resolved) return resolved;
       }
@@ -4769,7 +4000,6 @@ export function HyperframesWorkbench({
     [resolveAssetUrl],
   );
 
-  // Independent transcript and visual-analysis capabilities (in-flight deduped).
   const { stepAsr, refreshAsr, stepVisual } = useMediaAnalysis({
     videoFileRef,
     asrRef,
@@ -4782,7 +4012,6 @@ export function HyperframesWorkbench({
     currentVideo,
   });
 
-  // Debug hook: clear the visual-analysis cache + rerun (same video returns cache instantly by default; use this to re-measure analysis)
   async function rerunVisual() {
     if (!videoFile || !firstAssetDurationSec) {
       toast.error(t("common.uploadVideoFirst"));
@@ -4802,8 +4031,6 @@ export function HyperframesWorkbench({
     );
   }
 
-  /* ---------- Chat (streaming): a block is selected → edit it; none selected → AI creates a new component ---------- */
-  /** Reuse /api/studio/compose to generate/edit a custom block, returning the model's raw text (note + fences). */
   const composeBlockRaw = useCallback(
     async (
       seed: {
@@ -4822,16 +4049,15 @@ export function HyperframesWorkbench({
       onDelta?: (raw: string) => void,
       opts?: ComposeMode,
     ): Promise<string> => {
-      const script = asrSentences?.map((s) => s.text).join("") ?? ""; // full narration text as context
+      const script = asrSentences?.map((s) => s.text).join("") ?? "";
       const context: {
         script?: string;
         beats?: { text: string; start: number; end: number }[];
         neighbors?: string[];
       } = {};
       if (script) context.script = script;
-      if (seed.beats?.length) context.beats = seed.beats; // narration sentences within the block window (local time) → precise beat matching
-      if (seed.neighbors?.length) context.neighbors = seed.neighbors; // list of other components in the same video → anti-monotony (vary prototype/alignment/motion)
-      // Capabilities go through the provider (open-source split phase 2): the hosted shell = server LLM + billing; the OSS shell can swap the implementation or use BYO
+      if (seed.beats?.length) context.beats = seed.beats;
+      if (seed.neighbors?.length) context.neighbors = seed.neighbors;
       return studioProviders().composer.composeStream(
         {
           projectId,
@@ -4849,11 +4075,11 @@ export function HyperframesWorkbench({
           theme: compRef.current.theme,
           ...(compRef.current.palette
             ? { palette: compRef.current.palette }
-            : {}), // background-derived colors, so the LLM uses the real accent
+            : {}),
           ...(compRef.current.brand !== undefined
             ? { brandGraphics: compRef.current.brand ? brandGraphicsStyle(compRef.current.brand) : null }
-            : {}), // the project's brand graphics direct the look
-          lang: localeRef.current, // note (the human sentence in chat) uses the UI language
+            : {}),
+          lang: localeRef.current,
           ...(Object.keys(context).length ? { context } : {}),
           ...(opts?.kit
             ? {
@@ -4868,14 +4094,11 @@ export function HyperframesWorkbench({
     [asrSentences],
   );
 
-  /** Streamed text → the note visible on the card (prose before the first code fence; the contract is note-first, so it's what the model is currently saying). */
   const noteOf = (raw: string): string => {
     const i = raw.indexOf("```");
     return (i === -1 ? raw : raw.slice(0, i)).trim().slice(0, 120);
   };
 
-  /** New and edited components use the same source contract and one bounded runtime repair;
-   * typography/editability advice never starts another model call. */
   const composeBlockChecked = useCallback(
     async (
       seed: {
@@ -4894,8 +4117,6 @@ export function HyperframesWorkbench({
       onDelta?: (raw: string) => void,
       opts?: ComposeMode,
     ): Promise<ComposedBlock> => {
-      // Kit path: no lint round. The component's own schema is the gate and it never throws —
-      // there is no such thing as malformed markup to bounce back, only props that clamp.
       if (opts?.kit) {
         const raw = await composeBlockRaw(seed, instruction, onDelta, opts);
         const { choice, note, declined } = parseKitResponse(raw);
@@ -4907,7 +4128,6 @@ export function HyperframesWorkbench({
             note,
             kit: choice,
           };
-        // A deliberate null is an ANSWER — surface it and let the caller decide what a veto means.
         if (declined)
           return {
             innerHtml: seed.innerHtml,
@@ -4916,9 +4136,6 @@ export function HyperframesWorkbench({
             note,
             declined: true,
           };
-        // {"custom": true} — the moment deserves a graphic no component carries (built-ins are a
-        // library, not a cage): fall through to the free-form designer. Un-parseable output takes
-        // the same road as a plain hiccup. The lint loop below guards both.
       }
       const raw = await composeBlockRaw(seed, instruction, onDelta);
       return acceptGeneratedComponent({
@@ -4932,13 +4149,8 @@ export function HyperframesWorkbench({
     [composeBlockRaw],
   );
 
-  /** Delete a block (from the selection toolbar / general). If it's the selected block, clear selection. Don't delete
-   *  while generating (the worker's write-back misses and the result count lies). Send hf:remove first so the frame
-   *  removes the block instantly — waiting for the 300ms debounced rebuild + double-buffer swap makes delete feel sticky. */
   const removeBlock = (id: string) => {
     if (genLockToast(id)) return;
-    // A sentence caption is derived from the transcript: deleting the selected one removes that
-    // cue (the words stay spoken), one undoable step. The whole layer is removed from the captions panel.
     const block = compRef.current.blocks.find((b) => b.id === id);
     if (block && isSentenceCaption(block)) {
       if (deleteCaptionCue(id)) {
@@ -4967,8 +4179,6 @@ export function HyperframesWorkbench({
     });
   };
 
-  /* ---------- Video track: shot slicing + shot framing ---------- */
-  /** Inspector edits to primary shots; each is its own undo step unless the caller coalesces. */
   const commitNarrativePatches = (
     updates: NarrativeClipPatchUpdate[],
     undo: CommitUndo = "step",
@@ -4982,16 +4192,14 @@ export function HyperframesWorkbench({
   };
   const selectShot = (id: string, additive = false) => {
     if (additive) {
-      toggleShotSelect(id); // ⌘/Ctrl click: toggle in/out of the multi-select set
+      toggleShotSelect(id);
       return;
     }
     setSelectedShotId(id);
-    setSelectedId(null); // focus only one object at a time
+    setSelectedId(null);
   };
   const selectVisualClip = (clipId: string) => {
-    // A layout's speaker seat or backdrop is derived from its picture: picking one picks the picture.
-    const id = pipLayerOwner(editorDocumentRef.current, clipId) ?? clipId;
-    setSelectedVisualClipId(id);
+    setSelectedVisualClipId(clipId);
     setSelectedId(null);
     setSelectedShotIds(new Set());
     setSelectedShotIdRaw(null);
@@ -5011,14 +4219,6 @@ export function HyperframesWorkbench({
     }
     return null;
   };
-  const videoShotForSettings = (clipId: string): VideoShot | null => {
-    const narrative = compRef.current.shots?.find(
-      (candidate) => candidate.id === clipId,
-    );
-    if (narrative) return narrative;
-    const media = mediaVideoLocation(clipId);
-    return media ? mediaTimelineClipAsVideoShot(media.clip) : null;
-  };
   const patchMediaVideoSettings = (
     clipId: string,
     patch: Parameters<typeof applyMediaVideoSettingsPatch>[1]["patch"],
@@ -5033,99 +4233,142 @@ export function HyperframesWorkbench({
     }
     return result.shot;
   };
-  const setShotFraming = (sid: string, patch: ShotFramingPatch) => {
-    // One write path for panel + Agent: resolve/clamp first, drive the same live transform the exporter
-    // later reads, then commit framing and its vacancy partner together.
-    const cur = compRef.current.shots?.find((x) => x.id === sid);
-    const next = cur
-      ? commitNarrativePatches([{ clipId: sid, patch: { framing: patch } }])
-        ? patchShotFraming(cur, patch)
-        : null
-      : patchMediaVideoSettings(sid, { framing: patch });
-    if (!next) return;
-    postPreview({
-      type: "hf:shotVars",
-      ...(cur ? {} : { target: `#hf-visual-${sid}` }),
-      vars: mediaFramingTransformVars(resolveShotMediaFraming(next)),
-    });
+  const pictureSourceSize = (clipId: string): PictureSize => {
+    const doc = editorDocumentRef.current;
+    for (const track of doc.timeline.tracks) {
+      const clip = track.clips.find((candidate) => candidate.id === clipId);
+      if (clip && (clip.kind === "narrative" || clip.kind === "media")) {
+        const metadata = doc.assets[clip.assetId]?.metadata;
+        if (metadata?.width && metadata.height) return { width: metadata.width, height: metadata.height };
+      }
+    }
+    return { width: doc.canvas.width, height: doc.canvas.height };
   };
-  const setShotTreatment = (sid: string, treatment: ShotTreatment) =>
-    setShotFraming(sid, { treatment });
-  /** Framing size (0–100, non-full types): video scale/proportion follows, and the other-half vacancy moves in sync. */
-  const setShotTreatSize = (sid: string, size: number) =>
-    setShotFraming(sid, { size, resetPrecision: true });
-  /** Live preview during size drag: send hf:shotVars straight to the iframe (zero setState, no debounced rebuild); setShotTreatSize only on release.
-   *  canvas render mode: every segment's framing is applied on the #vidEl canvas. */
-  const previewShotTreatSize = (sid: string, size: number) => {
-    const s = videoShotForSettings(sid);
-    if (s)
-      postPreview({
-        type: "hf:shotVars",
-        ...(compRef.current.shots?.some((candidate) => candidate.id === sid)
-          ? {}
-          : { target: `#hf-visual-${sid}` }),
-        vars: shotTransformVars(s.treatment, size, s.treatCrop),
-      });
+  const postShotPlacement = (sid: string, placement: ClipPlacement) => {
+    const primary = !!compRef.current.shots?.some((candidate) => candidate.id === sid);
+    postPreview(primary ? spinePlacementMessage(placement) : visualPlacementMessage(sid, placement));
   };
-  /** Half-split crop position (0–100): which part of the frame survives the fill. Same live channel as size. */
-  const setShotTreatCrop = (sid: string, crop: number) =>
-    setShotFraming(sid, { crop });
-  const previewShotTreatCrop = (sid: string, crop: number) => {
-    const s = videoShotForSettings(sid);
-    if (s)
-      postPreview({
-        type: "hf:shotVars",
-        ...(compRef.current.shots?.some((candidate) => candidate.id === sid)
-          ? {}
-          : { target: `#hf-visual-${sid}` }),
-        vars: shotTransformVars(s.treatment, s.treatSize, crop),
-      });
+  const patchImagePlacement = (clipId: string, placement: ClipPlacement) => {
+    const track = editorDocumentRef.current.timeline.tracks.find((candidate) => candidate.clips.some((clip) => clip.id === clipId && clip.kind === "media"));
+    if (!track) return false;
+    const patch = { box: placement.box ?? FULL_MEDIA_CANVAS_BOX, crop: placement.crop ?? null, radius: placement.radius ?? null };
+    const result = commit({ op: "command", input: { command: { type: "clip.patch", trackId: track.id, clipId, patch } } });
+    if (!result.ok) toast.error(editorErrorMessage(result.error));
+    return result.ok;
   };
-  /** Shot-level color grade commit: filter changes take the same fast path as framing (hf:vidTimeline swaps the body
-   *  in place, grade keyframes are inside it); if the playhead is within this shot, apply the instant value first, don't
-   *  wait for the body swap. Fully neutral = drop the field entirely. */
+  const setShotPlacement = (sid: string, placement: ClipPlacement) => {
+    const primary = !!compRef.current.shots?.some((candidate) => candidate.id === sid);
+    const ok = primary
+      ? commitNarrativePatches([{ clipId: sid, patch: { placement } }])
+      : mediaVideoLocation(sid)
+        ? !!patchMediaVideoSettings(sid, { placement })
+        : patchImagePlacement(sid, placement);
+    if (ok) postShotPlacement(sid, placement);
+  };
+  const pictureClipLocation = (doc: EditorDocumentV2, clipId: string) => {
+    for (const track of doc.timeline.tracks) {
+      const clip = track.clips.find((candidate) => candidate.id === clipId);
+      if (clip && (clip.kind === "narrative" || clip.kind === "media")) return { trackId: track.id, clip };
+    }
+    return null;
+  };
+  const setClipPlacementKeys = (clipId: string, keys: PlacementKey[] | null) => {
+    const found = pictureClipLocation(editorDocumentRef.current, clipId);
+    if (!found) return;
+    const result = commit({ op: "command", input: { command: { type: "clip.patch", trackId: found.trackId, clipId, patch: { placementKeys: keys } } } });
+    if (!result.ok) toast.error(editorErrorMessage(result.error));
+  };
+  const seekClipFrame = (clipId: string, frame: number) => {
+    const found = pictureClipLocation(editorDocumentRef.current, clipId);
+    if (!found) return;
+    if (playing) setPlaying(false);
+    applyT((found.clip.startFrame + frame) / editorDocumentRef.current.canvas.fps);
+  };
+  const placementMotion = (clipId: string): PlacementMotion | undefined => {
+    const found = pictureClipLocation(editorDocument, clipId);
+    if (!found) return undefined;
+    const fps = editorDocument.canvas.fps;
+    const frame = Math.min(found.clip.durationFrames, Math.max(0, canvasPreviewSec * fps - found.clip.startFrame));
+    return {
+      keys: found.clip.keyframes?.placement ?? [],
+      frame,
+      clipFrames: found.clip.durationFrames,
+      fps,
+      onSetKeys: setClipPlacementKeys,
+      onSeekFrame: seekClipFrame,
+    };
+  };
   const setShotFilter = (sid: string, f: ShotFilter | null) => {
-    const css = shotFilterCss(f ?? undefined);
-    const sp = videoShotTimelineSpans(
-      ensureShots(compRef.current),
-      videoPlacements,
-    ).find((x) => x.clip.id === sid);
     const primary = !!compRef.current.shots?.some(
       (candidate) => candidate.id === sid,
     );
-    if (primary) {
-      if (!commitNarrativePatches([{ clipId: sid, patch: { filter: f } }]))
-        return;
-      if (
-        sp &&
-        tRef.current >= sp.editedStart - 1e-3 &&
-        tRef.current < sp.editedEnd
-      ) {
-        postPreview({ type: "hf:shotVars", vars: { filter: css } });
-      }
-      return;
-    }
-    if (patchMediaVideoSettings(sid, { filter: f })) {
-      postPreview({
-        type: "hf:shotVars",
-        target: `#hf-visual-${sid}`,
-        vars: { filter: css },
-      });
-    }
+    const elKey = primary ? `clip_${sid}` : `hf-visual-${sid}`;
+    const next = f && !colorIsNeutral(f) ? f : null;
+    const ok = primary
+      ? commitNarrativePatches([{ clipId: sid, patch: { filter: next } }])
+      : patchMediaVideoSettings(sid, { filter: next });
+    void loadLutsFor([next], editorDocumentRef.current).then(() => videoEngineRef.current?.previewColor(elKey, undefined));
+    if (!ok) videoEngineRef.current?.previewColor(elKey, undefined);
   };
-  /** Live preview during grade drag (zero setState; setShotFilter commits only on release). */
   const previewShotFilter = (sid: string, f: ShotFilter) => {
-    postPreview({
-      type: "hf:shotVars",
-      ...(compRef.current.shots?.some((candidate) => candidate.id === sid)
-        ? {}
-        : { target: `#hf-visual-${sid}` }),
-      vars: { filter: shotFilterCss(f) },
-    });
+    const primary = !!compRef.current.shots?.some(
+      (candidate) => candidate.id === sid,
+    );
+    void loadLutsFor([f], editorDocumentRef.current).then(() =>
+      videoEngineRef.current?.previewColor(primary ? `clip_${sid}` : `hf-visual-${sid}`, f),
+    );
   };
-  /** Per-shot audio commit (volume/mute): the engine-segment effect refeeds gains from comp.shots. */
-  /** Constant speed for one video clip (any visual lane): the engine's set_video_speed retime — the
-   *  same op the agent uses — so UI and agent produce identical documents; one undo step. */
+  const imageGradeTokenRef = useRef(0);
+  const showImageGrade = (clipId: string, f: ShotFilter | null) => {
+    const visual = supplementalVisualsRef.current.find((candidate) => candidate.clipId === clipId && candidate.kind === "image");
+    const token = ++imageGradeTokenRef.current;
+    if (!visual || !f || colorIsNeutral(f)) return;
+    void loadLutsFor([f], editorDocumentRef.current)
+      .then(() => gradedImageBlob({ ...visual, filter: f }))
+      .then((blob) => {
+        if (blob && token === imageGradeTokenRef.current) postPreview({ type: "hf:imageGraded", id: `hf-visual-${clipId}`, blob });
+      });
+  };
+  const setImageFilter = (trackId: string, clipId: string, f: ShotFilter | null) => {
+    const filter = normalizeColor(f);
+    const result = commit({ op: "command", input: { command: { type: "clip.patch", trackId, clipId, patch: { filter } } } });
+    if (!result.ok) toast.error(editorErrorMessage(result.error));
+    else showImageGrade(clipId, filter);
+  };
+  const keepProjectLut = async (fileName: string, text: string): Promise<{ ref: string; label: string; size: number; file?: string } | { error: string }> => {
+    let lut: LutData;
+    try {
+      lut = parseCube(text);
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : "cube_unreadable" };
+    }
+    const stored = new File([text], fileName.toLowerCase().endsWith(".cube") ? fileName : `${fileName}.cube`, { type: "application/x-cube" });
+    const sig = await durableFileSig(stored);
+    const label = fileName.replace(/\.cube$/i, "") || "LUT";
+    const projectFile = projectId ? await studioProviders().projectLuts.write(projectId, label, text) : null;
+    if (!projectFile) return { error: "lut_not_kept" };
+    const known = Object.values(editorDocumentRef.current.luts ?? {}).find((entry) => entry.locator.localSig === sig);
+    if (known) {
+      rememberLut(`lut:${known.id}`, lut);
+      return { ref: `lut:${known.id}`, label: known.label, size: known.size, ...(known.file ? { file: known.file } : {}) };
+    }
+    const id = lutIdFor(label, new Set(Object.keys(editorDocumentRef.current.luts ?? {})));
+    const outcome = commit({ op: "luts.add", input: { lut: { id, label, size: lut.size, ...(projectFile ? { file: projectFile } : {}), locator: { localSig: sig } } } });
+    if (!outcome.ok) return { error: outcome.error.message };
+    rememberLut(`lut:${id}`, lut);
+    return { ref: `lut:${id}`, label, size: lut.size, ...(projectFile ? { file: projectFile } : {}) };
+  };
+  const addLutRef = useRef(keepProjectLut);
+  addLutRef.current = keepProjectLut;
+  const addProjectLut = async (file: File): Promise<string | null> => {
+    const kept = await keepProjectLut(file.name, await file.text().catch(() => ""));
+    if ("error" in kept) {
+      toast.error(t("panels.color.lutUnreadable"));
+      return null;
+    }
+    toast.success(t("panels.color.lutAdded", { name: kept.label }));
+    return kept.ref;
+  };
   const setShotSpeed = (sid: string, speed: number) => {
     const outcome = commit({ op: "agent.timeline", input: { tool: "set_video_speed", input: { shotIds: [sid], speed } } });
     if (!outcome.ok) toast.error(outcome.error.message);
@@ -5138,7 +4381,6 @@ export function HyperframesWorkbench({
       fadeInSec?: number;
       fadeOutSec?: number;
     },
-    // The level slider writes on every tick: one drag is one undo step.
     undo: CommitUndo = { coalesce: `shot-audio:${sid}` },
   ) => {
     if (compRef.current.shots?.some((candidate) => candidate.id === sid)) {
@@ -5156,14 +4398,24 @@ export function HyperframesWorkbench({
     if (!result.ok) toast.error(editorErrorMessage(result.error));
   };
   const setMediaCanvasBox = (
-    trackId: string,
-    clipId: string,
+    media: { kind: "media" | "narrative"; trackId: string; clipId: string; geometry: PictureCanvasGeometry; placement: ClipPlacement; keyFrame?: number | null },
     box: MediaCanvasBox,
   ) => {
-    const result = commit({ op: "command", input: { command: { type: "clip.patch", trackId, clipId, patch: { box } } } });
+    const placed = canvasBoxPlacement(media.geometry, media.placement, box);
+    const keys = pictureClipLocation(editorDocumentRef.current, media.clipId)?.clip.keyframes?.placement;
+    const patch = media.keyFrame != null && keys?.length
+      ? { placementKeys: withPlacementKey(keys, { frame: media.keyFrame, box: placed.box, ...(placed.crop ? { crop: placed.crop } : {}) }) }
+      : placed;
+    const result = commit({ op: "command", input: { command: { type: "clip.patch", trackId: media.trackId, clipId: media.clipId, patch } } });
     if (!result.ok) toast.error(editorErrorMessage(result.error));
   };
-  /** Track flags stay independent from per-shot audio settings. */
+  const previewMediaCanvasBox = (
+    media: { kind: "media" | "narrative"; clipId: string; placement: ClipPlacement },
+    box: MediaCanvasBox,
+  ) => {
+    const placed = { ...media.placement, box };
+    postPreview(media.kind === "narrative" ? spinePlacementMessage(placed) : visualPlacementMessage(media.clipId, placed));
+  };
   const videoTrackMuted = primaryNarrative.muted;
   const videoTrackHidden = primaryNarrative.hidden;
   const musicTrack =
@@ -5185,6 +4437,30 @@ export function HyperframesWorkbench({
     selectedShotIds.size <= 1 &&
     selectedBlockIds.size <= 1;
   const canvasPreviewSec = scrubPreviewSec ?? tSec;
+  type PlanClipEntry = (typeof renderPlan.tracks)[number]["clips"][number];
+  const canvasSize = { width: comp.width, height: comp.height };
+  const clipFrameAt = (clip: { startFrame: number }) => canvasPreviewSec * editorDocument.canvas.fps - clip.startFrame;
+  const visualCanvasPlacement = (entry: PlanClipEntry, clip: MediaTimelineClip): ClipPlacement => {
+    const visualState = supplementalVisuals.find(
+      (visual) => visual.clipId === entry.clipId,
+    );
+    const state = visualState ? supplementalVisualStateAt(visualState, canvasPreviewSec) : null;
+    if (state) return state.placement;
+    const shown = placementAt(clip, clipFrameAt(clip));
+    return { ...shown, box: shown.box ?? FULL_MEDIA_CANVAS_BOX };
+  };
+  const visualCanvasGeometry = (entry: PlanClipEntry, clip: MediaTimelineClip) =>
+    pictureCanvasGeometry(entry.asset?.metadata.width, entry.asset?.metadata.height, canvasSize, visualCanvasPlacement(entry, clip));
+  const narrativeCanvasPlacement = (entry: (typeof renderPlan.narrative)[number]): ClipPlacement => {
+    const shown = placementAt(entry.clip, clipFrameAt(entry.clip));
+    return { ...shown, box: shown.box ?? FULL_MEDIA_CANVAS_BOX };
+  };
+  const narrativeCanvasGeometry = (entry: (typeof renderPlan.narrative)[number]) =>
+    pictureCanvasGeometry(entry.asset?.metadata.width, entry.asset?.metadata.height, canvasSize, narrativeCanvasPlacement(entry));
+  const cropAndRadius = (placement: ClipPlacement): ClipPlacement => ({
+    ...(placement.crop ? { crop: placement.crop } : {}),
+    ...(placement.radius ? { radius: placement.radius } : {}),
+  });
   const liveSelectedCanvasMedia = (() => {
     if (selectedVisualClipId) {
       for (const track of renderPlan.tracks) {
@@ -5199,35 +4475,9 @@ export function HyperframesWorkbench({
         );
         if (!entry || entry.clip.kind !== "media" || !entry.clip.enabled)
           continue;
-        const visualState = supplementalVisuals.find(
-          (visual) => visual.clipId === entry.clipId,
-        );
-        const placement = visualState
-          ? supplementalVisualStateAt(visualState, canvasPreviewSec).box
-          : (entry.clip.box ?? FULL_MEDIA_CANVAS_BOX);
-        const fitted = fittedMediaContentBox(
-          entry.asset?.metadata.width,
-          entry.asset?.metadata.height,
-          comp.width,
-          comp.height,
-          entry.clip.fit ?? "contain",
-          placement,
-        );
-        const atomicFraming = normalizeAtomicMediaFraming(
-          entry.clip.mediaFraming,
-          IDENTITY_MEDIA_FRAMING,
-        );
-        const framing = {
-          scale: atomicFraming.transform.scale,
-          xPercent: atomicFraming.transform.offsetX * 100,
-          yPercent: atomicFraming.transform.offsetY * 100,
-          inset: {
-            t: atomicFraming.crop.top,
-            r: atomicFraming.crop.right,
-            b: atomicFraming.crop.bottom,
-            l: atomicFraming.crop.left,
-          },
-        };
+        const shown = visualCanvasPlacement(entry, entry.clip);
+        const geometry = pictureCanvasGeometry(entry.asset?.metadata.width, entry.asset?.metadata.height, canvasSize, shown);
+        const box = pictureWindowBox(geometry);
         return {
           kind: "media" as const,
           assetKind: entry.asset?.kind,
@@ -5238,10 +4488,10 @@ export function HyperframesWorkbench({
           clipId: entry.clipId,
           trackId: track.id,
           elementId: `hf-visual-${entry.clipId}`,
-          box: framedMediaContentBox(placement, fitted, framing),
-          fitted,
-          placementFromContent: (box: MediaCanvasBox) =>
-            framedMediaPlacementBox(box, fitted, framing),
+          box,
+          geometry,
+          placement: cropAndRadius(shown),
+          keyFrame: entry.clip.keyframes?.placement?.length ? Math.round(Math.min(entry.clip.durationFrames, Math.max(0, clipFrameAt(entry.clip)))) : null,
           startSec: entry.startSec,
           endSec: entry.endSec,
         };
@@ -5256,37 +4506,8 @@ export function HyperframesWorkbench({
         (candidate) => candidate.clipId === selectedShotId,
       );
       if (entry?.clip.enabled) {
-        const placement = entry.clip.box ?? FULL_MEDIA_CANVAS_BOX;
-        const fitted = fittedMediaContentBox(
-          entry.asset?.metadata.width,
-          entry.asset?.metadata.height,
-          comp.width,
-          comp.height,
-          entry.clip.properties.preciseFraming?.coordinateSpace ===
-            "source-normalized"
-            ? "cover"
-            : "contain",
-          placement,
-        );
-        const atomicFraming = entry.clip.mediaFraming
-          ? normalizeAtomicMediaFraming(entry.clip.mediaFraming)
-          : resolveShotMediaFraming({
-              treatment: entry.clip.properties.treatment ?? "full",
-              treatSize: entry.clip.properties.treatSize,
-              treatCrop: entry.clip.properties.treatCrop,
-              preciseFraming: entry.clip.properties.preciseFraming,
-            });
-        const framing = {
-          scale: atomicFraming.transform.scale,
-          xPercent: atomicFraming.transform.offsetX * 100,
-          yPercent: atomicFraming.transform.offsetY * 100,
-          inset: {
-            t: atomicFraming.crop.top,
-            r: atomicFraming.crop.right,
-            b: atomicFraming.crop.bottom,
-            l: atomicFraming.crop.left,
-          },
-        };
+        const shown = narrativeCanvasPlacement(entry);
+        const geometry = pictureCanvasGeometry(entry.asset?.metadata.width, entry.asset?.metadata.height, canvasSize, shown);
         return {
           kind: "narrative" as const,
           assetKind: "video" as const,
@@ -5296,10 +4517,10 @@ export function HyperframesWorkbench({
           clipId: entry.clipId,
           trackId: entry.trackId,
           elementId: "vidEl",
-          box: framedMediaContentBox(placement, fitted, framing),
-          fitted,
-          placementFromContent: (box: MediaCanvasBox) =>
-            framedMediaPlacementBox(box, fitted, framing),
+          box: shown.box ?? FULL_MEDIA_CANVAS_BOX,
+          geometry,
+          placement: cropAndRadius(shown),
+          keyFrame: entry.clip.keyframes?.placement?.length ? Math.round(Math.min(entry.clip.durationFrames, Math.max(0, clipFrameAt(entry.clip)))) : null,
           startSec: entry.startSec,
           endSec: entry.endSec,
         };
@@ -5327,7 +4548,6 @@ export function HyperframesWorkbench({
     if (!result.ok) toast.error(editorErrorMessage(result.error));
   };
 
-  /** Picked an image/video → write into a media-slot block's media slot. */
   const setBlockMedia = (bid: string, media: MediaRef) => {
     const block = compRef.current.blocks.find(
       (candidate) => candidate.id === bid,
@@ -5337,7 +4557,6 @@ export function HyperframesWorkbench({
         { clipId: bid, block: { slots: { ...block.slots, media } } },
       ], "step");
   };
-  /** Pop the native file picker, get one file. */
   const pickFile = (accept: string): Promise<File | null> =>
     new Promise((res) => {
       const i = document.createElement("input");
@@ -5346,11 +4565,8 @@ export function HyperframesWorkbench({
       i.onchange = () => res(i.files?.[0] ?? null);
       i.click();
     });
-  /** Keep a user-picked image on this device and persist only its stable identity in the project.
-   * This is the browser-picker counterpart of the agent helper's register-asset path. */
   const preparePickedLocalImage = async (file: File): Promise<string> => {
     const asset = await importLocalSource({ type: "browser", file });
-    assetUploadQueue().enqueue({ projectId, sig: asset.contentSig, file: asset.file, label: asset.label });
     if (asset.kind !== "image")
       throw new Error("selected file is not an image");
     let dims: { width?: number; height?: number } = {};
@@ -5359,7 +4575,6 @@ export function HyperframesWorkbench({
       dims = { width: bitmap.width, height: bitmap.height };
       bitmap.close();
     } catch {
-      /* Dimensions are optional; the renderer can still fit the image after decode. */
     }
     const entry = localAssetIndexEntry(asset, dims);
     const previous = localAssetIndexRef.current.find(
@@ -5371,7 +4586,38 @@ export function HyperframesWorkbench({
     ]);
     return localImageLocator(entry.contentSig);
   };
-  /** DOM surgery on the index-th <img> in a custom block's innerHtml (swap src / remove) — same DOMParser patch approach as setSlot's text edit, zero-LLM, instant. */
+  const addFilesToProject = async (files: File[]) => {
+    const added: ProjectFileAdded[] = [];
+    const plain = files.filter((file) => !localAssetKindOf(file));
+    if (plain.length) {
+      const placed = await studioProviders().projectFolder.add(projectId, plain, "media");
+      for (const path of placed?.added ?? []) added.push({ kind: "file", label: path.split("/").pop() ?? path, path });
+    }
+    for (const file of files) {
+      if (!localAssetKindOf(file)) continue;
+      const asset = await importLocalSource({ type: "browser", file });
+      let dims: { width?: number; height?: number } = {};
+      if (asset.kind === "image") {
+        try {
+          const bitmap = await createImageBitmap(file);
+          dims = { width: bitmap.width, height: bitmap.height };
+          bitmap.close();
+        } catch {
+        }
+      }
+      const entry = localAssetIndexEntry(asset, dims);
+      const previous = localAssetIndexRef.current.find((item) => item.assetId === entry.assetId);
+      changeLocalAssetIndex([
+        { ...entry, createdAt: previous?.createdAt ?? entry.createdAt },
+        ...localAssetIndexRef.current.filter((item) => item.assetId !== entry.assetId),
+      ]);
+      added.push({ assetId: entry.assetId, kind: asset.kind, label: asset.label, ...(asset.durationSec ? { durationSec: asset.durationSec } : {}) });
+    }
+    return added;
+  };
+  const addFilesToProjectRef = useRef(addFilesToProject);
+  addFilesToProjectRef.current = addFilesToProject;
+  const stableAddFilesToProject = useCallback((files: File[]) => addFilesToProjectRef.current(files), []);
   const patchCustomImg = (
     blockId: string,
     index: number,
@@ -5404,7 +4650,6 @@ export function HyperframesWorkbench({
         return;
       }
     })();
-  /** Image toolbar "swap image": pick file → OPFS → only swap src, layout/animation unchanged. */
   const replaceCustomImg = async (blockId: string, index: number) => {
     const f = await pickFile("image/*");
     if (!f) return;
@@ -5422,7 +4667,6 @@ export function HyperframesWorkbench({
       toast.error(t("panels.imageUploadFailedTry"));
     }
   };
-  /** Media block "replace": swap content of the same type (image↔image / video↔video), box/time-window/animation unchanged. */
   const replaceBlockMedia = async (bid: string) => {
     const b = compRef.current.blocks.find((x) => x.id === bid);
     const kind =
@@ -5450,10 +4694,8 @@ export function HyperframesWorkbench({
       );
     }
   };
-  /* ---------------- Insert actions for the asset library / component / frame panels ---------------- */
 
 
-  /** Natural dimensions of a remote image (null if unavailable → use the default placeholder, doesn't block insert). */
   const imageDims = (url: string): Promise<{ w: number; h: number } | null> =>
     new Promise((res) => {
       const im = new Image();
@@ -5466,7 +4708,6 @@ export function HyperframesWorkbench({
       im.onerror = () => res(null);
       im.src = url;
     });
-  /** Natural dimensions of a remote video (metadata is enough, don't download the whole file; null if unavailable). */
   const videoDims = (url: string): Promise<{ w: number; h: number } | null> =>
     new Promise((res) => {
       const v = document.createElement("video");
@@ -5481,9 +4722,6 @@ export function HyperframesWorkbench({
       v.onerror = () => res(null);
       v.src = url;
     });
-  /** Measure aspect ratio before insert (single entry for image/video) so the loading placeholder area is the right ratio from the start, no jump.
-   *  Images measure only a 400px thumbnail (same ratio, arrives in a few hundred ms) — never download a multi-MB original just to measure and stall the placeholder;
-   *  videos read only metadata. 1.5s fallback: if it can't measure (slow/cross-origin/bad source), null → default box, never blocks the insert. */
   const mediaDims = (
     media: MediaRef,
   ): Promise<{ w: number; h: number } | null> =>
@@ -5493,8 +4731,6 @@ export function HyperframesWorkbench({
         : imageDims(imageThumb(media.url, "strip")),
       new Promise<null>((res) => setTimeout(() => res(null), 1500)),
     ]);
-  /** Media block placeholder box: height set from natural aspect ratio (image/video alike, cover = contain, no crop, no letterbox).
-   *  Initial PiP placement is clamped to the shared platform-safe area; later manual movement remains unrestricted. */
   const mediaBoxFor = (
     dims: { w: number; h: number } | null,
     center?: { x: number; y: number },
@@ -5518,14 +4754,6 @@ export function HyperframesWorkbench({
       compRef.current.height,
     );
   };
-  /** Panel media selected → insert a media-slot block (PiP) at the playhead, and select it for immediate drag/duration tuning.
-   *  Measure image/video aspect ratio first, then land the block to scale — the loading placeholder is the right size from the start, no default-box-then-jump.
-   *  knownDims: caller already knows the natural size (e.g. the upload masonry already has it) → use it directly, skipping the measure step.
-   *  atSec: landing time when dropped on the timeline (default = playhead). */
-  /** Media entering an overlay block: the sandboxed preview cannot resolve parent blob URLs and
-   * blob refs die on refresh. Device-local images therefore persist a durable local locator and are
-   * transferred to the preview only at runtime. Local videos belong on a media track: callers place
-   * them with placeLocalVideo before they get here. */
   const stageMediaOf = async (media: MediaRef & { sig?: string | null }): Promise<MediaRef | null> => {
     if (!media.url.startsWith("blob:")) return media;
     if (media.type === "video") return null;
@@ -5533,14 +4761,9 @@ export function HyperframesWorkbench({
       toast.error(t("workbench.localAssetUnreachable"));
       return null;
     }
-    // Keep private images device-local. The preview receives the File through postMessage and
-    // export resolves the same durable locator from OPFS; project JSON never embeds image bytes.
     return { type: 'image', url: localImageLocator(media.sig) };
   };
   const isLocalVideo = (media: MediaRef) => media.type === "video" && media.url.startsWith("blob:");
-  /** A video kept on this device, dropped on the picture or picked for it: it cannot sit in a
-   * graphic card, so it goes where it can play, on a picture lane over the story from that moment
-   * (the lowest free one, else a new lane), or as the story itself when nothing is on it yet. */
   const placeLocalVideo = async (media: PanelMediaAsset, atSec: number) => {
     const document = editorDocumentRef.current;
     const story = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId);
@@ -5549,7 +4772,7 @@ export function HyperframesWorkbench({
       return;
     }
     const startSec = Math.max(0, Math.round(atSec * 10) / 10);
-    const durationSec = (await videoDurationOf(media.url)) ?? 5;
+    const durationSec = media.range ? media.range[1] - media.range[0] : (await videoDurationOf(media.url)) ?? 5;
     await insertLibraryClipAt(media, startSec, {
       target: brollTargetForRange(editorDocumentRef.current, startSec, startSec + durationSec),
       mode: "overwrite",
@@ -5570,7 +4793,7 @@ export function HyperframesWorkbench({
     if (!media) return;
     const startSec = Math.max(0, Math.round((atSec ?? tRef.current) * 10) / 10);
     const dur = durationSec && durationSec > 0 ? Math.round(durationSec * 100) / 100 : media.type === "video" ? 5 : 3;
-    const dims = knownDims ?? (await mediaDims(media)); // use ready dimensions if available, else measure (1.5s fallback null → default box)
+    const dims = knownDims ?? (await mediaDims(media));
     const base = mediaBlock({
       startSec,
       durationSec: dur,
@@ -5588,20 +4811,16 @@ export function HyperframesWorkbench({
       toast.error(editorErrorMessage(inserted.error));
       return;
     }
-    setMediaBusyPhase(b.id, "swap"); // URL ready, awaiting rebuild + CDN load to debut
+    setMediaBusyPhase(b.id, "swap");
     setSelectedShotId(null);
     setSelectedId(b.id);
-    // Seek past the entry animation: +0.01 lands at the fade start, so the frame looks semi-transparent
     if (!playing)
       applyT(
         Math.max(0, startSec + Math.min(0.45, Math.max(0.01, dur - 0.06))),
       );
     toast.success(t("workbench.mediaInsertedDragReposition"));
   };
-  /** Media being dragged out of the upload panel (the stage overlays a docking layer during the drag; the iframe swallows drop events). dims: known natural size, skip measuring on land. */
   const [dragAsset, setDragAsset] = useState<PanelDragAsset | null>(null);
-  /** Measured line rect of the selected caption (hf:measure reply; w/h normalized + the scale at measure time) — the
-   *  selection box hugs the real caption area, derived incrementally from style during drag, not re-measured (re-measure would wait for a rebuild). */
   const [capMeasure, setCapMeasure] = useState<{
     w: number;
     h: number;
@@ -5611,8 +4830,8 @@ export function HyperframesWorkbench({
     w: number;
     h: number;
     scale: number;
-  } | null>(null); // measured translation line (same mechanism as capMeasure)
-  const [capSelPart, setCapSelPart] = useState<"main" | "sub">("main"); // caption selection target: clicking the main line = main, the translation line = sub; handles are separate
+  } | null>(null);
+  const [capSelPart, setCapSelPart] = useState<"main" | "sub">("main");
   const selCapId = (() => {
     const b = selectedId ? comp.blocks.find((x) => x.id === selectedId) : null;
     return b && isSentenceCaption(b) ? b.id : null;
@@ -5624,23 +4843,11 @@ export function HyperframesWorkbench({
       return;
     }
     postPreview({ type: "hf:measure", id: selCapId });
-    postPreview({ type: "hf:measure", id: selCapId, sub: true }); // measure the translation line too (with no translation the iframe finds no element and simply doesn't reply)
-    // bufs.active change = rebuild swap done, re-measure; captionStyle change = just committed (active doc already
-    // set to the new font size via hf:capStyle) → re-measure immediately so the selection box hugs without waiting for
-    // the 300ms rebuild (linear estimation is off when a larger font wraps, hit "box change lags"). The box is a global
-    // style handle, it doesn't jump with the playhead / current segment
+    postPreview({ type: "hf:measure", id: selCapId, sub: true });
   }, [selCapId, bufs.active, comp.captionStyle, postPreview]);
-  // Edit-mode force-show RETIRED: it existed for the fade-in era (playhead often rested at a
-  // half-transparent moment). With hard-cut enter/exit and static cue lines, a caption inside its
-  // window is always fully opaque — the only thing forcing still did was paint the SELECTED cue on
-  // top of the one at the playhead (visibility:!important pierces the window gating), i.e. two
-  // captions at once after pausing (user-reported). Keep only the restore/clear message.
   useEffect(() => {
     postPreview({ type: "hf:capEdit", id: null });
   }, [selCapId, playing, postPreview]);
-  // Blank-page click clears the caption selection (per user): the stage, the timeline and the captions
-  // panel are keep-zones (data-cap-keep) — a concrete caption chip on the timeline is the one place
-  // that SETS caption selection outside the stage; everywhere else (page chrome, gutters) deselects.
   useEffect(() => {
     if (!selCapId) return;
     const onDoc = (e: MouseEvent) => {
@@ -5652,9 +4859,6 @@ export function HyperframesWorkbench({
     return () => document.removeEventListener("mousedown", onDoc);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selCapId]);
-  // Ordinary component selection follows the same spatial rule as desktop editors: the canvas
-  // and the selected timeline chip retain focus; clicking any other host-UI region clears it.
-  // Events inside the iframe stay in its own document and therefore never reach this listener.
   useEffect(() => {
     if (!selectedId || selCapId) return;
     const onDoc = (e: MouseEvent) => {
@@ -5665,13 +4869,11 @@ export function HyperframesWorkbench({
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
   }, [selectedId, selCapId, setSelectedId]);
-  /** Media dropped on the stage: hitting a component card (media block) present at the current moment = fill it; a miss = create a new component card centered on the drop point. */
   const handleAssetDrop = async (e: React.DragEvent) => {
     const a = dragAsset;
     setDragAsset(null);
     if (!a) return;
     if (a.type === "audio") {
-      // Audio dropped on the stage: there's no visual placement for sound — mount as the bed from 0
       void audioOps.mountAudioFromUrl(a.url, a.label);
       return;
     }
@@ -5699,8 +4901,6 @@ export function HyperframesWorkbench({
           ny <= b.box!.y + b.box!.h,
       )
       .sort((x, y) => y.trackIndex - x.trackIndex)[0];
-    // Components and images are dropped with equal standing (user-unified): hitting an empty component card = fill it
-    // (via elementTargetRef; insertGeneratedElement only backfills after verifying "empty card"), a miss = insert (brings its own layout, ignores drop coords)
     if (a.type === "element") {
       if (hit) {
         if (genLockToast(hit.id)) return;
@@ -5720,10 +4920,9 @@ export function HyperframesWorkbench({
       toast.success(t("workbench.filledIntoElementCard"));
       return;
     }
-    // Same as insertPanelMedia: measure aspect ratio first, then land the block to scale (centered on the drop point), so the loading placeholder is correct from the start
     const startSec = Math.max(0, Math.round(tNow * 10) / 10);
     const dur = a.type === "video" ? 5 : 3;
-    const dims = a.dims ?? (await mediaDims({ type: a.type, url: a.url })); // if the drag carried dimensions, skip measuring
+    const dims = a.dims ?? (await mediaDims({ type: a.type, url: a.url }));
     const dropMedia = await stageMediaOf({ type: a.type, url: a.url, sig: a.sig });
     if (!dropMedia) return;
     const base = mediaBlock({
@@ -5744,7 +4943,6 @@ export function HyperframesWorkbench({
     setSelectedId(nb.id);
     toast.success(t("workbench.createdNewElementCard"));
   };
-  /** Empty component block "upload": pick a file, and on success fill it into the block. */
   const uploadIntoBlock = async (id: string) => {
     const f = await pickFile("image/*,video/*");
     if (!f) return;
@@ -5765,7 +4963,6 @@ export function HyperframesWorkbench({
       toast.error(t("panels.uploadFailedTryAgain"));
     }
   };
-  /** Move the playhead to a block's stable frame after the entry animation: rests mid-entry so the content looks like it has "built-in transparency". */
   const seekBlockSettled = (id: string) => {
     const b = compRef.current.blocks.find((x) => x.id === id);
     if (!b || playingRef.current) return;
@@ -5780,14 +4977,12 @@ export function HyperframesWorkbench({
       ),
     );
   };
-  /** Empty component block "AI generate": open the gen panel (component tab); when the output is inserted, prefer filling this empty block (elementTargetRef). */
   const elementTargetRef = useRef<string | null>(null);
   const aiFillBlock = (id: string) => {
     elementTargetRef.current = id;
     openGeneration("element");
     toast.info(t("workbench.afterGeneratingClickInsert"));
   };
-  /** Template panel → insert a new block of that template at the playhead (default slot data, edit with AI after). */
   const insertTemplateBlock = (
     templateId: string,
     kitProps?: Record<string, unknown>,
@@ -5795,9 +4990,6 @@ export function HyperframesWorkbench({
     const startSec = Math.max(0, Math.round(tRef.current * 10) / 10);
     let base = newBlock(templateId, { startSec });
     if (templateId.startsWith("kit:")) {
-      // Kit blocks: language-neutral sample props (defaults carry the design; the value/text is the only content),
-      // a boxed default region, and enough duration for the staged entrance to read.
-      // Props tuned in the preview lightbox win over the samples; duration matches the preview
       base = {
         ...base,
         slots: {
@@ -5830,8 +5022,6 @@ export function HyperframesWorkbench({
     );
   };
 
-  /** Persistent UI text entry: insert a deterministic native text clip at the playhead, select it,
-   * and hand off to the same Text panel used by Agent-created titles. */
   const insertDisplayText = (preset: DisplayTextPresetId = "clean", at?: { text: string; startSec: number; durationSec: number }) => {
     const startSec = Math.max(0, Math.round((at?.startSec ?? tRef.current) * 10) / 10);
     const durationSec = at ? Math.max(0.5, Math.round(at.durationSec * 100) / 100) : 3;
@@ -5854,8 +5044,7 @@ export function HyperframesWorkbench({
     }
     setSelectedShotId(null);
     setSelectedId(block.id);
-    setFloatWin(null);
-    setLibTab("text");
+    setFloatWin("text");
     setLibCollapsed(false);
     if (!playing) applyT(Math.max(0, startSec + 0.01));
   };
@@ -5879,40 +5068,25 @@ export function HyperframesWorkbench({
       return;
     }
   };
-  /** Commit the inspector's values on a component (registered or bespoke — the engine's unified
-   *  contract decides where they persist): one undo step. Deliberately not patchOverlays (which never
-   *  snapshots) — a colour or number the user tuned must undo. */
-  /** Editing skills switched on for this project (the chat's editing-skills dialog): one undo step. */
   const setEditingSkills = (ids: string[]) => {
     const edit = commit({ op: "command", input: { command: { type: "editingSkills.set", ids } } });
     if (!edit.ok) toast.error(editorErrorMessage(edit.error));
   };
-  /** The creator's answer to one confirm-list item, stored in the project for the agent to read. */
-  const answerHandoff = (id: string, status: "open" | "confirmed" | "changed", answer?: string) => {
-    const edit = commit({ op: "command", input: { command: { type: "handoff.patch", id, status, ...(answer ? { answer } : {}) } } });
-    if (!edit.ok) toast.error(editorErrorMessage(edit.error));
-  };
-  // Stable identities for the memoized chat (the latest closures are read through the ref).
-  const chatDocCbsRef = useRef({ setEditingSkills, answerHandoff });
-  chatDocCbsRef.current = { setEditingSkills, answerHandoff };
+  const chatDocCbsRef = useRef({ setEditingSkills });
+  chatDocCbsRef.current = { setEditingSkills };
   const chatDocCbs = useMemo(() => ({
     setEditingSkills: (ids: string[]) => chatDocCbsRef.current.setEditingSkills(ids),
-    answerHandoff: (id: string, status: "open" | "confirmed" | "changed", answer?: string) => chatDocCbsRef.current.answerHandoff(id, status, answer),
   }), []);
   const patchComponentValues = (id: string, next: Record<string, unknown>) => {
     const block = compRef.current.blocks.find((x) => x.id === id);
     if (!block || genIdsRef.current.has(id)) return;
     const slots = nextPropsSlots(block, next, compRef.current.look);
-    // Text and number fields hand back the form on every keystroke: one field's edits are one step.
     const edit = commit({ op: "overlay.patch", input: { updates: [{ clipId: id, block: { slots } }] } }, { undo: fieldCoalesce(`props:${id}`, block.slots, slots) });
     if (!edit.ok) {
       toast.error(editorErrorMessage(edit.error));
       return;
     }
   };
-  /** Inspector edits to whole-block fields (box, scale, rotation, opacity, bg, border, radius, label,
-   *  timing): one undo step through the document command, so the same patch pipeline that serves the
-   *  floating bar and the handles (hf:boxSize / hf:blockStyle / hf:blockTiming) paints the preview. */
   const patchInspectorBlock = (id: string, patch: { startSec?: number; durationSec?: number; block?: Record<string, unknown> }) => {
     if (genIdsRef.current.has(id)) return;
     const edit = commit({ op: "overlay.patch", input: {
@@ -5923,13 +5097,7 @@ export function HyperframesWorkbench({
       return;
     }
   };
-  /** Generated video → set as the main video. The CDN has no CORS headers, so fetch bytes through the /api/media/fetch same-origin proxy.
-   *  Swapping the main video = a new project (pickVideoFile clears shots/blocks) — confirm first if there's content. */
-  /** Global caption style (shared by the captions panel + canvas handles): patch merged onto the current effective style, applied uniformly to all sentence-level captions. */
-  /* ---------------- Unified gen panel (one chat interaction for image/video/component) ---------------- */
 
-  // Timeline block drag: move (clamped to [0, dur]) / trim both ends. Don't move a generating block (its time window was already fed to the worker)
-  // The timeline reports a move or a trim once, on release: one gesture = one undo step.
   const moveBlock = (id: string, startSec: number) => {
     if (genLockToast(id)) return;
     const edit = commit({ op: "overlay.patch", input: {
@@ -5956,12 +5124,30 @@ export function HyperframesWorkbench({
     const edit = commit({ op: "captions.resize", input: { clipId: id, edge, atSec } });
     if (!edit.ok) toast.error(editorErrorMessage(edit.error));
   };
-  // Materialize the legacy pre-shots representation only. An explicit [] is a real empty track.
   const ensureShots = (c: Composition): VideoShot[] => videoTrackShots(c);
 
-  // Audio tracks orchestration (upload/generate/clips/engine sync/export payload — see use-bgm.ts).
-  // Called here (not earlier) because pushUndoSnapshot is a const — TDZ before its definition.
+  const [loudnessBusy, setLoudnessBusy] = useState(false);
+  const setMixLoudness = async (on: boolean) => {
+    const patch = async () => {
+      if (!on) return { loudness: undefined };
+      const measured = await measureMixLoudness();
+      const gainDb = measured === null ? null : loudnessGainDb(measured, SCENE_TARGET_LUFS);
+      return gainDb === null ? null : { loudness: { targetLufs: SCENE_TARGET_LUFS, gainDb } };
+    };
+    setLoudnessBusy(true);
+    try {
+      const next = await patch();
+      if (!next) return;
+      const result = commit({ op: "command", input: { command: { type: "processing.patch", patch: next } } });
+      if (!result.ok) toast.error(editorErrorMessage(result.error));
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setLoudnessBusy(false);
+    }
+  };
   const audioOps = useAudioTracks({
+    measureMixLoudness,
     projectId,
     comp,
     compRef,
@@ -5977,12 +5163,95 @@ export function HyperframesWorkbench({
     clipFilesRef,
     tRef,
     pickFile,
-    backupMediaToCloud,
   });
   audioExportRef.current = audioOps.audioForExport;
-  // Word masks (beeped / muted words): narrative sources are keyed by src in the engine; audio-lane and
-  // visual-lane clips carry theirs inside their engine specs, which are re-fed here since masks live on
-  // the document, outside the audio hook's own deps.
+  const [voiceSplitProgress, setVoiceSplitProgress] = useState<number | null>(null);
+  const [voiceSplitStems, setVoiceSplitStems] = useState(false);
+  const voiceSplitStopRef = useRef<AbortController | null>(null);
+  const voiceSplitTarget = (shot: VideoShot | null): { sig: string; label: string; startSec: number; inSec: number; outSec?: number; speed?: number; volumeDb: number; fadeInSec: number; fadeOutSec: number; mute: () => void } | null => {
+    const audioId = selectedAudioIdRef.current;
+    const audio = audioId ? (compRef.current.audioTracks ?? []).find((candidate) => candidate.id === audioId) : undefined;
+    if (audio) {
+      if (!audio.sig) return null;
+      const d = audioClipDefaults(audio);
+      return { sig: audio.sig, label: audio.label ?? '', startSec: d.startSec, inSec: d.inSec, ...(Number.isFinite(d.outSec) ? { outSec: d.outSec } : {}), ...(d.speed !== 1 ? { speed: d.speed } : {}), volumeDb: d.volumeDb, fadeInSec: d.fadeInSec, fadeOutSec: d.fadeOutSec, mute: () => audioOps.patchClip(audio.id, { muted: true }) };
+    }
+    if (!shot) return null;
+    const span = videoShotTimelineSpans(ensureShots(compRef.current), renderVideoPlacements).find((candidate) => candidate.clip.id === shot.id);
+    const sig = shot.src ? shot.srcSig ?? null : videoSigRef.current;
+    if (!span || !sig) return null;
+    return { sig, label: '', startSec: span.editedStart, inSec: shot.srcStart, outSec: shot.srcEnd, volumeDb: shot.volumeDb ?? 0, fadeInSec: shot.audioFadeInSec ?? 0, fadeOutSec: shot.audioFadeOutSec ?? 0, mute: () => setShotAudio(shot.id, { mute: true }) };
+  };
+  const separateVoice = async (keep: 'voice' | 'background' | string[], shot: VideoShot | null) => {
+    const providers = studioProviders();
+    const target = voiceSplitTarget(shot);
+    const stems = Array.isArray(keep);
+    const failed = stems ? 'panels.separateStemsFailed' : 'panels.separateVoiceFailed';
+    if (!(stems ? providers.separateStems : providers.separateVoice) || !projectId || !target || voiceSplitStopRef.current) return;
+    const stop = new AbortController();
+    voiceSplitStopRef.current = stop;
+    setVoiceSplitStems(stems);
+    setVoiceSplitProgress(0);
+    try {
+      const options = { onProgress: (fraction: number) => setVoiceSplitProgress(fraction), signal: stop.signal };
+      const request = { sig: target.sig, projectId, label: target.label };
+      const made = stems ? await providers.separateStems!({ ...request, keep }, options) : await providers.separateVoice!(request, options);
+      if (stop.signal.aborted) return;
+      if (made === 'no-sound') return void toast.info(t('panels.separateNoSound'));
+      if (!made) return void toast.error(t(failed));
+      const stem = 'url' in made ? made : made[keep as 'voice' | 'background'];
+      const id = await audioOps.mountAudioFromUrl(stem.url, stem.name.replace(/\.wav$/i, ''), { sig: stem.sig, startSec: target.startSec });
+      if (!id) return;
+      audioOps.patchClip(id, { startSec: target.startSec, inSec: target.inSec, ...(target.outSec != null ? { outSec: target.outSec } : {}), ...(target.speed ? { speed: target.speed } : {}), volumeDb: target.volumeDb, fadeInSec: target.fadeInSec, fadeOutSec: target.fadeOutSec });
+      target.mute();
+      setSelectedAudioId(id);
+    } catch {
+      if (!stop.signal.aborted) toast.error(t(failed));
+    } finally {
+      if (voiceSplitStopRef.current === stop) voiceSplitStopRef.current = null;
+      setVoiceSplitProgress(null);
+    }
+  };
+  const [qualityRun, setQualityRun] = useState<{ shotId: string; action: VideoQualityAction; progress: number } | null>(null);
+  const qualityStopRef = useRef<AbortController | null>(null);
+  const qualitySource = (shot: VideoShot | null) => {
+    const sig = shot ? (shot.src ? shot.srcSig ?? null : videoSigRef.current) : null;
+    if (!shot || !sig) return null;
+    const asset = Object.values(editorDocumentRef.current.assets).find((candidate) => candidate.locator.localSig === sig);
+    const width = asset?.metadata?.width, height = asset?.metadata?.height;
+    return { sig, label: asset?.label ?? '', shortSide: width && height ? Math.min(width, height) : null };
+  };
+  const improveShot = async (shot: VideoShot, action: VideoQualityAction) => {
+    const improve = studioProviders().improveVideo;
+    const source = qualitySource(shot);
+    if (!improve || !projectId || !source || qualityStopRef.current) return;
+    const stop = new AbortController();
+    qualityStopRef.current = stop;
+    setQualityRun({ shotId: shot.id, action, progress: 0 });
+    try {
+      const made = await improve.run({ sig: source.sig, projectId, label: source.label, from: shot.srcStart, to: shot.srcEnd, ...action }, { onProgress: (progress) => setQualityRun((run) => (run ? { ...run, progress } : run)), signal: stop.signal });
+      if (stop.signal.aborted) return;
+      if (!made) return void toast.error(t('panels.quality.failed'));
+      const assetId = newLocalAssetId();
+      const label = made.name.replace(/\.mp4$/i, '');
+      const undo: CommitUndo = { coalesce: `quality:${shot.id}:${assetId}` };
+      const outcome = commit([
+        { op: 'agent.timeline', input: { tool: 'register_media', input: { assets: [{ id: assetId, kind: 'video', label, localSig: made.sig }] } } },
+        { op: 'agent.timeline', input: { tool: 'swap_clip_media', input: { clipId: shot.id, assetId } } },
+        { op: 'agent.timeline', input: { tool: 'set_clip_properties', input: { items: [{ clipId: shot.id, source: [0, made.durationSec] }] } } },
+      ], { undo });
+      if (!outcome.ok) return void toast.error(t('panels.quality.failed'));
+      const entry = localFileAssetIndexEntry({ id: assetId, kind: 'video', label, localSig: made.sig }, Date.now());
+      if (entry) registerLocalAsset(entry);
+      if (!made.sound) setShotAudio(shot.id, { mute: true }, undo);
+      toast.success(t('panels.quality.done'));
+    } catch {
+      if (!stop.signal.aborted) toast.error(t('panels.quality.failed'));
+    } finally {
+      if (qualityStopRef.current === stop) qualityStopRef.current = null;
+      setQualityRun(null);
+    }
+  };
   const engineMaskKeysRef = useRef<Set<string>>(new Set());
   const engineMaskSigRef = useRef('');
   useEffect(() => {
@@ -6008,13 +5277,11 @@ export function HyperframesWorkbench({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorDocument, comp]);
-  /** Switch the rail to the audio settings tab (expanding the rail if the user had collapsed it). */
   const openAudioTab = () => {
     setFloatWin(null);
     setLibTab("audio");
     setLibCollapsed(false);
   };
-  // Selected clip removed (undo, agent edit, delete) → drop the dangling selection
   useEffect(() => {
     if (
       selectedAudioId &&
@@ -6036,7 +5303,6 @@ export function HyperframesWorkbench({
     );
     if (!exists) setSelectedVisualClipId(null);
   }, [renderPlan, selectedVisualClipId]);
-  // Narration denoise (bake/cache/dub/export substitution — see use-denoise.ts)
   const denoiseOps = useDenoise({
     comp,
     compRef,
@@ -6050,23 +5316,14 @@ export function HyperframesWorkbench({
   });
   denoiseExportRef.current = denoiseOps.denoiseForExport;
 
-  /** Editable caption lines for the captions panel, in edited-timeline order across all sources.
-   *  Walk the shot spans; a sentence overlapping a span joins at that span's edited time; split shots
-   *  sharing a sentence dedupe to the first occurrence. */
 
-  /** Read a remote video's duration (metadata only). Streaming webm (MediaRecorder output) has duration=Infinity at
-   *  the metadata stage: seek to a huge value to force the browser to compute the real duration (classic fix), 3s fallback.
-   *  A just-uploaded URL may hit CDN propagation delay (first fetch 404): retry 2 more times, 1.2s apart. */
 
-  /** Runtime transcript mirrors, carried into an operation only when the document lacks them. */
   const currentTranscripts = () => transcriptInputsFor(editorDocumentRef.current, asrRef.current, clipAsrRef.current);
-  /** Remove narration ranges as one undo step; the receipt carries the resulting composition. */
   const commitNarrationRanges = (ranges: { fromSec: number; toSec: number }[]) =>
     commit({ op: "narration.removeRanges", input: { ranges, ...currentTranscripts() } });
   const commitNarrationClipRemoval = (clipIds: readonly string[]) =>
     commit({ op: "narration.removeClips", input: { clipIds, ...currentTranscripts() } });
 
-  /** Split the selected timeline clip(s) at the playhead. Selection owns the operation; track type does not. */
   const splitAtPlayhead = () => {
     const c = compRef.current;
     const audId = selectedAudioIdRef.current;
@@ -6106,11 +5363,8 @@ export function HyperframesWorkbench({
             atFrame < clip.startFrame + clip.durationFrames,
         ),
       );
-      // A linked partner may already have been split by an earlier selected clip. Clips that do
-      // not cross the playhead are intentionally left unchanged, matching NLE multi-selection.
       if (!track) continue;
       const command = { type: "clip.split" as const, trackId: track.id, clipId, atFrame, includeLinked: true };
-      // Preview so a linked partner split by an earlier clip is seen; the commands land as one transaction.
       const split = applyEditorCommand(next, command);
       if (!split.ok) {
         toast.error(editorErrorMessage(split.error));
@@ -6127,13 +5381,10 @@ export function HyperframesWorkbench({
     const landed = commit(splitOps);
     if (!landed.ok) toast.error(editorErrorMessage(landed.error));
   };
-  /** Trim left / right: cut the source footage on the left/right of the playhead in the current shot, everything after
-   *  shifts left, captions/effect blocks compress along with it. Native publication updates compRef synchronously, so sequential Agent trims cannot swallow the previous step. */
   const trimAtPlayhead = (
     side: "left" | "right",
   ): { ok: boolean; error?: string } => {
     const c = compRef.current;
-    // Audio clip selected → trim ITS edge to the playhead (same math the lane handles use)
     const audId = selectedAudioIdRef.current;
     if (audId) {
       const clip = (c.audioTracks ?? []).find((x) => x.id === audId);
@@ -6172,11 +5423,9 @@ export function HyperframesWorkbench({
       return { ok: false, error: editorErrorMessage(edit.error) };
     }
     setSelectedShotId(null);
-    applyT(range.fromSec); // playhead lands at the cut point
+    applyT(range.fromSec);
     return { ok: true };
   };
-  /** Delete scene: ordinary deletes ripple; deleting the final video clip leaves independent
-   *  graphic/audio tracks intact, so an empty primary track is useful rather than destructive. */
   const deleteShot = (sid: string): { ok: boolean; error?: string } => {
     const clips = primaryNarrativeClips(editorDocumentRef.current);
     const range = narrativeClipTimelineRange(editorDocumentRef.current, sid);
@@ -6191,7 +5440,6 @@ export function HyperframesWorkbench({
         return { ok: false, error: editorErrorMessage(edit.error) };
       }
     } else {
-      // Emptying the primary lane intentionally preserves every independent sibling lane.
       const edit = commitNarrationClipRemoval([sid]);
       if (!edit.ok) {
         toast.error(editorErrorMessage(edit.error));
@@ -6202,8 +5450,6 @@ export function HyperframesWorkbench({
     applyT(range.fromSec);
     return { ok: true };
   };
-  /** Bulk-delete multiple shots (multi-select). Delete from the final-cut end backward — removing a later shot doesn't
-   *  affect an earlier shot's final-cut coords. Select-all empties only the primary track. */
   const deleteShots = (ids: Set<string>) => {
     const clips = primaryNarrativeClips(editorDocumentRef.current);
     const targets = clips
@@ -6212,9 +5458,9 @@ export function HyperframesWorkbench({
         clip,
         range: narrativeClipTimelineRange(editorDocumentRef.current, clip.id)!,
       }))
-      .sort((a, b) => b.range.fromSec - a.range.fromSec); // end first
+      .sort((a, b) => b.range.fromSec - a.range.fromSec);
     if (targets.length === 0) return;
-    if (targets.length === 1) return deleteShot(targets[0]!.clip.id); // degrade to single delete (reuse guard/landing point)
+    if (targets.length === 1) return deleteShot(targets[0]!.clip.id);
     if (targets.length === clips.length) {
       const edit = commitNarrationClipRemoval(
         targets.map((target) => target.clip.id),
@@ -6239,11 +5485,6 @@ export function HyperframesWorkbench({
     applyT(Number.isFinite(firstStart) ? firstStart : 0);
     toast.success(t("workbench.deletedNScenes", { n: targets.length }));
   };
-  /** Delete a SOURCE from the track (assets-panel delete): every shot cut from that source goes. Overlay
-   *  blocks ripple while video remains; removing all video keeps independent tracks intact. Equal-footing: the first-loaded source
-   *  gets no special treatment (src = null addresses it, even when its bytes are missing). One undo snapshot;
-   *  blob URLs stay alive, so undo restores a playable track for
-   *  this session (only the OPFS bytes are gone for good). */
   const deleteAssetSource = (src: string | null, sig?: string | null): boolean => {
     if (
       sig &&
@@ -6266,7 +5507,7 @@ export function HyperframesWorkbench({
     const shots = ensureShots(compRef.current);
     const spans = clipSpans(shots)
       .filter((sp) => (isMain ? !sp.clip.src : sp.clip.src === src))
-      .sort((a, b) => b.editedStart - a.editedStart); // end first: earlier spans' coords stay valid
+      .sort((a, b) => b.editedStart - a.editedStart);
     if (spans.length === 0 && !isMain) return true;
     const removedClipIds = new Set(spans.map((span) => span.clip.id));
     const primaryTrack = editorDocumentRef.current.timeline.tracks.find(
@@ -6298,21 +5539,6 @@ export function HyperframesWorkbench({
       toast.error(editorErrorMessage(edit.error));
       return false;
     }
-    // Drop the source's cloud byte-rendezvous index too — otherwise the next boot resurrects the
-    // deleted source from the R2 vault (loadLocalVideo miss → vault hit → source re-appears).
-    const deadSigs = new Set(
-      spans.map((sp) => sp.clip.srcSig).filter(Boolean) as string[],
-    );
-    if (cloudMediaRef.current.clips && deadSigs.size) {
-      cloudMediaRef.current = {
-        ...cloudMediaRef.current,
-        clips: Object.fromEntries(
-          Object.entries(cloudMediaRef.current.clips).filter(
-            ([k]) => !deadSigs.has(k),
-          ),
-        ),
-      };
-    }
     if (isMain) {
       setVideoFile(null);
       videoSigRef.current = null;
@@ -6320,24 +5546,46 @@ export function HyperframesWorkbench({
       setAsrSentences(null);
       visualRef.current = null;
       setVisual(null);
-      if (cloudMediaRef.current.video)
-        cloudMediaRef.current = { ...cloudMediaRef.current, video: undefined };
     }
     setSelectedShotId(null);
     setSelectedShotIds(new Set());
     applyT(Math.max(0, firstStart));
     return true;
   };
-  /** Per-asset source liveness: are this source's bytes reachable in THIS session? Main = the loaded
-   *  File; local clips = the held File map; remote URLs count as live (fetchable). Drives the panel's
-   *  restore-card variant and the timeline's missing-source strip. */
+  const followedSwapsRef = useRef(new Set<string>());
+  const followingSwapsRef = useRef(false);
+  const followReplacedMedia = async (swaps: ReadonlyArray<{ from: string; to: string }>) => {
+    if (followingSwapsRef.current) return;
+    followingSwapsRef.current = true;
+    let moved = 0;
+    let kept = 0;
+    try {
+      const output = projectOutputs.outputsRef.current.active.id;
+      for (const swap of swaps) {
+        const key = `${output}:${swap.from}:${swap.to}`;
+        if (followedSwapsRef.current.has(key)) continue;
+        const clipIds = editorDocumentRef.current.timeline.tracks.flatMap((track) => track.clips).filter((clip) => "assetId" in clip && clip.assetId === swap.from).map((clip) => clip.id);
+        const known = () => !!editorDocumentRef.current.assets[swap.to] || localAssetIndexRef.current.some((entry) => entry.assetId === swap.to);
+        for (let tries = 0; clipIds.length && tries < 20 && !known(); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+        if (clipIds.length && !known()) continue;
+        followedSwapsRef.current.add(key);
+        for (const clipId of clipIds) {
+          const swapped = await runToolRef.current("swap_clip_media", { clipId, assetId: swap.to });
+          if (swapped.ok) moved += 1;
+          else kept += 1;
+        }
+      }
+    } finally {
+      followingSwapsRef.current = false;
+    }
+    if (moved) toast.success(t("workbench.clipsFollowedNewFile", { n: moved }));
+    if (kept) toast.warn(t("workbench.clipsKeptOldFile", { n: kept }));
+  };
   const srcLive = (src: string) => {
     return sourceRuntimeIsLive(src, {
       runtimeFileUrls: clipFilesRef.current,
     });
   };
-  /** Per-asset reconnect (user gesture): handle/OPFS first (may prompt for permission), then the R2
-   *  vault, then a manual re-pick verified against the sig. src = null targets the main source. */
   const reconnectSource = async (src: string | null, sig?: string | null) => {
     const indexedKind = sig
       ? localAssetIndexRef.current.find((entry) => entry.contentSig === sig)?.kind
@@ -6346,16 +5594,6 @@ export function HyperframesWorkbench({
       ? localAssetIndexRef.current.find((entry) => entry.contentSig === sig)
       : undefined;
     let f = sig ? (indexed ? await resolveAssetBytes(indexed, { projectId }) : await loadLocalVideo(sig)) : null;
-    if (!f && sig) {
-      const vaulted =
-        src == null
-          ? cloudMediaRef.current.video?.sig === sig
-          : !!cloudMediaRef.current.clips?.[sig];
-      if (vaulted) {
-        const cf = await studioProviders().vault.fetch(sig);
-        if (cf) f = alignFileToSig(cf, sig, indexed?.label); // vault files carry their own name/mtime — realign or the identity drifts
-      }
-    }
     if (!f) {
       f = await pickFile(indexedKind === "image" ? "image/*" : "video/*");
       if (!f) return;
@@ -6379,16 +5617,15 @@ export function HyperframesWorkbench({
       indexedKind === "image" ? "image" : "video",
     );
   };
-  /** Bulk-delete multiple component blocks (⌘ multi-select/marquee). The caption layer (pure computed product) and generating blocks are skipped; one undo snapshot. */
   const deleteBlocks = (ids: Set<string>) => {
     const targets = compRef.current.blocks.filter(
       (b) =>
         ids.has(b.id) && !isSentenceCaption(b) && !genIdsRef.current.has(b.id),
     );
     if (targets.length === 0) return;
-    if (targets.length === 1) return removeBlock(targets[0]!.id); // degrade to single delete (reuse instant-remove/guard)
+    if (targets.length === 1) return removeBlock(targets[0]!.id);
     const kill = new Set(targets.map((b) => b.id));
-    for (const b of targets) postPreview({ type: "hf:remove", id: b.id }); // remove blocks from the frame instantly, don't wait for the debounced rebuild
+    for (const b of targets) postPreview({ type: "hf:remove", id: b.id });
     const edit = commit({ op: "overlay.remove", input: { clipIds: [...kill] } });
     if (!edit.ok) {
       toast.error(editorErrorMessage(edit.error));
@@ -6419,16 +5656,111 @@ export function HyperframesWorkbench({
   };
   const selectedLayoutClip = selectedVisualClipId
     ? editorDocument.timeline.tracks
-        .flatMap((track) => track.id === editorDocument.semantics.primaryNarrativeTrackId || track.role === "pipLayer" ? [] : track.clips)
+        .flatMap((track) => track.id === editorDocument.semantics.primaryNarrativeTrackId ? [] : track.clips)
         .find((clip): clip is MediaTimelineClip => clip.id === selectedVisualClipId && clip.kind === "media") ?? null
     : null;
   const selectedShot =
     selectedCanvasMedia?.assetKind === "video"
       ? selectedCanvasMedia.settingsShot
       : null;
+  const selectedShotClip = selectedShot
+    ? editorDocument.timeline.tracks
+        .flatMap((track) => track.clips)
+        .find((clip) => clip.id === selectedShot.id && (clip.kind === "narrative" || clip.kind === "media")) ?? null
+    : null;
+  const selectedImageClip = (() => {
+    if (!selectedVisualClipId) return null;
+    for (const track of editorDocument.timeline.tracks) {
+      const clip = track.clips.find((candidate) => candidate.id === selectedVisualClipId);
+      if (clip?.kind === "media" && editorDocument.assets[clip.assetId]?.kind === "image") return { trackId: track.id, clip };
+    }
+    return null;
+  })();
+  const effectFrame = Math.round(canvasPreviewSec * editorDocument.canvas.fps);
+  const effectTargetList = effectTargets(editorDocument, effectSelection, effectFrame);
+  const applyEffectUpdates = (updates: readonly EffectUpdate[]) => {
+    if (!updates.length) return;
+    const primaryId = editorDocumentRef.current.semantics.primaryNarrativeTrackId;
+    const spine = updates.filter((update) => update.target.trackId === primaryId);
+    const ops: DocumentOp[] = spine.length
+      ? [{ op: "narrative.patch", input: { updates: spine.map((update) => ({ clipId: update.target.clipId, patch: { filter: update.next && !colorIsNeutral(update.next) ? update.next : null } })) } }]
+      : [];
+    for (const { target, next } of updates) {
+      if (target.trackId === primaryId) continue;
+      if (target.kind === "video") ops.push({ op: "media.videoSettings", input: { trackId: target.trackId, clipId: target.clipId, patch: { filter: next && !colorIsNeutral(next) ? next : null } } });
+      else ops.push({ op: "command", input: { command: { type: "clip.patch", trackId: target.trackId, clipId: target.clipId, patch: { filter: normalizeColor(next) } } } });
+    }
+    const result = commit(ops);
+    if (!result.ok) toast.error(editorErrorMessage(result.error));
+    for (const { target, next } of updates) {
+      if (target.kind === "image") {
+        if (result.ok) showImageGrade(target.clipId, normalizeColor(next));
+        continue;
+      }
+      const elKey = target.trackId === primaryId ? `clip_${target.clipId}` : `hf-visual-${target.clipId}`;
+      void loadLutsFor([next], editorDocumentRef.current).then(() => videoEngineRef.current?.previewColor(elKey, undefined));
+    }
+  };
+  const previewEffectUpdates = (updates: readonly EffectUpdate[]) => {
+    for (const { target, next } of updates) {
+      if (!next) continue;
+      if (target.kind === "image") showImageGrade(target.clipId, next);
+      else previewShotFilter(target.clipId, next);
+    }
+  };
+  const effectRegionEditor = (() => {
+    if (!effectEdit || !effectsListOpen || playing || scrubHideSel) return null;
+    const at = effectFrame;
+    const target = effectTargetList.find((candidate) => at >= candidate.startFrame && at < candidate.endFrame && candidate.filter?.effects?.some((effect) => effect.id === effectEdit && effect.regions?.length));
+    const regions = target?.filter?.effects?.find((effect) => effect.id === effectEdit)?.regions;
+    if (!target || !regions?.length) return null;
+    const geometry = (() => {
+      const primaryId = editorDocument.semantics.primaryNarrativeTrackId;
+      if (target.trackId === primaryId) {
+        if (primaryNarrative.hidden) return null;
+        const entry = renderPlan.narrative.find((candidate) => candidate.clipId === target.clipId);
+        return entry?.clip.enabled ? narrativeCanvasGeometry(entry) : null;
+      }
+      const track = renderPlan.tracks.find((candidate) => candidate.id === target.trackId);
+      const entry = track && !track.hidden ? track.clips.find((candidate) => candidate.clipId === target.clipId) : undefined;
+      return entry && entry.clip.kind === "media" && entry.clip.enabled ? visualCanvasGeometry(entry, entry.clip) : null;
+    })();
+    if (!geometry) return null;
+    const id = effectEdit;
+    const toRegion = (box: MediaCanvasBox, keepSize: boolean): PictureEffectRegion | undefined => {
+      const raw = canvasBoxPictureRegion(geometry, box);
+      if (!keepSize) {
+        const x = Math.max(0, raw.x);
+        const y = Math.max(0, raw.y);
+        return normalizePictureEffectRegion({ x, y, w: Math.min(1, raw.x + raw.w) - x, h: Math.min(1, raw.y + raw.h) - y });
+      }
+      const w = Math.min(1, raw.w);
+      const h = Math.min(1, raw.h);
+      return normalizePictureEffectRegion({ x: Math.min(1 - w, Math.max(0, raw.x)), y: Math.min(1 - h, Math.max(0, raw.y)), w, h });
+    };
+    const current = Math.min(effectArea, regions.length - 1);
+    const boxes = regions.map((region) => pictureRegionCanvasBox(geometry, region));
+    const withArea = (next: PictureEffectRegion) => regions.map((region, index) => (index === current ? next : region));
+    const drag = (keepSize: boolean) => ({
+      box: boxes[current]!,
+      onLive: (box: MediaCanvasBox) => {
+        const next = toRegion(box, keepSize);
+        if (next) previewEffectUpdates(patchEffectOn(effectTargetList, id, { regions: withArea(next) }));
+      },
+      onCommit: (box: MediaCanvasBox) => {
+        const next = toRegion(box, keepSize);
+        if (next) applyEffectUpdates(patchEffectOn(effectTargetList, id, { regions: withArea(next) }));
+      },
+    });
+    const remove = () => {
+      const rest = regions.filter((_, index) => index !== current);
+      applyEffectUpdates(patchEffectOn(effectTargetList, id, { regions: rest.length ? rest : null }));
+      if (rest.length) setEffectArea(Math.min(current, rest.length - 1));
+      else setEffectEdit(null);
+    };
+    return { boxes, current, drag, remove, choose: setEffectArea };
+  })();
 
-  // Shortcut context: these are per-render closures, the keydown listener mounts once and reads the latest via ref
-  /** ⌘Z undo: pop the snapshot stack (same stack as the agent undo tool; same guard — no rollback while generating). */
   const undoLast = () => {
     if (genIdsRef.current.size) {
       toast.error(t("workbench.elementGeneratingUndoAfter"));
@@ -6447,9 +5779,6 @@ export function HyperframesWorkbench({
     }
     redoStackRef.current.push(editorDocumentRef.current);
     committer.replace(prev, { origin: "restore" });
-    // Transcript caches are runtime mirrors of V2. A caption-copy undo must restore them from the
-    // same snapshot immediately; otherwise the caption relay effect would write the newer text back
-    // over the restored document on the next render.
     activateOutputDocumentRef.current(prev, compRef.current);
     setSelectedId(null);
     setSelectedShotId(null);
@@ -6461,7 +5790,6 @@ export function HyperframesWorkbench({
           : ""),
     );
   };
-  /** ⇧⌘Z redo: pop the redo stack (only undo feeds it; a new edit voids the whole line). Push directly to the undo stack, not via pushUndoSnapshot — that would clear the redo line. */
   const redoLast = () => {
     if (genIdsRef.current.size) {
       toast.error(t("workbench.elementGeneratingRedoAfter"));
@@ -6486,10 +5814,11 @@ export function HyperframesWorkbench({
           : ""),
     );
   };
-  /** The Delete key and the toolbar's delete button: one selection, one order. A selected transition
-   *  goes first, then whichever of audio, media, blocks or shots the user picked last (they are
-   *  mutually exclusive). Generating blocks and the last scene are guarded by the delete paths. */
   const deleteSelection = (): boolean => {
+    if (effectRegionEditor) {
+      effectRegionEditor.remove();
+      return true;
+    }
     if (removeSelectedTransition()) return true;
     const audioId = selectedAudioIdRef.current;
     if (audioId) {
@@ -6519,14 +5848,287 @@ export function HyperframesWorkbench({
     }
     return false;
   };
-  /** The playhead to the first or the last moment of the timeline, brought into view if it was off screen. */
+  const formatRangeStamp = (sec: number) => {
+    const clamped = Math.max(0, sec);
+    const mins = Math.floor(clamped / 60);
+    const rem = clamped - mins * 60;
+    return `${mins}:${rem < 10 ? "0" : ""}${rem.toFixed(1)}`;
+  };
+  const findClipForContext = (target: TimelineClipContextTarget | null) => {
+    if (!target || target.kind === "transition") return null;
+    const tracks = editorDocumentRef.current.timeline.tracks;
+    if (target.trackId) {
+      const track = tracks.find((candidate) => candidate.id === target.trackId);
+      const clip = track?.clips.find((candidate) => candidate.id === target.id);
+      if (track && clip) return { track, clip };
+    }
+    for (const track of tracks) {
+      const clip = track.clips.find((candidate) => candidate.id === target.id);
+      if (clip) return { track, clip };
+    }
+    return null;
+  };
+  const clipMenuInfo = (() => {
+    if (!clipContextMenu) return null;
+    if (clipContextMenu.kind === "transition") {
+      return {
+        enabled: true,
+        muted: false,
+        canDuplicate: false,
+        canSplit: false,
+        canToggleEnabled: false,
+        canToggleMute: false,
+        canEffects: false,
+        canSettings: false,
+        canExport: hasContent && !exporting && clipContextMenu.endSec - clipContextMenu.startSec > 0.04,
+      };
+    }
+    const tracks = editorDocument.timeline.tracks;
+    let foundTrack = clipContextMenu.trackId
+      ? tracks.find((candidate) => candidate.id === clipContextMenu.trackId)
+      : undefined;
+    let foundClip = foundTrack?.clips.find((candidate) => candidate.id === clipContextMenu.id);
+    if (!foundClip) {
+      for (const track of tracks) {
+        const clip = track.clips.find((candidate) => candidate.id === clipContextMenu.id);
+        if (clip) {
+          foundTrack = track;
+          foundClip = clip;
+          break;
+        }
+      }
+    }
+    if (!foundTrack || !foundClip) return null;
+    const locked = foundTrack.locked || genIdsRef.current.has(foundClip.id);
+    const isVideoMedia = foundClip.kind === "media" && editorDocument.assets[foundClip.assetId]?.kind === "video";
+    const muted =
+      foundClip.kind === "audio"
+        ? !!foundClip.properties.muted
+        : foundClip.kind === "narrative"
+          ? !!foundClip.properties.audioMuted
+          : foundClip.kind === "media" && isVideoMedia
+            ? !!foundClip.video?.audioMuted
+            : false;
+    return {
+      enabled: foundClip.enabled,
+      muted,
+      canDuplicate:
+        !locked &&
+        (foundClip.kind === "narrative" ||
+          foundClip.kind === "media" ||
+          foundClip.kind === "graphic" ||
+          foundClip.kind === "audio" ||
+          (foundClip.kind === "caption" && !foundClip.managed)),
+      canSplit:
+        !locked &&
+        foundClip.kind !== "caption" &&
+        clipContextMenu.endSec - clipContextMenu.startSec > 0.16,
+      canToggleEnabled: !locked,
+      canToggleMute: !locked && (foundClip.kind === "audio" || foundClip.kind === "narrative" || isVideoMedia),
+      canEffects: foundClip.kind === "narrative" || foundClip.kind === "media",
+      canSettings:
+        foundClip.kind === "narrative" ||
+        foundClip.kind === "media" ||
+        (foundClip.kind === "graphic" && foundClip.block.templateId === "media"),
+      canExport: hasContent && !exporting && clipContextMenu.endSec - clipContextMenu.startSec > 0.04,
+    };
+  })();
+  const nonOverlappingStartFrame = (
+    clips: ReadonlyArray<{ startFrame: number; durationFrames: number }>,
+    preferredStart: number,
+    durationFrames: number,
+  ) => {
+    const preferredEnd = preferredStart + durationFrames;
+    const overlaps = clips.some(
+      (candidate) => candidate.startFrame < preferredEnd && candidate.startFrame + candidate.durationFrames > preferredStart,
+    );
+    if (!overlaps) return preferredStart;
+    return clips.reduce((maxEnd, candidate) => Math.max(maxEnd, candidate.startFrame + candidate.durationFrames), 0);
+  };
+  const duplicateContextClip = (target: TimelineClipContextTarget) => {
+    const found = findClipForContext(target);
+    if (!found) return;
+    const { track, clip } = found;
+    const newClipId = `${clip.kind === "graphic" ? "blk" : clip.kind === "audio" ? "aud" : "clip"}_${shotId()}`;
+    if (clip.kind === "graphic" || clip.kind === "caption") {
+      const startFrame = nonOverlappingStartFrame(track.clips, clip.startFrame + clip.durationFrames, clip.durationFrames);
+      const res = commit({
+        op: "command",
+        input: { command: { type: "overlay.duplicate", clipId: clip.id, newClipId, startFrame, toTrackId: track.id } },
+      });
+      if (!res.ok) {
+        toast.error(editorErrorMessage(res.error));
+        return;
+      }
+      setSelectedId(newClipId);
+      setSelectedShotId(null);
+      setSelectedVisualClipId(null);
+      toast.success(t("workbench.clipMenuDuplicated"));
+      return;
+    }
+    if (clip.kind === "audio") {
+      const startFrame = nonOverlappingStartFrame(track.clips, clip.startFrame + clip.durationFrames, clip.durationFrames);
+      const { linkGroupId: _omitLink, ...rest } = clip;
+      const res = commit({
+        op: "command",
+        input: {
+          command: {
+            type: "audio.insert",
+            trackId: track.id,
+            clip: { ...rest, id: newClipId, startFrame, anchor: { ...clip.anchor }, properties: { ...clip.properties } },
+          },
+        },
+      });
+      if (!res.ok) {
+        toast.error(editorErrorMessage(res.error));
+        return;
+      }
+      setSelectedAudioId(newClipId);
+      toast.success(t("workbench.clipMenuDuplicated"));
+      return;
+    }
+    if (clip.kind === "narrative") {
+      const { startFrame: _omitStart, linkGroupId: _omitLink, ...rest } = clip;
+      const res = commit({
+        op: "command",
+        input: {
+          command: {
+            type: "clips.insert",
+            trackId: track.id,
+            atFrame: clip.startFrame + clip.durationFrames,
+            mode: "ripple",
+            clips: [{ ...rest, id: newClipId, offsetFrames: 0, properties: { ...clip.properties } }],
+          },
+        },
+      });
+      if (!res.ok) {
+        toast.error(editorErrorMessage(res.error));
+        return;
+      }
+      selectShot(newClipId);
+      toast.success(t("workbench.clipMenuDuplicated"));
+      return;
+    }
+    if (clip.kind === "media") {
+      const atFrame = nonOverlappingStartFrame(track.clips, clip.startFrame + clip.durationFrames, clip.durationFrames);
+      const { startFrame: _omitStart, linkGroupId: _omitLink, ...rest } = clip;
+      const res = commit({
+        op: "command",
+        input: {
+          command: {
+            type: "clips.insert",
+            trackId: track.id,
+            atFrame,
+            mode: "overwrite",
+            clips: [{ ...rest, id: newClipId, offsetFrames: 0 }],
+          },
+        },
+      });
+      if (!res.ok) {
+        toast.error(editorErrorMessage(res.error));
+        return;
+      }
+      selectVisualClip(newClipId);
+      toast.success(t("workbench.clipMenuDuplicated"));
+    }
+  };
+  const splitContextClip = (target: TimelineClipContextTarget) => {
+    const found = findClipForContext(target);
+    if (!found) return;
+    const { track, clip } = found;
+    const fps = editorDocumentRef.current.canvas.fps;
+    const clipStartSec = clip.startFrame / fps;
+    const clipEndSec = (clip.startFrame + clip.durationFrames) / fps;
+    const playheadInside = tRef.current > clipStartSec + 0.08 && tRef.current < clipEndSec - 0.08;
+    const clickInside = target.atSec > clipStartSec + 0.08 && target.atSec < clipEndSec - 0.08;
+    const splitSec = playheadInside
+      ? tRef.current
+      : clickInside
+        ? target.atSec
+        : (clipStartSec + clipEndSec) / 2;
+    if (clip.kind === "audio") {
+      const split = audioOps.splitClip(clip.id, splitSec, true);
+      if (!split.ok) toast.error(split.error ?? t("workbench.movePlayheadToSplitAudio"));
+      return;
+    }
+    const atFrame = Math.min(
+      clip.startFrame + clip.durationFrames - 1,
+      Math.max(clip.startFrame + 1, Math.round(splitSec * fps)),
+    );
+    const res = commit({
+      op: "command",
+      input: { command: { type: "clip.split", trackId: track.id, clipId: clip.id, atFrame, includeLinked: true } },
+    });
+    if (!res.ok) toast.error(editorErrorMessage(res.error));
+  };
+  const openContextClipEffects = (target: TimelineClipContextTarget) => {
+    if (target.kind === "visual") selectVisualClip(target.id);
+    else if (target.kind === "shot") selectShot(target.id);
+    if (tRef.current < target.startSec || tRef.current > target.endSec) {
+      applyT(Math.min(target.endSec, Math.max(target.startSec, target.atSec)));
+    }
+    setLibCollapsed(false);
+    setFloatWin(null);
+    setLibTab("effects");
+  };
+  const openContextClipSettings = (target: TimelineClipContextTarget) => {
+    timelineCbs.onOpenClipMotion(target.id);
+  };
+  const toggleContextClipEnabled = (target: TimelineClipContextTarget) => {
+    const found = findClipForContext(target);
+    if (!found) return;
+    setTimelineClipEnabled(found.track.id, found.clip.id, !found.clip.enabled);
+  };
+  const toggleContextClipMute = (target: TimelineClipContextTarget) => {
+    const found = findClipForContext(target);
+    if (!found) return;
+    const { clip } = found;
+    if (clip.kind === "audio") {
+      audioOps.patchClip(clip.id, { muted: !clip.properties.muted }, true);
+      return;
+    }
+    if (clip.kind === "narrative") {
+      setShotAudio(clip.id, { mute: !clip.properties.audioMuted });
+      return;
+    }
+    if (clip.kind === "media" && editorDocumentRef.current.assets[clip.assetId]?.kind === "video") {
+      setShotAudio(clip.id, { mute: !clip.video?.audioMuted });
+    }
+  };
+  const exportContextClip = (target: TimelineClipContextTarget) => {
+    if (target.endSec <= target.startSec + 0.04) return;
+    setExportRange({ startSec: target.startSec, endSec: target.endSec });
+    setExportOpen(true);
+  };
+  const deleteContextClip = (target: TimelineClipContextTarget) => {
+    if (target.kind === "transition") {
+      if (commitTransition({ type: "transitions.remove", ids: [target.id] })) {
+        if (selectedTransitionIdRef.current === target.id) setSelectedTransitionId(null);
+      }
+      return;
+    }
+    if (target.kind === "audio") {
+      audioOps.removeClip(target.id);
+      if (selectedAudioIdRef.current === target.id) setSelectedAudioId(null);
+      return;
+    }
+    if (target.kind === "visual") {
+      deleteVisualClip(target.id);
+      return;
+    }
+    if (target.kind === "block" || target.kind === "caption") {
+      removeBlock(target.id);
+      return;
+    }
+    if (target.kind === "shot") {
+      deleteShots(new Set([target.id]));
+    }
+  };
   const jumpPlayhead = (to: "start" | "end") => {
     if (playingRef.current) setPlaying(false);
     applyT(to === "start" ? 0 : totalDuration(compRef.current));
     locateTimeline(true);
   };
-  /** Whether trimming that side at this moment would cut anything: the playhead is inside the
-   *  selected sound, or inside a clip of the story with at least a frame on that side. */
   const canTrimAt = (side: "left" | "right", now: number): boolean => {
     if (selectedAudioId) {
       const clip = (comp.audioTracks ?? []).find((candidate) => candidate.id === selectedAudioId);
@@ -6547,8 +6149,6 @@ export function HyperframesWorkbench({
     jumpPlayhead,
     floatWin,
   };
-  // Undo/redo button enabled state: every stack change comes with a document re-render, so refs have no visible lag.
-  // A stack top sharing the same reference as the current comp is a no-op snapshot (undoLast skips it on pop), doesn't count as a step.
   const canUndo = (() => {
     const st = undoStackRef.current;
     let i = st.length - 1;
@@ -6557,118 +6157,18 @@ export function HyperframesWorkbench({
   })();
   const canRedo = redoStackRef.current.length > 0;
 
-  /** Component surface background. undefined = transparent (clears the surface). */
-  // Colour pickers and sliders write on every tick: each control's run of edits is one undo step.
   const setBlockBg = (id: string, bg: string | undefined) =>
     patchOverlays([{ clipId: id, block: { bg } }], { coalesce: `bg:${id}` });
-  /** Component border color. undefined = no border. */
   const setBlockBorder = (id: string, border: string | undefined) =>
     patchOverlays([{ clipId: id, block: { border } }], { coalesce: `border:${id}` });
-  /** Component opacity (0–1). ≈1 clears it (back to default). */
   const setBlockOpacity = (id: string, v: number) =>
     patchOverlays([
       { clipId: id, block: { opacity: v >= 0.995 ? undefined : v } },
     ], { coalesce: `opacity:${id}` });
-  /** Component corner radius (comp px). 0 clears it (back to square/default). */
   const setBlockRadius = (id: string, v: number) =>
     patchOverlays([{ clipId: id, block: { radius: v > 0 ? v : undefined } }], { coalesce: `radius:${id}` });
-  /** Component whole rotation (degrees). 0 clears it (back to upright). */
   const setBlockRotation = (id: string, v: number, undo: CommitUndo = { coalesce: `rotation:${id}` }) =>
     patchOverlays([{ clipId: id, block: { rotation: v ? v : undefined } }], undo);
-  /** Person-matte global config (person panel): undefined = all defaults. */
-  const setPersonFx = (fx: PersonFx | undefined) => {
-    // Instant: feather/stroke/background sent straight via hf:personFx to the matte shim (conversion matches assemble);
-    // structural toggles (personFront layer order / first pipeline install) are picked up by the debounced rebuild
-    const W = compRef.current.width;
-    const featherPx =
-      Math.round(
-        (((Math.max(0, Math.min(100, fx?.feather ?? 0)) / 100) * W) / 45) * 10,
-      ) / 10;
-    const strokePx =
-      fx?.stroke && fx.stroke.width > 0
-        ? Math.max(
-            1.2,
-            ((Math.max(0, Math.min(100, fx.stroke.width)) / 100) * W) / 30,
-          )
-        : 0;
-    const bg = fx?.bg
-      ? fx.bg.type === "color"
-        ? fx.bg.color
-        : `#000 center/cover no-repeat url('${fx.bg.url}')`
-      : null;
-    postPreview({
-      type: "hf:personFx",
-      feather: featherPx,
-      strokeW: strokePx,
-      strokeStyle: fx?.stroke?.style ?? "solid",
-      strokeColor: fx?.stroke?.color ?? "#ffffff",
-      strokeAlpha: fx?.stroke?.opacity ?? 1,
-      bg,
-    });
-    const command = commit({ op: "command", input: { command: { type: "appearance.patch", patch: { personFx: fx } } } }, { undo: fieldCoalesce("personFx", compRef.current.personFx, fx) });
-    if (!command.ok) toast.error(editorErrorMessage(command.error));
-  };
-  /** Whether this range's (a source's) mask is mostly complete (≥80% of sample points have frames) — avoids re-running when the toggle is flipped again. */
-  const matteCovered = useCallback(
-    (key: string, from: number, to: number): boolean => {
-      const track = matteTrackRef.current.get(key);
-      if (!track?.length) return false;
-      const expected = Math.max(1, Math.floor((to - from) * MATTE_FPS));
-      let have = 0;
-      for (const f of track)
-        if (f.t >= from - 0.05 && f.t <= to + 0.05) have += 1;
-      return have >= expected * 0.8;
-    },
-    [],
-  );
-  /** Budget a mask segment (progress to matteState; results merged into the corresponding track by **that source's** file time, overwriting old frames in the same segment). */
-  const runMatteBatch = useCallback(
-    async (job: {
-      key: string;
-      file: File;
-      upTo: number;
-      from: number;
-      to: number;
-    }) => {
-      const { key, file, upTo, from, to } = job;
-      matteAbortRef.current?.abort();
-      const ab = new AbortController();
-      matteAbortRef.current = ab;
-      setMatteState({ status: "running", done: 0, total: 1 });
-      try {
-        const arr = await computeMatteTrack(
-          file,
-          upTo,
-          (done, total) => setMatteState({ status: "running", done, total }),
-          ab.signal,
-          { from, to },
-        );
-        if (ab.signal.aborted) return;
-        if (arr?.length) {
-          const eps = 0.001;
-          const kept = (matteTrackRef.current.get(key) ?? []).filter(
-            (f) => f.t < from - eps || f.t > to + eps,
-          );
-          const merged = [...kept, ...arr].sort((a, b) => a.t - b.t);
-          matteTrackRef.current.set(key, merged);
-          setMatteState({
-            status: "ready",
-            done: merged.length,
-            total: merged.length,
-          });
-        } else {
-          setMatteState({ status: "error", done: 0, total: 0 });
-        }
-      } catch (e) {
-        console.warn("[studio] person-matte precompute failed", e);
-        if (!ab.signal.aborted)
-          setMatteState({ status: "error", done: 0, total: 0 });
-      }
-    },
-    [],
-  );
-  /** Locate a shot's matte source file (equal-standing: matte whichever segment's source is selected): narration source
-   *  = main video File; other sources = clipFilesRef (local), remote URLs fetched-and-cached on the fly (also feeding the filmstrip/export). */
   const matteFileForShot = useCallback(
     async (
       s: VideoShot,
@@ -6688,63 +6188,56 @@ export function HyperframesWorkbench({
           })).file;
           clipFilesRef.current.set(s.src, f);
         } catch {
-          /* fallthrough */
         }
       }
       return f ? { key: s.src, file: f, upTo: s.srcEnd } : null;
     },
     [],
   );
-  /** Run matte for a shot (only if frames are missing; clear error if the source file is unavailable). */
-  const runMatteForShot = useCallback(
-    async (s: VideoShot) => {
-      const src = await matteFileForShot(s);
-      if (!src) {
-        toast.error(t("workbench.couldNotGetSource"));
-        setMatteState({ status: "error", done: 0, total: 0 });
-        return;
+  const frameSourcesKey = [...new Set((comp.shots ?? []).filter((s) => s.src).map((s) => s.srcSig ?? s.src))].join("|");
+  const [pictureSearchOn, setPictureSearchOn] = useState(() => !!studioProviders().frameSearch);
+  useEffect(() => studioProviders().frameSearchModel?.subscribe(() => setPictureSearchOn(!!studioProviders().frameSearch)), []);
+  useEffect(() => {
+    if (!studioProviders().frameSearch || !projectId || !bootDataReady) return;
+    const ab = new AbortController();
+    void (async () => {
+      const seen = new Set<string>();
+      for (const shot of compRef.current.shots ?? []) {
+        const sig = shot.src ? shot.srcSig ?? shot.src : null;
+        if (!sig || seen.has(sig) || ab.signal.aborted) continue;
+        seen.add(sig);
+        await indexSource(sig, async () => (await matteFileForShot(shot))?.file ?? null, ab.signal);
       }
-      if (!matteCovered(src.key, s.srcStart, s.srcEnd))
-        await runMatteBatch({
-          key: src.key,
-          file: src.file,
-          upTo: src.upTo,
-          from: s.srcStart,
-          to: s.srcEnd,
-        });
-    },
-    [matteFileForShot, matteCovered, runMatteBatch],
-  );
-  /** Toggle the selected shot's matte (per-segment, no auto-fill — only the enabled segment is computed; any source's segment works). */
-  const toggleShotMatte = useCallback(
-    (on: boolean) => {
-      const sid = selectedShotIdRef.current;
-      if (!sid) return;
-      commitNarrativePatches([
-        {
-          clipId: sid,
-          patch: { properties: { personMatte: on || undefined } },
-        },
-      ]);
-      if (on) {
-        const s = compRef.current.shots?.find((x) => x.id === sid);
-        if (s) void runMatteForShot(s);
+      const waiting: typeof localAssetIndexRef.current = [];
+      for (const entry of localAssetIndexRef.current) {
+        if ((entry.kind ?? "video") !== "audio" && !(await cachedFrameIndex(libraryPictureKey(entry.contentSig)))) waiting.push(entry);
       }
-    },
-    [runMatteForShot],
-  );
-  // Insert-source transcription (policy: captions on = every source should have captions; opening the smart-cut panel = the script must include all clips).
-  // transcribeFile caches by fileSig, the two split halves of the same src share one; failures are blacklisted to avoid re-burning ASR
+      if (ab.signal.aborted || !waiting.length) return;
+      let done = 0;
+      indexProgress.set({ done, total: waiting.length });
+      try {
+        for (const entry of waiting) {
+          if (ab.signal.aborted) return;
+          const key = libraryPictureKey(entry.contentSig);
+          const open = () => loadLocalAssetFile(projectId, entry).catch(() => null);
+          if ((entry.kind ?? "video") === "image") await indexImage(key, open);
+          else await indexSource(key, open, ab.signal, { maxFrames: LIBRARY_VIDEO_FRAMES, step: LIBRARY_STEP_SEC });
+          indexProgress.set({ done: ++done, total: waiting.length });
+        }
+      } finally {
+        indexProgress.set({ done: 0, total: 0 });
+      }
+    })();
+    return () => ab.abort();
+  }, [projectId, bootDataReady, frameSourcesKey, localAssetIndexRev, matteFileForShot, pictureSearchOn]);
   const clipAsrBusyRef = useRef<Set<string>>(new Set());
   const clipAsrFailRef = useRef<Set<string>>(new Set());
   const captionsOn = isCaptionsOn(comp);
   useEffect(() => {
-    if (editingMode !== "captions" && !captionsOn) return;
+    if (!transcriptOpen && !captionsOn) return;
     const assetIdByClipId = new Map(primaryNarrativeClips(editorDocumentRef.current).map((clip) => [clip.id, clip.assetId]));
     for (const shot of (comp.shots ?? []).filter((s) => s.src)) {
       const src = shot.src!;
-      // The document owns the transcript: a source it already holds (even an empty "no speech"
-      // result) is never recognized again just because the runtime copy sits under another key.
       const assetId = assetIdByClipId.get(shot.id);
       if (assetId && Object.prototype.hasOwnProperty.call(editorDocumentRef.current.semantics.transcripts, assetId)) continue;
       if (
@@ -6756,14 +6249,12 @@ export function HyperframesWorkbench({
       clipAsrBusyRef.current.add(src);
       void (async () => {
         try {
-          const got = await matteFileForShot(shot); // same source-file location: local = clipFilesRef, remote fetched-and-cached on the fly
+          const got = await matteFileForShot(shot);
           if (!got) {
             clipAsrFailRef.current.add(src);
             return;
           }
           const segs = await studioProviders().transcriber.transcribe(got.file, { projectId });
-          // The document owns the transcript: land it on the clip's asset if the source is still
-          // placed, then mirror the runtime copy so the re-lay below can read it right away.
           const landedAssetId = primaryNarrativeClips(editorDocumentRef.current)
             .find((clip) => clip.id === shot.id || compRef.current.shots?.some((s) => s.id === clip.id && s.src === src))?.assetId;
           if (landedAssetId) {
@@ -6771,26 +6262,16 @@ export function HyperframesWorkbench({
           }
           setClipAsr((m) => ({ ...m, [src]: segs }));
           clipAsrRef.current = { ...clipAsrRef.current, [src]: segs };
-          // The native caption derivation effect observes clipAsr and relays this source atomically.
         } catch (e) {
           console.warn("[studio] clip transcribe failed", e);
-          clipAsrFailRef.current.add(src); // don't retry this session, avoids hammering ASR
+          clipAsrFailRef.current.add(src);
         } finally {
           clipAsrBusyRef.current.delete(src);
         }
       })();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingMode, captionsOn, comp.shots]);
-  // Swap main video: the narration source's old track is void, in-progress budgeting cancelled (other sources' tracks persist under their own src keys)
-  useEffect(() => {
-    return () => {
-      matteAbortRef.current?.abort();
-      matteTrackRef.current.delete("main");
-      setMatteState({ status: "idle", done: 0, total: 0 });
-    };
-  }, [videoFile]);
-  // Border quick colors: theme accent first, white/black fallback
+  }, [transcriptOpen, captionsOn, comp.shots]);
   const borderSwatches: [string, string][] = (() => {
     const raw: [string, string][] = [];
     if (comp.palette?.accent)
@@ -6802,8 +6283,6 @@ export function HyperframesWorkbench({
         !seen.has(v.toLowerCase()) && (seen.add(v.toLowerCase()), true),
     );
   })();
-  // Background quick colors: theme palette paper/panel first (same language as the frame), white/black fallback; dedup same colors.
-  // Theme colors default to 90% opacity — components sit over the video, and a fully opaque base blots out the whole frame; for a solid color use white/black or custom.
   const glass = (hex: string) =>
     /^#[0-9a-fA-F]{6}$/.test(hex) ? `${hex}e6` : hex;
   const bgSwatches = (() => {
@@ -6819,37 +6298,15 @@ export function HyperframesWorkbench({
         !seen.has(v.toLowerCase()) && (seen.add(v.toLowerCase()), true),
     );
   })();
-  // Agent-facing context (roster / situation snapshot / transcript) — see use-agent-context.ts.
-  const getActiveOutputForAgent = () => {
-    const current = projectOutputs.outputsRef.current;
-    const ordered = [current.active, ...current.inactive].sort(
-      (a, b) => a.order - b.order || a.createdAt - b.createdAt,
-    );
-    const position =
-      Math.max(
-        0,
-        ordered.findIndex((output) => output.id === current.active.id),
-      ) + 1;
-    return {
-      id: current.active.id,
-      title: current.active.title || t("workbench.untitledOutput"),
-      position,
-      total: ordered.length,
-    };
-  };
   const {
     chatElements,
-    getChatBody,
     transcriptForAgent,
     ensureClipTranscripts,
+    untranscribedClips,
   } = useAgentContext({
     comp,
     compRef,
     documentRef: editorDocumentRef,
-    selectedIdRef,
-    selectedShotIdRef,
-    tRef,
-    visualRef,
     videoSigRef,
     videoFileRef,
     clipAsrRef,
@@ -6858,19 +6315,16 @@ export function HyperframesWorkbench({
     setClipAsr,
     commit,
     matteFileForShot,
-    getActiveOutput: getActiveOutputForAgent,
   });
+  const projectDocuments = useProjectDocuments(projectId);
   const chatMentionElements = useMemo<StudioElementRef[]>(
-    () => buildChatMentionElements(localAssetIndexRef.current, chatElements),
-    // The metadata array lives in a ref; this revision is its intentional render signal.
-    [chatElements, localAssetIndexRev],
+    () => buildChatMentionElements(localAssetIndexRef.current, chatElements, projectDocuments),
+    [chatElements, localAssetIndexRev, projectDocuments],
   );
-  // Live comp accessor for chat receipt previews: stable identity (StudioChat is memo'd), reads the ref —
-  // the chat card re-renders off the tool-progress store, not off comp state.
   const getChatDocument = useCallback(() => editorDocumentRef.current, []);
   const getChatComp = useCallback(() => compRef.current, [compRef]);
   const captureTimelineFrameAt = useCallback(
-    async (atSec: number) => {
+    async (atSec: number, maxDim = 640) => {
       const document = editorDocumentRef.current;
       const plan = editorDocumentRenderPlan(document, { resolveAssetUrl });
       const primary = primaryNarrativeRenderPlan(plan);
@@ -6882,12 +6336,18 @@ export function HyperframesWorkbench({
         timelineDurationSec: plan.durationSec,
         videoFile: videoFileRef.current,
         clipFiles: clipFilesRef.current,
+        luts: document.luts,
         atSec,
-        maxDim: 640,
+        maxDim,
       });
     },
     [compRef, editorDocumentRef, resolveAssetUrl],
   );
+  useEffect(() => setTimelineFrameSource(async (frame) => {
+    const fps = Math.max(1, editorDocumentRef.current.canvas.fps);
+    const atSec = frame / fps;
+    return { dataUrl: (await captureTimelineFrameAt(atSec)).dataUrl, atSec };
+  }), [captureTimelineFrameAt, editorDocumentRef]);
   const setTimelineFramePickMode = useCallback(
     (active: boolean) => {
       if (!active) {
@@ -6921,7 +6381,7 @@ export function HyperframesWorkbench({
         fps,
       });
       try {
-        const frame = await captureTimelineFrameAt(exactAt);
+        const frame = await captureTimelineFrameAt(exactAt, 1280);
         chatRef.current?.resolveTimelineFrameCapture({
           id: frameId,
           atSec: exactAt,
@@ -6944,12 +6404,6 @@ export function HyperframesWorkbench({
     ],
   );
 
-  /** Client-side execution of a tool call: mutate Composition state / call compose to generate a block.
-   *  Not memoized — StudioChat holds the latest reference via ref, rebuilt each frame to guarantee reading the latest state/closures. */
-  // Agent tool dispatcher (chat + external MCP bridge) — see agent-tool-runner.ts. The ctx hands it the latest
-  // refs/setters/handlers; rebuilding it every render is intentional (tool bodies read the latest state via refs).
-  // Caption ops (style / line edits / preset re-lay / bilingual) — see use-captions-ops.ts. runTool goes through a
-  // ref because the dispatcher ctx below needs the hook's outputs first (the tools only run from async handlers).
   const runToolRef = useRef<
     (
       toolId: string,
@@ -6962,7 +6416,6 @@ export function HyperframesWorkbench({
     setCaptionStyle,
     mappedCaptionSegs,
     captionsPanelProps,
-    emphasizeCaptions,
     applyCaptionPreset,
     relayoutCaptions,
     removeCaptionLayer,
@@ -6993,9 +6446,6 @@ export function HyperframesWorkbench({
     applyT,
     runTool: (toolId, input) => runToolRef.current(toolId, input),
   });
-  /** Repair pass for transcripts cue-split at extraction (a short-lived scheme): merge cue segments
-   *  back into sentences on load — display cues are DERIVED at lay time now (displayCues), the
-   *  persisted transcript stays sentence-granular. Idempotent; then re-lay so blocks re-derive. */
   const migrateTranscriptCues = useCallback(() => {
     if (asrRef.current?.some((s) => s.cue)) {
       asrRef.current = desegmentCues(asrRef.current);
@@ -7007,10 +6457,8 @@ export function HyperframesWorkbench({
       clipAsrRef.current = m;
       setClipAsr(m);
     }
-    // Transcript state updates trigger the native caption derivation effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // Clip insertion (multi-source main track) — see use-clip-insert.ts. Same runTool ref indirection as captions.
   const {
     videoDurationOf,
     insertClipCore,
@@ -7024,7 +6472,6 @@ export function HyperframesWorkbench({
     projectId,
     compRef,
     clipFilesRef,
-    cloudMediaRef,
     clipAsrRef,
     documentRef: editorDocumentRef,
     localAssetIndexRef,
@@ -7035,7 +6482,6 @@ export function HyperframesWorkbench({
     setSelectedShotId,
     applyT,
     ensureClipTranscripts,
-    backupMediaToCloud,
     runTool: (toolId, input) => runToolRef.current(toolId, input),
   });
   const resetForOutputChange = useCallback(() => {
@@ -7098,11 +6544,6 @@ export function HyperframesWorkbench({
     pendingRestoreRef,
     setVideoFile,
     pickVideoFile,
-    fetchCloudMedia: async (sig, cloudKey) => {
-      const vaulted = cloudMediaRef.current.video?.sig === sig
-        || Boolean(cloudMediaRef.current.clips?.[sig]);
-      return vaulted || cloudKey ? studioProviders().vault.fetch(sig, cloudKey ? { cloudKey } : undefined) : null;
-    },
     prepareAssets: prepareExportAssets,
     resetEditor: resetForOutputChange,
   });
@@ -7123,9 +6564,43 @@ export function HyperframesWorkbench({
       canvasHeight: output.document.canvas.height,
     })),
   ].sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+  const sheetOutputs = useMemo(() => [
+    { ...projectOutputs.outputs.active, document: editorDocument },
+    ...projectOutputs.outputs.inactive,
+  ].sort((a, b) => a.order - b.order || a.createdAt - b.createdAt).map((output) => ({
+    id: output.id,
+    title: output.title || t("workbench.untitledOutput"),
+    sigs: documentSigs(output.document),
+  })), [projectOutputs.outputs, editorDocument]);
+  const placeSheetPiecesRef = useRef<(pieces: readonly PanelMediaAsset[]) => Promise<number>>(async () => 0);
+  placeSheetPiecesRef.current = async (pieces) => {
+    const primary = () => {
+      const document = editorDocumentRef.current;
+      return document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId)?.clips ?? [];
+    };
+    let at = tRef.current;
+    let placed = 0;
+    for (const piece of pieces) {
+      const before = new Set(primary().map((clip) => clip.id));
+      await insertLibraryClipAt(piece, at, placed ? { target: { kind: "primary" }, mode: "ripple", quiet: true } : { quiet: true });
+      const added = primary().find((clip) => !before.has(clip.id));
+      if (!added) break;
+      at = (added.startFrame + added.durationFrames) / editorDocumentRef.current.canvas.fps;
+      placed++;
+    }
+    return placed;
+  };
+  const sheetTimeline = useMemo<WorkSurfaceTimeline>(() => ({
+    outputs: sheetOutputs,
+    activeId: projectOutputs.outputs.active.id,
+    place: (pieces) => placeSheetPiecesRef.current(pieces),
+    drag: (piece) => {
+      setDraggedPanelAsset(piece);
+      setDragAsset(piece);
+    },
+  }), [sheetOutputs, projectOutputs.outputs.active.id]);
   const switchOutput = (id: string) => {
-    // A switch resets the editor and drops the source file under a running render.
-    if (exporting || agentExportRef.current.running) {
+    if (exporting) {
       toast.info(t("workbench.switchBlockedByExport"));
       return;
     }
@@ -7134,22 +6609,18 @@ export function HyperframesWorkbench({
   const createOutput = () => {
     outputRuntime.createOutput("");
   };
-  // ---- Batch export (export button "more" menu): sequential switch→export over picked outputs ----
   const [batchExportOpen, setBatchExportOpen] = useState(false);
   const [batchSelected, setBatchSelected] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [outputBatch, setOutputBatch] = useState<OutputBatchState | null>(null);
   const outputBatchCancelRef = useRef(false);
-  // The batch loop spans many renders (each switch/export re-renders); refs keep it reading the
-  // CURRENT callbacks/state instead of the closures captured when the loop started.
   const activeOutputIdRef = useRef(projectOutputs.outputs.active.id);
   activeOutputIdRef.current = projectOutputs.outputs.active.id;
   const switchOutputFnRef = useRef(outputRuntime.switchOutput);
   switchOutputFnRef.current = outputRuntime.switchOutput;
   const exportVideoFnRef = useRef(exportVideo);
   exportVideoFnRef.current = exportVideo;
-  // A version with no duration is empty (no video / no content) and is never part of a batch export.
   const batchExportableOutputs = outputTabs.filter((o) => o.durationSec);
   const openBatchExport = () => {
     if (outputBatch?.running || exporting) return;
@@ -7199,7 +6670,7 @@ export function HyperframesWorkbench({
         if (outputBatchCancelRef.current) break;
         if (ok) {
           const r = await exportVideoFnRef.current(opts);
-          if (outputBatchCancelRef.current && !r.ok) break; // canceled mid-render: don't count it as failed
+          if (outputBatchCancelRef.current && !r.ok) break;
           ok = !!r.ok;
         }
         (ok ? doneIds : failedIds).push(id);
@@ -7215,7 +6686,6 @@ export function HyperframesWorkbench({
             : s,
         );
       }
-      // Back to the version the user was editing, not whichever one was exported last.
       if (activeOutputIdRef.current !== startedOn) await switchOutputFnRef.current(startedOn);
       setOutputBatch((s) => (s ? { ...s, running: false, currentId: null } : s));
     })();
@@ -7238,11 +6708,9 @@ export function HyperframesWorkbench({
       if (ok) await outputRuntime.deleteOutput(id);
     })();
   };
-  // Element generation / block element ops (gen panel, floating toolbar) — see use-element-ops.ts.
   const {
     insertGeneratedElement,
     bumpBlockLayer,
-    togglePersonLayer,
     saveBlockAsElement,
     syncBlockContent,
     syncBusyId,
@@ -7267,7 +6735,6 @@ export function HyperframesWorkbench({
     insertKitBlock: insertTemplateBlock,
     openChat,
   });
-  // Stage box-drag handlers (edge/corner/grip/rotate, ghost semantics) — see use-box-drag.ts.
   const {
     edgeDrag,
     scaleDrag,
@@ -7290,10 +6757,8 @@ export function HyperframesWorkbench({
     documentRef: editorDocumentRef,
     commit,
     postPreview,
-    // The rotate handle commits once, on release.
     setBlockRotation: (id: string, deg: number) => setBlockRotation(id, deg, "step"),
   });
-  // Script-panel scissors (cut/restore/replace-word/extract) — see use-script-cut.ts.
   const {
     cutTimelineRanges,
     restoreTimelineRanges,
@@ -7304,7 +6769,7 @@ export function HyperframesWorkbench({
     projectId,
     comp,
     document: editorDocument,
-    floatWin: editingMode === "captions" && leftPanelVisible ? "script" : null,
+    floatWin: transcriptOpen ? "script" : null,
     asrSentences,
     compRef,
     tRef,
@@ -7320,7 +6785,6 @@ export function HyperframesWorkbench({
     ensureShots,
     stepAsr,
   });
-  /** "Add over this selection" popover (library pick or AI generation onto the selection's range). */
   const [addTarget, setAddTarget] = useState<TranscriptAddTarget | null>(null);
   const closeAddTarget = useCallback(() => setAddTarget(null), []);
   const addAtTranscriptRange = (kind: TranscriptAddKind, text: string, startSec: number, endSec: number, at: { left: number; top: number; before: string; after: string }) => {
@@ -7331,66 +6795,21 @@ export function HyperframesWorkbench({
     }
     setAddTarget({ kind, text, startSec, endSec: startSec + durationSec, ...at });
   };
-  /** Library picks from the popover land over the selection, then the popover closes. */
   const rangeFor = (target: TranscriptAddTarget) => ({ at: target.startSec, dur: target.endSec - target.startSec });
   const insertLibraryOverRange = (target: TranscriptAddTarget, asset: Parameters<typeof insertLibraryClipAt>[0]) => {
     const { at, dur } = rangeFor(target);
     setAddTarget(null);
     void insertLibraryClipAt(asset, at, { target: brollTargetForRange(editorDocumentRef.current, at, at + dur), mode: "overwrite", fitSec: dur });
   };
-  /** Generations started from the popover: loading bars on the timeline and cards in My assets until they land. */
-  const [pendingGenerations, setPendingGenerations] = useState<Array<TimelinePendingRange & { inLibrary: boolean }>>([]);
-  /** Confirmed AI prompt: generate in the background and place the result over the selection. */
-  const generateOverRange = async (target: TranscriptAddTarget, kind: TranscriptAddGenKind, prompt: string, request?: GenerationRequest) => {
-    const { at, dur } = rangeFor(target);
-    const span = { from: at.toFixed(1), to: (at + dur).toFixed(1) };
-    const id = `gen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const label = t(kind === 'mg' ? 'captions.pendingMg' : kind === 'sfx' ? 'captions.pendingSfx' : kind === 'video' ? 'captions.pendingVideo' : kind === 'sticker' ? 'captions.pendingSticker' : 'captions.pendingImage');
-    // The lane the result will land on, chosen the same way the insert below chooses it.
-    const broll = kind === 'image' || kind === 'video' ? brollTargetForRange(editorDocumentRef.current, at, at + dur) : null;
-    const lane: TimelinePendingLane = kind === 'mg' || kind === 'sticker'
-      ? { kind: 'block', trackIndex: freeTrack(compRef.current.blocks, at, dur) }
-      : broll?.kind === 'visual' ? { kind: 'visual', trackId: broll.trackId } : { kind: 'new' };
-    setPendingGenerations((items) => [...items, { id, startSec: at, endSec: at + dur, label, lane, inLibrary: kind !== 'mg' }]);
-    // The words the selection covered, not their current second: edits made while this generates
-    // (a cut earlier in the video) move the words, and the result follows them.
-    const anchor = sourceAnchorAt(editorDocumentRef.current, at);
-    const landing = () => (anchor && timelineSecForAnchor(editorDocumentRef.current, anchor)) ?? at;
-    try {
-      if (kind === 'mg') {
-        // Same path as the chat's Motion Graphic: canvas-true geometry, director scene and the
-        // narration beats of this window come from the tool itself.
-        const result = await runStudioTool("apply_component", { generate: true, instruction: prompt, atSec: at, durationSec: dur });
-        if (!result.ok) throw new Error(result.error || t("captions.generateFailed"));
-        return;
-      }
-      if (!request) throw new Error(t('captions.generateFailed'));
-      if (kind === 'sfx') {
-        const result = await generateAudioForRange(projectId, prompt, request);
-        registerGeneratedAssets([{ jobId: result.jobId, index: 0, kind: 'audio', key: result.key, mime: result.mime, prompt, createdAt: Date.now(), ...(result.durationSec ? { durationSec: result.durationSec } : {}) }]);
-        const clipId = await audioOps.mountAudioFromUrl(result.url, prompt.slice(0, 24), { startSec: landing() });
-        if (clipId) setSelectedAudioId(clipId);
-        toast.success(t('captions.generatedInserted', span));
-        return;
-      }
-      const result = await generateVisualForRange(projectId, prompt, request);
-      const mediaKind = kind === 'video' ? 'video' : 'image';
-      registerGeneratedAssets([{ jobId: result.jobId, index: 0, kind: mediaKind, key: result.key, mime: result.mime, prompt, createdAt: Date.now() }]);
-      const placed = landing();
-      if (kind === 'sticker') await insertPanelMedia({ type: 'image', url: result.url }, prompt.slice(0, 24), placed, undefined, dur);
-      else await insertLibraryClipAt({ type: mediaKind, url: result.url, label: prompt.slice(0, 24) }, placed, { target: brollTargetForRange(editorDocumentRef.current, placed, placed + dur), mode: "overwrite", fitSec: dur });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setPendingGenerations((items) => items.filter((item) => item.id !== id));
-    }
+  const askAtTranscriptRange = (text: string, startSec: number, endSec: number) => {
+    if (quoteCaptionRange(projectId, text, startSec, endSec)) openChat();
   };
   const transcriptControls = captionsPanelProps();
   const transcriptPanel = (
     <div data-cap-keep className="flex min-h-0 flex-1 flex-col">
       <CaptionsPanel {...transcriptControls}>
         <TranscriptEditor
-          active={editingMode === "captions" && leftPanelVisible}
+          active={transcriptOpen}
           document={editorDocument}
           currentTimeSec={tSec}
           playing={playing}
@@ -7407,24 +6826,23 @@ export function HyperframesWorkbench({
           onDecorate={decorateTimelineScriptWords}
           onMask={maskTimelineScriptWords}
           onAddAtRange={addAtTranscriptRange}
-          addKinds={shell.curatedAssets ? undefined : ['text', 'media', 'sfx', 'mg']}
+          onAskAtRange={askAtTranscriptRange}
+          addKinds={shell.curatedAssets ? undefined : ['text', 'media']}
           autoHighlight={studioProviders().autoHighlight}
         />
       </CaptionsPanel>
-      {addTarget && <TranscriptAddPopover
+      {addTarget && (addTarget.kind === 'media' || shell.curatedAssets) && <TranscriptAddPopover
         target={addTarget}
-        draftPrompt={studioProviders().draftInsertPrompt}
-        onGenerate={(kind, prompt, request) => void generateOverRange(addTarget, kind, prompt, request)}
         onClose={closeAddTarget}
         library={addTarget.kind !== 'media' && shell.curatedAssets ? <shell.curatedAssets.Panel
           comp={comp}
-          focusSection={{ section: addTarget.kind === 'mg' ? 'components' : addTarget.kind === 'sfx' ? 'audio' : 'stickers', nonce: 0 }}
+          focusSection={{ section: addTarget.kind === 'mg' ? 'components' : 'audio', nonce: 0 }}
           onInsertKit={(cid, props) => { const { at } = rangeFor(addTarget); setAddTarget(null); if (!playing) applyT(at); insertTemplateBlock(`kit:${cid}`, props); }}
           onInsert={(m, l, d) => { const { at, dur } = rangeFor(addTarget); setAddTarget(null); void insertPanelMedia(m, l, at, d, dur); }}
           onInsertClip={(a) => insertLibraryOverRange(addTarget, a)}
           onInsertElement={(element, prompt) => { const { at, dur } = rangeFor(addTarget); setAddTarget(null); insertGeneratedElement(element, prompt, at, dur); }}
           onUseAudio={(url, label, sig) => { const { at } = rangeFor(addTarget); setAddTarget(null); void audioOps.mountAudioFromUrl(url, label, { sig, startSec: at }).then((id) => id && setSelectedAudioId(id)); }}
-        /> : addTarget.kind === 'media' ? <MyAssetsPanel
+        /> : <MyAssetsPanel
           comp={comp}
           projectId={projectId}
           cloudRegistry={localAssetIndexKnownRef.current ? localAssetIndexRef.current : undefined}
@@ -7438,12 +6856,10 @@ export function HyperframesWorkbench({
           onReconnectSource={(src, sig) => void reconnectSource(src, sig)}
           onInsert={(m, l, d) => { const { at, dur } = rangeFor(addTarget); setAddTarget(null); void insertPanelMedia(m, l, at, d, dur); }}
           onInsertClip={(a) => insertLibraryOverRange(addTarget, a)}
-        /> : undefined}
+        />}
       />}
     </div>
   );
-  /** Generated outputs follow the project like imports: one directory entry per output, keyed by its
-   * storage key (already in the cloud, nothing to upload). Idempotent by asset id, one publish per batch. */
   const registerGeneratedAssets = useCallback((records: GeneratedAssetRecord[]) => {
     const known = new Set(localAssetIndexRef.current.map((entry) => entry.assetId));
     const fresh = records
@@ -7506,7 +6922,6 @@ export function HyperframesWorkbench({
     const switched = await outputRuntime.switchOutput(id);
     return switched && projectOutputs.outputsRef.current.active.id === id;
   };
-  // Receives the usage of paid calls the tools make while a caller listens (the first pass's credits).
   const usageSinkRef = useRef<((usage: WorkflowUsage) => void) | null>(null);
   const agentToolCtx: AgentToolCtx = {
     usageSinkRef,
@@ -7546,8 +6961,8 @@ export function HyperframesWorkbench({
     pickVideoFile,
     registerLocalAsset,
     localAssetIndexRef,
-    adoptCloudProject: () => adoptCloudProjectRef.current(),
     ensureClipTranscripts,
+    untranscribedClips,
     transcriptForAgent,
     stepAsr,
     stepVisual,
@@ -7571,9 +6986,6 @@ export function HyperframesWorkbench({
     applyCaptionPreset,
     relayoutCaptions,
     removeCaptionLayer,
-    agentExportRef,
-    exportPctRef,
-    exportVideo,
     measureMixLoudness,
     chatRef,
   };
@@ -7585,20 +6997,16 @@ export function HyperframesWorkbench({
       ? (result.data as Record<string, unknown>)
       : null;
     if (!result.ok || !data?.delta) return result;
-    // A successful tool receipt is allowed to drive the assistant's "done" response. Push the
-    // matching document revision now instead of leaving it in the generic 1.2s UI debounce tail;
-    // otherwise a refresh/window takeover can persist the chat while losing the timeline edit.
-    await cloudSaveQueueRef.current?.flush();
+    void cloudSaveQueueRef.current?.flush();
     return result;
   };
-  // Selecting a clip, element or audio clip releases the transition selection.
   useEffect(() => {
     if (selectedId || selectedShotId || selectedAudioId) setSelectedTransitionId(null);
   }, [selectedId, selectedShotId, selectedAudioId]);
   const runStudioTool = (
     toolId: string,
     input: Record<string, unknown>,
-    opts?: { signal?: AbortSignal; surface?: "chat" | "bridge"; coverRequested?: boolean; skillId?: string; roughCut?: import("@pireel/studio-ui/first-pass").RoughCutExecution },
+    opts?: { signal?: AbortSignal; coverRequested?: boolean; roughCut?: import("@pireel/studio-ui/first-pass").RoughCutExecution },
   ) => (toolId === 'generate_cover' || toolId === 'run_v3' && input.name === 'generate_cover') ? (async () => {
     const args = (toolId === 'run_v3' ? input.args ?? input.input ?? {} : input) as Record<string, unknown>;
     try {
@@ -7612,18 +7020,11 @@ export function HyperframesWorkbench({
       }
       return { ok: data.status !== 'failed', summary: coverSceneStatus(coverSceneFromDocument(editorDocumentRef.current)), data };
     } catch { return { ok: false, error: localeRef.current === 'zh' ? t('ui.workbenchCover.incomplete') : 'Cover incomplete. Retry in the cover scene.' }; }
-  })() : workflowBusyRef.current ? Promise.resolve({ ok: false, error: "A workflow is running. Wait for it to finish before editing." } satisfies StudioToolResult) : (toolId === "run_v3"
-    // v3 surface from the chat: same executor as the external bridge, with the chat surface carried in the input
-    // so parked interactions (ask_user / approvals) render as chat cards.
-    ? persistToolMutation(runAgentExternalTool(agentToolCtx, "run_v3", { ...input, surface: opts?.surface ?? "chat", ...(opts?.signal ? { signal: opts.signal } : {}) }, opts?.roughCut ? { ...opts.roughCut, persist: async () => { await cloudSaveQueueRef.current?.flush(); } } : undefined))
+  })() : (toolId === "run_v3"
+    ? persistToolMutation(runAgentExternalTool(agentToolCtx, "run_v3", { ...input, ...(opts?.signal ? { signal: opts.signal } : {}) }, opts?.roughCut ? { ...opts.roughCut, persist: async () => { await cloudSaveQueueRef.current?.flush(); } } : undefined))
     : persistToolMutation(runAgentStudioTool(agentToolCtx, toolId, input, opts)));
-  runToolRef.current = runStudioTool; // break the hook↔dispatcher cycle (assigned every render before any handler can fire)
-  // Bridge (MCP) calls span many turns with the tab live in between, so the user can switch
-  // outputs mid-task. The agent's edits stay anchored to the output it last observed: tools that
-  // report the active output re-anchor; anything else is refused when the tab has moved on, and
-  // the error names both outputs so the agent can switch back or adopt the current one.
-  const runExternalTool = async (tool: string, input: Record<string, unknown>) => {
-    if (workflowBusyRef.current) return { ok: false, error: "A workflow is running. Wait for it to finish before editing." } satisfies StudioToolResult;
+  runToolRef.current = runStudioTool;
+  const runExternalTool = async (tool: string, input: Record<string, unknown>, execution?: import("@pireel/studio-ui/first-pass").RoughCutExecution) => {
     const activeBefore = projectOutputs.outputsRef.current.active;
     const anchored = bridgeOutputAnchorRef.current;
     if (!OUTPUT_ANCHOR_TOOLS.has(tool) && anchored && anchored.id !== activeBefore.id) {
@@ -7635,7 +7036,7 @@ export function HyperframesWorkbench({
     }
     setBridgeToolsInFlight((n) => n + 1);
     try {
-      return await persistToolMutation(runAgentExternalTool(agentToolCtx, tool, input));
+      return await persistToolMutation(runAgentExternalTool(agentToolCtx, tool, input, execution ? { ...execution, persist: async () => { await cloudSaveQueueRef.current?.flush(); } } : undefined));
     } finally {
       setBridgeToolsInFlight((n) => Math.max(0, n - 1));
       const activeAfter = projectOutputs.outputsRef.current.active;
@@ -7643,64 +7044,62 @@ export function HyperframesWorkbench({
     }
   };
 
-  // External agent bridge (Codex/Claude Code/any MCP client via /api/studio/mcp → StudioBridge DO → this tab):
-  // the exact same execution surface as the internal chat + BYO-only operations.
-  const agentBridge = useAgentBridge({
-    runTool: runExternalTool,
-    projectId,
-    onDisplaced: () => {
-      if (displacedRef.current) return;
-      // flush-on-evict: push what this tab still holds BEFORE it goes read-only. Intents replay
-      // onto whatever the taker wrote, so nothing here can clobber it.
-      void cloudSaveQueueRef.current?.flush();
-      displacedRef.current = true;
-      setDisplaced(true);
-      toast.info(t("workbench.displacedByAnotherWindow"));
+  const localAgentToolRef = useRef(runExternalTool);
+  const textOnScreenRef = useRef(() => textOnScreenNow(agentToolCtx, undefined, { captions: true }));
+  textOnScreenRef.current = () => textOnScreenNow(agentToolCtx, undefined, { captions: true });
+  localAgentToolRef.current = runExternalTool;
+  const cancelExportRef = useRef(cancelExport);
+  cancelExportRef.current = cancelExport;
+  const [renderCut] = useState(() => cutRenderer({
+    render: (sinkUrl) => {
+      const fps = editorDocumentRef.current.canvas.fps;
+      return exportVideoFnRef.current({ res: 540, fps: fps === 24 || fps === 60 ? fps : 30, format: "mp4" }, sinkUrl, { sinkOnly: true });
     },
-    onConnection: (state) => {
-      // Without this the user sees an agent's edits land "elsewhere" (the cloud copy) while this
-      // page keeps showing its own, and learns about it only when the two are reconciled.
-      if (state === "lost") toast.warn(t("workbench.agentBridgeLost"));
-      else toast.success(t("workbench.agentBridgeRestored"));
-    },
-    onExternalCall: (tool, result, input) => {
-      const called = tool === "run_v3" && typeof input.name === "string" ? input.name : tool;
-      if (called === "get_state" || called === "compose_component") return; // pure queries don't interrupt
-      const EXTERNAL_LABELS: Record<string, string> = {
-        apply_component: "workbench.externalBlockApply",
-      };
-      const label = t(
-        EXTERNAL_LABELS[called] ?? studioToolDefFor(called)?.label ?? called,
-      );
-      if (result.ok)
-        toast.info(
-          result.summary
-            ? t("workbench.externalAgentLabelSummary", {
-                label,
-                summary: result.summary,
-              })
-            : t("workbench.externalAgentLabel", { label }),
-        );
-      else
-        toast.error(
-          t("workbench.externalAgentLabelFailed", {
-            label,
-            error: result.error ?? t("workbench.unknownError"),
-          }),
-        );
-    },
-  });
-  bridgeReclaimRef.current = agentBridge.reclaim;
+    cancel: () => cancelExportRef.current(),
+    progress: () => exportPctRef.current,
+  }));
+  useEffect(() => {
+    const serve = studioProviders().serveAgentTools;
+    if (!serve || !projectId || !bootDataReady) return;
+    return serve(projectId, {
+      run: (name, args, caller) => withInlineToolFrames(() => toolHost
+        ? localAgentToolRef.current("run_v3", { name, args })
+        : runLocalTaskTool(projectId, caller?.sessionId, name, args, (taskArgs, roughCut) => localAgentToolRef.current("run_v3", { name, args: taskArgs }, roughCut))),
+      document: () => editorDocumentRef.current,
+      media: (assetId) => {
+        const asset = editorDocumentRef.current.assets[assetId];
+        if (asset) return { kind: asset.kind, label: asset.label ?? assetId, ...(asset.locator.localSig ? { contentSig: asset.locator.localSig } : {}) };
+        const entry = localAssetIndexRef.current.find((item) => item.assetId === assetId);
+        return entry ? { kind: entry.kind ?? "video", label: entry.label, contentSig: entry.contentSig } : null;
+      },
+      flush: async () => { await cloudSaveQueueRef.current?.flush(); },
+      renderCut,
+      addLut: (name, text) => addLutRef.current(name, text),
+    });
+  }, [projectId, bootDataReady, toolHost, renderCut]);
+  useEffect(() => {
+    if (!projectId || !bootDataReady || toolHost) return;
+    const firstVideo = () => localAssetIndexRef.current.find((entry) => (entry.kind ?? "video") === "video");
+    return serveLocalEditingTasks(projectId, {
+      document: () => editorDocumentRef.current,
+      evidence: () => fineCutClipIds(editorDocumentRef.current),
+      setup: () => ({ brand: compRef.current.brand ?? null, ...(compRef.current.editingSkills ? { skills: compRef.current.editingSkills } : {}) }),
+      hasMedia: () => localAssetIndexRef.current.length > 0,
+      source: () => {
+        const video = firstVideo();
+        return video ? { name: video.label, ...(video.durationSec != null ? { durationSec: video.durationSec } : {}), ...(video.posterKey ? { posterKey: video.posterKey } : {}) } : undefined;
+      },
+      sourceOf: (assetId) => localAssetIndexRef.current.find((entry) => entry.assetId === assetId),
+      runCover: () => runStudioTool("run_v3", { name: "generate_cover", args: {} }, { coverRequested: false }),
+      textOnScreen: () => textOnScreenRef.current(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reads the live refs; served once per open project
+  }, [projectId, bootDataReady, toolHost]);
 
-  /** The small project sections from the live refs (context / meta / cover). The document itself
-   *  never travels: its edits are transactions the committer already handed to sync. */
   function buildCloudSections(): ProjectSyncSections | null {
     const c = compRef.current;
     if (!projectId) return null;
     const hasContent = hasTimelineContent(c);
-    // Boot-empty stays unsaved (never blank the cloud from a just-opened tab), but a canvas the
-    // user EMPTIED this session (content seen earlier, edits removed it) must persist as empty —
-    // otherwise a refresh resurrects the deleted sources from the last non-empty cloud comp.
     if (!hasContent && !everCanvasContentRef.current) {
       const hasLibraryState = localAssetIndexKnownRef.current;
       const hasInactiveOutputs =
@@ -7740,17 +7139,34 @@ export function HyperframesWorkbench({
     projectId,
     send: (wire) => studioProviders().projects.save(projectId, wire),
     sections: buildCloudSections,
-    canWrite: () => !displacedRef.current && !migrationWriteBlockedRef.current,
+    canWrite: () => !migrationWriteBlockedRef.current,
     getDocument: () => editorDocumentRef.current,
     onMigrationRequired: blockForDocumentMigration,
+    onGone: (gone) => {
+      if (folderGoneNoticeRef.current) toast.dismiss(folderGoneNoticeRef.current);
+      folderGoneNoticeRef.current = gone ? toast.keep(t("workbench.projectFolderGone")) : null;
+      if (!gone) toast.success(t("workbench.projectFolderBack"));
+    },
+    onSaveFailing: (failing) => {
+      if (saveFailingNoticeRef.current) toast.dismiss(saveFailingNoticeRef.current);
+      saveFailingNoticeRef.current = failing
+        ? toast.keep(
+            t(
+              failing.reason === "space"
+                ? "workbench.projectSaveFailingSpace"
+                : failing.reason === "access"
+                  ? "workbench.projectSaveFailingAccess"
+                  : "workbench.projectSaveFailingOther",
+            ),
+          )
+        : null;
+      if (!failing) toast.success(t("workbench.projectSaveBack"));
+    },
     store: localPendingTransactionStore(projectId),
     load: () => studioProviders().projects.load(projectId),
     recover: () => committer.replaceTransaction(),
     onAck: (_ack, info) => {
       if (!info.diverged) return;
-      // Another writer landed in between (an offline agent, an import), or something we sent did
-      // not apply: adopt the server document and replay what is still pending on top, so nothing
-      // done here is lost and nothing done elsewhere is overwritten.
       const remote = info.project;
       if (!remote) {
         console.warn("[studio] server document diverged but could not be loaded; pending edits stay queued");
@@ -7763,9 +7179,6 @@ export function HyperframesWorkbench({
       hydrateNativeSession(editorDocumentRef.current, compRef.current, true);
     },
   };
-  // A server-side writer (the import helper registering media) asks the open tab to take the cloud
-  // copy now instead of waiting for the next save to notice the divergence.
-  adoptCloudProjectRef.current = () => cloudSaveQueueRef.current?.pullRemote() ?? Promise.resolve(false);
   if (
     !cloudSaveQueueRef.current ||
     cloudSaveQueueProjectRef.current !== projectId
@@ -7780,10 +7193,6 @@ export function HyperframesWorkbench({
   const cloudSaveQueue = cloudSaveQueueRef.current;
 
   useEffect(() => {
-    // React Strict Mode runs setup → cleanup → setup once in development without a render between
-    // those phases. Disposing synchronously in the first cleanup permanently killed the same queue
-    // that the second setup kept using, so local edits never reached the cloud during dev/QA.
-    // A later setup advances the lifecycle token before this microtask; a real unmount does not.
     const lifecycle = cloudSaveQueueDisposerRef.current!.retain(cloudSaveQueue);
     return () => {
       cloudSaveQueueDisposerRef.current!.release(
@@ -7793,17 +7202,19 @@ export function HyperframesWorkbench({
           cloudSaveQueue.dispose();
           if (cloudSaveQueueRef.current === cloudSaveQueue)
             cloudSaveQueueRef.current = null;
+          if (folderGoneNoticeRef.current) toast.dismiss(folderGoneNoticeRef.current);
+          folderGoneNoticeRef.current = null;
+          if (saveFailingNoticeRef.current) toast.dismiss(saveFailingNoticeRef.current);
+          saveFailingNoticeRef.current = null;
         },
       );
     };
   }, [cloudSaveQueue]);
 
-  // Selection change → close the background-color popover
   useEffect(() => {
     setBgOpen(false);
   }, [selectedId]);
 
-  // Selection change → show a "current selection" pill in the input (removing the previous one).
   useEffect(() => {
     let el: StudioElementRef | null = null;
     const c = compRef.current;
@@ -7826,7 +7237,6 @@ export function HyperframesWorkbench({
           isShot: true,
         };
     } else if (selectedVisualClipId) {
-      // B-roll and image clips are selected through their own channel; they pin like any element.
       const clips = agentMediaClipRefs(editorDocumentRef.current);
       const i = clips.findIndex((clip) => clip.id === selectedVisualClipId);
       if (i >= 0)
@@ -7840,8 +7250,6 @@ export function HyperframesWorkbench({
     chatRef.current?.insertElementPill(el);
   }, [selectedId, selectedShotId, selectedVisualClipId]);
 
-  /** When hover-preview jumps to v seconds, whether to hide the selected component's edit box: outside its time window = hide.
-   *  Sentence-level captions are the exception — the handle is global, so keep it if any sentence-level caption is present at v. v=null (hover ended) = don't hide. */
   const selHiddenAt = (v: number | null): boolean => {
     if (v == null) return false;
     const c = compRef.current;
@@ -7871,8 +7279,6 @@ export function HyperframesWorkbench({
     return v < start - 0.01 || v > end + 0.01;
   };
 
-  /** Whether the selected block is present at the **current frame moment**: if absent, don't draw the selection box/toolbar
-   *  (the component is gone, pinning a border on an unrelated frame only misleads). Uses t while the playhead rests; hover-preview has its own scrubHideSel. */
   const selOnScreen = (b: Block): boolean => {
     if (scrubActive) return true;
     if (isSentenceCaption(b))
@@ -7888,8 +7294,6 @@ export function HyperframesWorkbench({
     );
   };
 
-  // Callback props for memoized child components: stable identity, always calls the latest implementation internally (see use-stable-callbacks).
-  // runStudioTool itself is rebuilt each frame (to read the latest state/closures); only the outer shell is stable.
   const chatCbs = useStableCallbacks({ runTool: runStudioTool });
 
   const togglePrimaryAutoSnap = () => {
@@ -7928,9 +7332,6 @@ export function HyperframesWorkbench({
       .flatMap((track) => track.clips)
       .find((entry) => entry.clipId === clipId);
     const sourceAsset = sourceEntry?.asset;
-    // A lane move changes the V1 projection (shot.src appears/disappears), but it must never change
-    // the session-only byte rendezvous. Re-assert the asset→URL binding before publishing the new
-    // document so a local clip does not come back to the primary lane as an offline placeholder.
     if (sourceAsset) {
       const runtimeUrl =
         resolveAssetUrl(sourceAsset) ??
@@ -7966,7 +7367,7 @@ export function HyperframesWorkbench({
               id: `track_visual_${blockId("lane")}`,
               name: "Visual media",
               stackOrder: target.stackOrder,
-              index: target.slot,
+              index: documentIndexAtTimelineSlot(editorDocumentRef.current, target.slot),
             }
           : target.kind === "primary"
             ? { kind: "primary" }
@@ -8006,8 +7407,6 @@ export function HyperframesWorkbench({
     setSelectedShotId(clipId);
   };
 
-  /** Slip two-up (over the preview stage): the slid window's new first/last frame while a slip
-   *  gesture is active. Source resolves through the render plan's playable URL per shot. */
   const [slipTwoUp, setSlipTwoUp] = useState<{
     source: string;
     startSec: number;
@@ -8029,8 +7428,6 @@ export function HyperframesWorkbench({
       : null);
   };
 
-  /** Slip commit (alt-drag on a shot body): the source window shifts, timeline geometry is
-   *  untouched, so no retime/ripple — the engine clamps the delta against the asset again. */
   const commitNarrativeClipSlip = (clipId: string, sourceDeltaSec: number) => {
     const edit = commit({ op: "narrative.slip", input: { clipId, sourceDeltaSec } });
     if (!edit.ok) {
@@ -8053,23 +7450,22 @@ export function HyperframesWorkbench({
           setScrubPreviewSec(null);
           setScrubHideSel(false);
         }
-        return; // don't interrupt during playback
+        return;
       }
       setScrubActive(v != null);
-      const selectedClipId = selectedVisualClipIdRef.current;
+      const selectedClipId = selectedVisualClipIdRef.current ?? selectedShotIdRef.current;
       const selectedClip = selectedClipId
         ? editorDocumentRef.current.timeline.tracks
             .flatMap((track) => track.clips)
             .find((clip) => clip.id === selectedClipId)
         : null;
       setScrubPreviewSec(
-        selectedClip?.kind === "media" && selectedClip.keyframes?.box?.length
+        (selectedClip?.kind === "media" || selectedClip?.kind === "narrative") && selectedClip.keyframes?.placement?.length
           ? v
           : null,
       );
-      postPreview({ type: "hf:seek", t: v == null ? tRef.current : v }); // hover preview: move only the player, not the playhead
-      videoEngineRef.current?.seek(v == null ? tRef.current : v); // video frame follows (engine-side seek fetches the frame)
-      // The selection border follows the frame: hide when hovering outside the selected component's time window (a same-value setState is skipped by React, no extra render)
+      postPreview({ type: "hf:seek", t: v == null ? tRef.current : v });
+      videoEngineRef.current?.seek(v == null ? tRef.current : v);
       setScrubHideSel(selHiddenAt(v));
     },
     onSelect: (id: string | null) => {
@@ -8077,7 +7473,6 @@ export function HyperframesWorkbench({
       setScrubHideSel(false);
       if (id) setSelectedShotId(null);
     },
-    /** Component click. additive = ⌘/Ctrl multi-select (in/out of the set, don't move the playhead); single = focus one block. */
     onSelectBlock: (id: string, additive?: boolean) => {
       if (additive) {
         toggleBlockSelect(id);
@@ -8095,6 +7490,18 @@ export function HyperframesWorkbench({
     onSlipShot: commitNarrativeClipSlip,
     onSlipPreview,
     onSelectVisualClip: selectVisualClip,
+    onOpenClipMotion: (clipId: string) => {
+      const clip = editorDocumentRef.current.timeline.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId);
+      if (clip?.kind === "narrative" || clip?.kind === "media") {
+        openShotSettings(clipId);
+        return;
+      }
+      if (clip?.kind !== "graphic") return;
+      setSelectedId(clipId);
+      setScrubHideSel(false);
+      setSelectedShotId(null);
+      if (clip.block.templateId === "media") setFloatWin("anim");
+    },
     onDeselectAll: () => {
       setSelectedVisualClipId(null);
       setSelectedId(null);
@@ -8105,7 +7512,6 @@ export function HyperframesWorkbench({
     onMoveBlock: moveBlock,
     onResizeBlock: resizeBlock,
     onResizeCaption: resizeCaption,
-    /** Move a block across stable native tracks. The emptied source lane remains in the document. */
     onMoveBlockTrack: (
       id: string,
       targetLane: { trackId?: string; stackOrder: number },
@@ -8132,40 +7538,29 @@ export function HyperframesWorkbench({
       const edit = commit({ op: "overlay.move", input: { clipId: id, toTrackId: target.id, startSec } });
       if (!edit.ok) toast.error(editorErrorMessage(edit.error));
     },
-    /** Dragging into any row boundary creates a graphics lane at that exact document position. */
     onMoveBlockNewTrack: (id: string, newTrackIndex: number, startSec: number) => {
       if (genLockToast(id)) return;
-      const tracks = editorDocumentRef.current.timeline.tracks;
-      const insertAt = Math.max(0, Math.min(tracks.length, newTrackIndex));
-      const isVisualLayer = (track: (typeof tracks)[number]) =>
-        track.type !== "audio" && track.role !== "primaryNarrative";
-      const above = [...tracks.slice(0, insertAt)]
+      const current = editorDocumentRef.current;
+      const order = timelineTrackOrder(current);
+      const slot = Math.max(0, Math.min(order.length, newTrackIndex));
+      const isVisualLayer = (track: (typeof order)[number]) => track.type !== "audio";
+      const above = [...order.slice(0, slot)]
         .reverse()
         .find(isVisualLayer)?.stackOrder;
-      const below = tracks.slice(insertAt).find(isVisualLayer)?.stackOrder;
-      const stackOrder =
-        above == null
-          ? (below ?? 1) + 1
-          : below == null
-            ? above > 1
-              ? (above + 1) / 2
-              : above - 1
-            : (above + below) / 2;
+      const below = order.slice(slot).find(isVisualLayer)?.stackOrder;
       const edit = commit({ op: "overlay.move", input: {
         clipId: id,
         newTrack: {
           id: `track_graphics_${blockId("lane")}`,
           name: "Graphics",
-          stackOrder,
-          index: insertAt,
+          stackOrder: stackBetween(above, below),
+          index: documentIndexAtTimelineSlot(current, slot),
         },
         startSec,
       } });
       if (!edit.ok) toast.error(editorErrorMessage(edit.error));
     },
     onDropAsset: (t: number) => {
-      // Non-main-track drop: image = insert a PiP media block at the drop moment; component = insert at the drop moment (equal standing with images, user-unified);
-      // video doesn't respond in these regions (the timeline side already intercepts it)
       const a = dragAsset;
       setDragAsset(null);
       if (a?.type === "image") void insertPanelMedia(a, a.label, t);
@@ -8177,8 +7572,6 @@ export function HyperframesWorkbench({
       target: TimelineMediaDropTarget,
       mode: TimelineInsertMode,
     ) => {
-      // The timeline owns the target plan: primary or a concrete/new visual lane. A normal drop is
-      // exact overwrite; Cmd/Ctrl-drop is the explicitly requested Ripple operation.
       const a = dragAsset;
       setDragAsset(null);
       if (a && a.type !== "element" && a.type !== "audio")
@@ -8187,7 +7580,6 @@ export function HyperframesWorkbench({
     onMoveVisualClip: commitVisualClipMove,
     onResizeVisualClip: commitVisualClipResize,
     onDropAssetAudio: (t: number) => {
-      // Audio drop (music lane / anywhere audio is allowed): mount as the bed starting at the drop time
       const a = dragAsset;
       setDragAsset(null);
       if (a?.type === "audio")
@@ -8196,14 +7588,12 @@ export function HyperframesWorkbench({
           sig: a.sig,
         });
     },
-    // Audio uses the same native clip.move transaction as other timeline media. The pointer gesture
-    // commits once on release; the shared audio edit also allocates a parallel lane on collision.
     onMoveAudio: (id, startSec, target) => {
       const edit = commit({ op: "audio.move", input: {
         clipId: id,
         startSec,
         ...(target?.kind === "track" ? { toTrackId: target.trackId } : {}),
-        ...(target ? { newTrackIndex: target.newTrackIndex } : {}),
+        ...(target ? { newTrackIndex: documentIndexAtTimelineSlot(editorDocumentRef.current, target.newTrackIndex) } : {}),
         ...(target?.kind === "new-track" ? { forceNewTrack: true } : {}),
       } });
       if (!edit.ok) toast.error(editorErrorMessage(edit.error));
@@ -8230,7 +7620,6 @@ export function HyperframesWorkbench({
       }
     },
     onOpenMusicPanel: () => openAudioTab(),
-    /** Track mute is a native V2 flag. Per-shot levels/mutes remain untouched, so unmuting restores the mix. */
     onToggleVideoMute: () => {
       patchTrackFlags(primaryNarrative.trackId, {
         muted: !primaryNarrative.muted,
@@ -8249,8 +7638,6 @@ export function HyperframesWorkbench({
       const track = renderPlan.tracks.find(
         (candidate) => candidate.id === trackId,
       );
-      // Caption and graphics tracks have no source audio. Keeping the guard here makes the
-      // callback safe even if another timeline surface starts forwarding arbitrary track ids.
       if (track)
         patchTrackFlags(trackId, { muted: !track.muted });
     },
@@ -8268,24 +7655,20 @@ export function HyperframesWorkbench({
       const targetIds = topToBottom.flatMap((target) =>
         target.trackId ? [target.trackId] : [],
       );
+      const listed = new Set(targetIds);
       if (
-        targetIds.length !== tracks.length ||
-        new Set(targetIds).size !== tracks.length ||
-        targetIds.some((id) => !tracks.some((track) => track.id === id))
+        listed.size !== targetIds.length ||
+        targetIds.some((id) => !tracks.some((track) => track.id === id)) ||
+        tracks.some((track) => track.type !== "audio" && !listed.has(track.id))
       ) {
         toast.error("Track reorder must contain every timeline track exactly once.");
         return;
       }
 
-      // Presentation order is independent from visual compositing. Preserve the visual lanes'
-      // top-to-bottom meaning through stackOrder, then move every native row (audio included) into
-      // the user's requested timeline order.
       const visualIds = targetIds.filter((id) => {
         const track = tracks.find((candidate) => candidate.id === id);
-        return track?.type !== "audio" && track?.role !== "primaryNarrative" && track?.role !== "managedCaptions";
+        return track?.type !== "audio" && track?.role !== "managedCaptions";
       });
-      // Preview the lane reorder so each row move is computed against the reordered document;
-      // the whole sequence then lands as one transaction.
       const visualEdit = reorderOverlayDocumentTracks(current, visualIds);
       if (!visualEdit.ok) {
         toast.error(editorErrorMessage(visualEdit.error));
@@ -8293,7 +7676,10 @@ export function HyperframesWorkbench({
       }
       const reorder: DocumentOp[] = [{ op: "overlay.reorderTracks", input: { topToBottomTrackIds: visualIds } }];
       let next = visualEdit.document;
-      for (const [toIndex, trackId] of targetIds.entries()) {
+      const audioOrder = targetIds.filter((id) => tracks.find((track) => track.id === id)?.type === "audio");
+      let audioAt = 0;
+      const arrayOrder = next.timeline.tracks.map((track) => (track.type === "audio" && listed.has(track.id) ? audioOrder[audioAt++]! : track.id));
+      for (const [toIndex, trackId] of arrayOrder.entries()) {
         if (next.timeline.tracks[toIndex]?.id === trackId) continue;
         const command = { type: "track.move" as const, trackId, toIndex };
         const moved = applyEditorCommand(next, command);
@@ -8309,10 +7695,6 @@ export function HyperframesWorkbench({
     },
   });
 
-  // Opening a project = auto-load (per user: no "restore/discard" bar, you come in to how it was last time).
-  // Cloud-authoritative + local cache: use local first (offline/instant), fetch cloud concurrently; if cloud is newer (or
-  // local is absent) adopt cloud — after caching locally, remount chat to re-read the session, then run the same restore flow.
-  // OPFS local library hit → the main video auto-reconnects (via the existing pendingRestore check); inserted clips revive by srcSig.
   const hydrateNativeSession = useCallback(
     (
       document: EditorDocumentV2,
@@ -8320,11 +7702,6 @@ export function HyperframesWorkbench({
       replace = false,
     ) => {
       const metadata = nativeProjectSessionMetadata(document, composition);
-      if (
-        replace ||
-        (!cloudMediaRef.current.video && !cloudMediaRef.current.clips)
-      )
-        cloudMediaRef.current = metadata.cloudMedia;
       if (
         replace ||
         (metadata.mainTranscript?.length && !asrRef.current?.length)
@@ -8358,15 +7735,10 @@ export function HyperframesWorkbench({
       };
       const restoredDocument = migrated.document;
       const restoredComposition = migrated.composition;
-      // The source can remain in the media library while the explicit shots array is empty. Reconnect
-      // its bytes for reuse, but videoTrackShots keeps the timeline empty instead of resurrecting it.
       const wantsMain =
         (restoredComposition.shots ?? []).some((s) => !s.src) ||
         (!(restoredComposition.shots ?? []).length &&
           d.videoDurationSec != null);
-      // Keep the sig anchor even before (or without) the bytes: autosave reads videoSigRef, and
-      // writing videoSig:null to the cloud row while the media is missing would destroy the
-      // reconnect anchor — editing captions/blocks in the missing-media state must not do that.
       const primaryId = firstNarrativeAssetId(restoredDocument);
       const mainSig =
         (primaryId
@@ -8385,34 +7757,23 @@ export function HyperframesWorkbench({
             return;
           }
           if (f) return;
-          // Not in OPFS (device switch / cleared cache) → fetch from the cloud byte rendezvous; only a miss falls back to manual re-pick
           const primaryCloudKey = primaryId ? restoredDocument.assets[primaryId]?.locator.cloudKey : undefined;
-          if (cloudMediaRef.current.video?.sig === mainSig || primaryCloudKey) {
-            toast.info(t("workbench.retrievingVideoFromCloud"));
-            const cf = await studioProviders().vault.fetch(mainSig, primaryCloudKey ? { cloudKey: primaryCloudKey } : undefined);
+          if (primaryCloudKey) {
+            toast.info(t("workbench.retrievingVideo"));
+            const cf = await studioProviders().accountMedia.fetch(mainSig, { cloudKey: primaryCloudKey });
             if (cf && pendingRestoreRef.current === d) {
               void pickVideoFile(cf, { asSig: mainSig, reconnect: true });
               return;
             }
           }
-          // Bytes unavailable on this device (browser switch / cleared storage): nothing global to
-          // flip — missing sources are per-asset now (panel restore card + timeline missing strip);
-          // the sig anchor stays so reconnect/autosave keep working.
         });
       }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
     },
     [hydrateNativeSession, shell],
   );
   const autoRestoredRef = useRef(false);
-  // The boot layer's data gate: released once auto-restore (cloud-first falling back to local) finishes —
-  // video-byte reconnection (OPFS/cloud fetch) continues behind the gate, not counted as entry waiting
-  // The canvas may fall back locally after 1.2s, but publishing a cached asset index must wait for
-  // the cloud request itself to settle or a slow response can resurrect cross-browser deletions.
   const [localAssetIndexSyncReady, setLocalAssetIndexSyncReady] =
     useState(false);
-  // Generation history joins the project media directory (outputs made before the directory existed,
-  // or by an agent in another session). Idempotent: registerGeneratedAssets skips known ids.
   useEffect(() => {
     if (!localAssetIndexSyncReady || !projectId) return;
     let cancelled = false;
@@ -8432,9 +7793,6 @@ export function HyperframesWorkbench({
       cancelled = true;
     };
   }, [projectId, localAssetIndexSyncReady, registerGeneratedAssets]);
-  // Stock an agent imported before it became project media (in the document by its stored copy's
-  // address alone) joins the directory and gets its device identity: Materials lists it, and the
-  // timeline reads its thumbnails from the device instead of over the network. Nothing to undo.
   const adoptedStockRef = useRef<string | null>(null);
   useEffect(() => {
     if (!localAssetIndexSyncReady || !projectId || adoptedStockRef.current === projectId) return;
@@ -8446,37 +7804,6 @@ export function HyperframesWorkbench({
     if (fresh.length) changeLocalAssetIndex([...fresh, ...localAssetIndexRef.current]);
     commit({ op: "agent.timeline", input: { tool: "register_media", input: { assets: adopt.map(({ id, kind, localSig }) => ({ id, kind, localSig })) } } }, { undo: "none" });
   }, [projectId, localAssetIndexSyncReady, changeLocalAssetIndex, commit, editorDocumentRef]);
-  // Cloud self-heal: assets imported before cloud-by-default (or whose upload never finished) are
-  // uploaded as soon as this device can read their bytes. Device-only lanes: no prompts, no network.
-  useEffect(() => {
-    if (!localAssetIndexSyncReady) return;
-    let cancelled = false;
-    void (async () => {
-      for (const entry of localAssetIndexRef.current) {
-        if (cancelled) return;
-        if (entry.cloudKey) continue;
-        const upload = assetUploadQueue().state(entry.contentSig);
-        if (upload?.status === "done" && upload.key) {
-          if (cloudMediaRef.current.clips?.[entry.contentSig]?.key !== upload.key) {
-            cloudMediaRef.current = { ...cloudMediaRef.current, clips: { ...cloudMediaRef.current.clips, [entry.contentSig]: { key: upload.key } } };
-            setCloudMediaRev((v) => v + 1);
-          }
-          continue;
-        }
-        if (upload) continue;
-        const file = await resolveAssetBytes(entry, { projectId, deviceOnly: true });
-        if (cancelled) return;
-        if (file) assetUploadQueue().enqueue({ projectId, sig: entry.contentSig, file, label: entry.label });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, localAssetIndexSyncReady, localAssetIndexRev]);
-  // Runtime transcript refs follow the document. A transcript the document changed on its own
-  // (re-extraction, an agent edit, a cue edit, a rebase onto the server copy) must not be re-imposed
-  // by a stale runtime copy on the next caption relay, and a transcript that arrived through a tool
-  // while the runtime copy was empty is adopted here.
   useEffect(() => {
     const next = runtimeTranscriptsFollowingDocument(editorDocumentRef.current, compRef.current, {
       main: asrRef.current,
@@ -8494,16 +7821,6 @@ export function HyperframesWorkbench({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorDocument]);
 
-  // CAPTIONS ARE DERIVED STATE: transcript × shots × captionStyle.on → display cues, materialized into
-  // comp.blocks for every consumer (preview/timeline/selection/agent) but NEVER persisted — autosave
-  // strips them; the transcript is the single stored source. This one reactive effect replaces the old
-  // scattered manual re-lays: any transcript/cut/toggle change re-derives, so blocks can't go stale.
-  // Self-trigger breaker: this effect's own publish re-projects comp.blocks, which re-arms the
-  // effect. The engine promises reference identity when nothing changed, but a pipeline that
-  // fails to reach a fixed point (two writers of one transcript, a relay/lock pair that keep
-  // normalizing each other) would otherwise publish on every pass until React throws
-  // "Maximum update depth exceeded" and the whole editor unmounts. Count consecutive passes that
-  // start from our own last publish; past the cap, stop relaying and surface the diff instead.
   const captionDeriveRunRef = useRef<{ published: EditorDocumentV2 | null; runs: number }>({ published: null, runs: 0 });
   useEffect(() => {
     if (!bootDataReady) return;
@@ -8522,7 +7839,7 @@ export function HyperframesWorkbench({
     }
     const edit = commit({ op: "captions.edit", input: { ...transcriptInputsFor(before, asrRef.current, clipAsrRef.current) } }, { origin: "system", undo: "none" });
     if (edit.ok && editorDocumentRef.current !== before) {
-      chain.published = editorDocumentRef.current; // publish() stores the canonical document synchronously
+      chain.published = editorDocumentRef.current;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -8538,14 +7855,20 @@ export function HyperframesWorkbench({
   useEffect(() => {
     if (autoRestoredRef.current) return;
     autoRestoredRef.current = true;
-    setDraftOffer(null);
-    // Cloud project → straight into the workbench: use the in-memory draft returned by cacheProjectLocally directly, not
-    // read back from localStorage — if the quota is full the write silently fails and you read a stale old draft, which autosave then writes back to the cloud.
+    const seedUndo = () => {
+      if (toolHost) return;
+      void studioProviders().projects.checkpoints(projectId).then((kept) => {
+        if (!kept.length || undoStackRef.current.length) return;
+        const steps = undoFromCheckpoints(kept, editorDocumentRef.current, UNDO_CAP, (document) => shell.migrateProjectPayload?.(document, projectDocumentToComposition(document)).document ?? document);
+        if (!steps.length) return;
+        undoStackRef.current = steps;
+        setUndoSeeded((count) => count + 1);
+      }, (error) => console.warn("[studio] the steps before earlier agent turns could not be read:", error));
+    };
     const applyRemote = (remote: StudioProjectDto) => {
-      // Cloud is the truth; whatever this browser still owes the cloud (unacknowledged
-      // transactions from a previous session) replays on top and is pushed right after.
       cloudSaveQueue.seed(remote);
-      applyDraft(cacheProjectLocally(remote));
+      applyDraft(draftFromProject(remote));
+      seedUndo();
       const pending = cloudSaveQueue.pendingTransactions;
       if (pending.length) {
         committer.rebase(editorDocumentRef.current, pending);
@@ -8553,15 +7876,11 @@ export function HyperframesWorkbench({
       }
     };
     void (async () => {
-      const local = draftOffer;
-      // Cloud-first but don't wait idly: with a local draft, if the cloud doesn't reply in 1.2s use local first (works
-      // offline/on slow networks; the canvas isn't replaced mid-way). **Without a local draft** (device switch / a browser
-      // freshly opened by agent handoff) the cloud is the only source — it must be awaited, with only a 15s guard against hanging; cutting to 1.2s would lose the entire project, data and video.
-      const loadP = studioProviders().projects.load(projectId); // null = definitely absent (new project) or unavailable
+      const loadP = studioProviders().projects.load(projectId);
       const remote = await Promise.race([
         loadP,
         new Promise<undefined>((res) =>
-          setTimeout(() => res(undefined), local ? 1200 : 15_000),
+          setTimeout(() => res(undefined), 15_000),
         ),
       ]);
       if (remote !== undefined) setLocalAssetIndexSyncReady(true);
@@ -8569,44 +7888,31 @@ export function HyperframesWorkbench({
         applyRemote(remote);
         return;
       }
-      if (local) {
-        // Opened offline / on cloud timeout: the cached draft already reflects the pending
-        // transactions, which stay queued and are pushed once the cloud answers.
-        applyDraft(local);
-      }
-      // Both empty and it was a "timeout" (≠ definitely absent): the data is probably in the cloud, don't pretend it's a new empty project
-      else if (remote === undefined)
-        toast.error(t("workbench.cloudProjectLoadingSlowly"));
-      // Losing the race ≠ giving up: after the cloud arrives late, ① backfill the hydrated reference data (prevent empty-state
-      // write-back); ② if the canvas is still empty (the user did nothing) reconnect the whole thing — agent/device-switch scenarios auto-recover without a manual refresh
+      if (remote === undefined)
+        toast.error(t("workbench.projectLoadingSlowly"));
       if (remote === undefined) {
         void loadP.then((late) => {
           setLocalAssetIndexSyncReady(true);
           if (!late) return;
-          // Receiving a late cloud snapshot does not mean the live local edit adopted it.
-          // applyRemote below seeds the sync baseline only when the whole document is adopted.
           hydrateNativeSession(
             late.document,
             projectDocumentToComposition(late.document),
           );
           const untouched = !hasTimelineContent(compRef.current);
-          if (!local && untouched) {
+          if (untouched) {
             applyRemote(late);
-            toast.success(t("workbench.cloudProjectReconnected"));
+            toast.success(t("workbench.projectReconnected"));
           }
-          migrateTranscriptCues(); // late-arriving legacy transcript: migrate after it lands
+          migrateTranscriptCues();
         });
       }
     })().finally(() => {
-      migrateTranscriptCues(); // comp is applied by now — canvas orientation decides the cue budget
+      migrateTranscriptCues();
       setBootDataReady(true);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Another browser can change only the metadata index while this tab stays open. Revalidate when
-  // the user returns here. The delay lets a just-closed file picker or a blur-triggered save finish;
-  // a mutation during the GET cancels adoption so fresh local intent is never overwritten.
   useEffect(() => {
     if (!bootDataReady || !projectId) return;
     let dead = false;
@@ -8618,10 +7924,6 @@ export function HyperframesWorkbench({
       if (timer != null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         void cloudSaveQueue.whenIdle().then(async () => {
-          // Dirty-but-unflushed local state sits in the save queue's debounce, NOT in the save
-          // chain — a remote snapshot fetched now predates local intent, and adopting it would
-          // wipe just-imported assets (the panel treats a confirmed cloud index as exact).
-          // Skip; the next focus/visibility event retries once the push has been acknowledged.
           if (cloudSaveQueueRef.current?.hasPending) return;
           const mutationRev = localAssetIndexMutationRevRef.current;
           const remote = await studioProviders().projects.load(projectId);
@@ -8650,18 +7952,11 @@ export function HyperframesWorkbench({
     };
   }, [bootDataReady, projectId, setLocalAssetIndex]);
 
-  // "Canvas had content this session" — buildCloudPayload uses it to tell boot-empty (never blank
-  // the cloud) from user-emptied (must persist the emptiness). Set by restore or edits.
   const everCanvasContentRef = useRef(false);
   useEffect(() => {
     if (hasTimelineContent(comp)) everCanvasContentRef.current = true;
   }, [comp]);
 
-  // Session metadata (cloud keys, library directory, source sig) used to be folded into the document
-  // at save time. The server never sees a saved document any more, so the fold is an operation like
-  // any other: when the runtime refs would change the document, commit that change. Transcripts are
-  // not part of it — the caption relay above lands runtime transcripts, reading the refs after they
-  // have followed the document, so a document-side transcript edit is never overwritten from here.
   useEffect(() => {
     if (!bootDataReady || !projectId) return;
     const activation = cloudAutosaveActivationRef.current!.activation;
@@ -8672,68 +7967,49 @@ export function HyperframesWorkbench({
     if (canonicalEqual(folded, current)) return;
     commit({ op: "document.foldMetadata", input: metadata }, { origin: "system", undo: "none" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bootDataReady, projectId, editorDocument, cloudMediaRev, localAssetIndexRev, videoFile]);
+  }, [bootDataReady, projectId, editorDocument, localAssetIndexRev, videoFile]);
 
-  // Project sync (debounced): coalesce one PUT 1.2s after document/context changes. Chat uses its own immediate API.
-  // local useDraftAutosave still writes localStorage as a cache, the two are independent. Don't push on an empty canvas (don't blank the cloud).
-  // Transcripts, cloud locators and asset-library metadata are folded into the V2 document;
-  // the separate project context only carries the multi-output directory.
-  // Single-writer: a displaced tab (bridge close 4000) does not autosave at all, and never rebase-retries a 409 —
-  // its in-memory state is by definition stale, and "retry until it lands" is exactly how a zombie tab clobbers the writer.
   useEffect(() => {
-    // No content gate here: buildCloudPayload decides (full payload / null).
     if (!bootDataReady || !projectId) return;
     const activation = cloudAutosaveActivationRef.current!.activation;
-    // Hydration, derived captions, restored media and output metadata can settle over several
-    // effects. None is user intent. Wait until that cascade is quiet before autosave can become
-    // dirty; real edits after the editor is interactive still take the normal 1.2s path.
     if (!activation.active) return activation.defer();
-    if (displaced || migrationWriteBlockedRef.current) return;
+    if (migrationWriteBlockedRef.current) return;
     cloudSaveQueue.markDirty();
     const timer = window.setTimeout(() => {
-      if (displacedRef.current || migrationWriteBlockedRef.current) return; // demoted/migration-blocked while this timer was armed
+      if (migrationWriteBlockedRef.current) return;
       void cloudSaveQueue.flush();
     }, 1200);
     return () => window.clearTimeout(timer);
-    // asrSentences/clipAsr are also deps: changes that touch only the transcript, not comp (like translations (sub)), must sync too
   }, [
     bootDataReady,
     comp,
     editorDocument,
     videoFile,
     projectId,
-    cloudMediaRev,
     localAssetIndexRev,
     asrSentences,
     clipAsr,
-    displaced,
     projectOutputs.outputs,
     cloudSaveQueue,
   ]);
 
-  // A project made from the Studio home brings its first message for the agent, once the project is loaded.
   const [startPrompt, setStartPrompt] = useState<string | null>(null);
   useEffect(() => {
-    if (!bootDataReady || !projectId || displaced) return;
+    if (!bootDataReady || !projectId || toolHost) return;
     const prompt = takeAgentStartPrompt(projectId);
     if (prompt) setStartPrompt(prompt);
-  }, [bootDataReady, projectId, displaced]);
+  }, [bootDataReady, projectId, toolHost]);
   const onStartPromptSent = useCallback(() => { acknowledgeAgentStartPrompt(projectId); setStartPrompt(null); }, [projectId]);
-  // The clips the fine-cut skills count (the rough cut's card follows a one-click edit's agent with them).
-  const fineCutClips = useCallback(() => fineCutClipIds(editorDocumentRef.current), []);
   const projectEdited = useMemo(() => documentIsEdited(editorDocument), [editorDocument]);
 
-  // An unbranded project stays unbranded. Defaults come only from its own explicit brand snapshot.
   useEffect(() => {
-    if (!bootDataReady || !projectId || displaced) return;
+    if (!bootDataReady || !projectId) return;
     const semantics = committer.document.semantics;
     const ops: DocumentOp[] = [];
     if (semantics.brand === undefined) ops.push({ op: 'command', input: { command: { type: 'brand.set', brand: null } } });
     if (semantics.editingSkills === undefined && semantics.brand) ops.push({ op: 'command', input: { command: { type: 'editingSkills.set', ids: brandStartingSkills(semantics.brand) } } });
     if (ops.length) commit(ops, { origin: 'system', undo: 'none' });
-  }, [bootDataReady, projectId, displaced, comp.brand, comp.editingSkills]);
-  /** The brand picked in the chat: later edits follow it. Before the first edit the editing switches also
-   *  start over from its defaults; afterwards what is switched on stays. */
+  }, [bootDataReady, projectId, comp.brand, comp.editingSkills]);
   const setProjectBrand = useCallback((brand: PlaybookSnapshot | null) => {
     const edit = commit([
       { op: 'command', input: { command: { type: 'brand.set', brand } } },
@@ -8741,22 +8017,13 @@ export function HyperframesWorkbench({
     ]);
     if (!edit.ok) toast.error(editorErrorMessage(edit.error));
   }, []);
-  /** The Skill picked in the chat is the project's (a Skill that takes no brand leaves it without one). */
-  const setProjectSkill = useCallback((skillId: string) => {
-    const edit = commit({ op: "command", input: { command: { type: "skill.set", skillId } } });
-    if (!edit.ok) toast.error(editorErrorMessage(edit.error));
-  }, []);
 
 
-  // flush-on-hide: switching away / minimizing pushes the debounce tail immediately (a closed-soon
-  // tab loses it otherwise — the "fast tab close loses the last edit" hole). Writers only; the diff
-  // layer already makes this zero requests when nothing changed.
   useEffect(() => {
     if (!projectId) return;
     const onHide = () => {
       if (
         document.visibilityState !== "hidden" ||
-        displacedRef.current ||
         migrationWriteBlockedRef.current
       )
         return;
@@ -8767,12 +8034,9 @@ export function HyperframesWorkbench({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  // Exponential retry covers transient failures while the tab remains open. These
-  // signals make recovery immediate after offline/background periods instead of
-  // waiting for the current backoff window or another edit.
   useEffect(() => {
     const retryPendingSave = () => {
-      if (displacedRef.current || migrationWriteBlockedRef.current) return;
+      if (migrationWriteBlockedRef.current) return;
       void cloudSaveQueue.flush();
     };
     const onVisible = () => {
@@ -8789,8 +8053,8 @@ export function HyperframesWorkbench({
   }, [cloudSaveQueue]);
 
   const dockContent: Record<DockTab, ReactNode> = {
-    chat: <div data-studio-chat-panel className="flex min-h-0 flex-1 flex-col">{initialChatThreads ? (<StudioChat
-                    key={chatEpoch}
+    chat: toolHost ? null : <div data-studio-chat-panel className="flex min-h-0 flex-1 flex-col"><StudioChat
+                    key={projectId}
                     ref={chatRef}
                     projectId={projectId}
                     projectCover={projectCover}
@@ -8798,29 +8062,20 @@ export function HyperframesWorkbench({
                     coverApplying={coverApplying}
                     coverScene={coverScene}
                     onOpenCover={openCoverScene}
-                    // updateLocalAssetIndex swaps in a NEW array and bumps localAssetIndexRev (re-rendering
-                    // the workbench), so reading the ref here hands the memo'd chat the fresh identity and
-                    // search receipts resolve OPFS thumbnails for mine-scope hits.
                     localAssetIndex={localAssetIndexRef.current}
                     onInsertMedia={(m) => void insertPanelMedia({ type: m.type, url: m.url }, m.label)}
+                    onAddFilesToProject={stableAddFilesToProject}
                     onUseAudio={(url, label) => void audioOps.mountAudioFromUrl(url, label)}
                     runTool={chatCbs.runTool}
-                    getBody={getChatBody}
                     getComp={getChatComp}
                     getDocument={getChatDocument}
                     startPrompt={startPrompt}
                     onStartPromptSent={onStartPromptSent}
-                    fineCutClips={fineCutClips}
                     projectEdited={projectEdited}
                     projectBrand={comp.brand}
                     onProjectBrand={setProjectBrand}
-                    projectSkillId={comp.skillId}
-                    projectAgentModel={editorDocument.semantics.agentModel}
-                    onProjectSkill={setProjectSkill}
                     editingSkills={comp.editingSkills}
                     onEditingSkills={chatDocCbs.setEditingSkills}
-                    handoff={comp.handoff}
-                    onAnswerHandoff={chatDocCbs.answerHandoff}
                     timelineFramePickActive={timelineFramePickActive}
                     timelineFramePickBusy={timelineFramePickBusy}
                     timelineFramePickAvailable={
@@ -8828,11 +8083,7 @@ export function HyperframesWorkbench({
                     }
                     onTimelineFramePickActiveChange={setTimelineFramePickMode}
                     elements={chatMentionElements}
-                    initialThreads={initialChatThreads}
-                    onThreadChange={persistChatThread}
-                    onBusyChange={setChatBusy}
-                    onSceneStateChange={setSceneState}
-                  />) : <div className="text-ink-4 flex h-full items-center justify-center"><Loader2 size={16} className="animate-spin" /></div>}</div>,
+                  /></div>,
     assets: <div className="flex min-h-0 flex-1 flex-col"><AssetsPanel
                     comp={comp}
                     projectId={projectId}
@@ -8844,7 +8095,7 @@ export function HyperframesWorkbench({
                     localAssetIndexSyncReady={localAssetIndexSyncReady}
                     onLocalAssetIndexChange={changeLocalAssetIndex}
                     onLocalAssetAvailable={acceptLocalAssetFile}
-                    pendingItems={pendingGenerations.filter((item) => item.inLibrary)}
+                    onMediaReplaced={(swaps) => void followReplacedMedia(swaps)}
                     onUseAsReference={(entry) => {
                       openChat();
                       chatRef.current?.beginGeneration("image");
@@ -8869,7 +8120,7 @@ export function HyperframesWorkbench({
                     onInsertKit={(cid, props) =>
                       insertTemplateBlock(`kit:${cid}`, props)
                     }
-                    onDragAsset={setDragAsset}
+                    onDragAsset={(asset) => { setDraggedPanelAsset(asset); setDragAsset(asset); }}
                     onOpenGeneration={(type, prompt) =>
                       openGeneration(type, prompt)
                     }
@@ -8880,9 +8131,9 @@ export function HyperframesWorkbench({
                     }
                     genRefreshTick={genRefreshTick}
                   /></div>,
-    captions: transcriptPanel,
     "caption-style": <CaptionStylePanel styleCtl={transcriptControls.styleCtl} active={captionsOn}
-      generating={transcriptControls.generating} onPickPreset={transcriptControls.onPickPreset} />,
+      generating={transcriptControls.generating} onPickPreset={transcriptControls.onPickPreset}
+      script={transcriptPanel} section={captionSection} onSection={setCaptionSection} />,
     audio: <>{SoundPicker && replacingSound && <SoundPicker open projectId={projectId} current={{ label: replacingSound.label, durationSec: replacingSound.durationSec }}
                     onClose={() => setReplacingSound(null)}
                     onChoose={async ({ url, label }) => {
@@ -8912,7 +8163,6 @@ export function HyperframesWorkbench({
                       fadeInSec?: number;
                       fadeOutSec?: number;
                     }) => {
-                      // Multi-select takes the edit as one action: every selected shot, one undo step
                       const ids =
                         selectedVisualClipId && selectedShot
                           ? [selectedShot.id]
@@ -8924,6 +8174,23 @@ export function HyperframesWorkbench({
                       for (const id of ids) setShotAudio(id, patch, undo);
                     }}
                     onReplaceSound={SoundPicker ? setReplacingSound : undefined}
+                    loudness={{
+                      targetLufs: comp.audioLoudness?.targetLufs ?? null,
+                      busy: loudnessBusy,
+                      onChange: (on) => void setMixLoudness(on),
+                    }}
+                    separation={(() => {
+                      if (!studioProviders().separateVoice) return undefined;
+                      const shot = selectedVisualClipId ? selectedShot : (comp.shots ?? []).filter((sh) => selectedShotIds.has(sh.id)).length === 1 ? (comp.shots ?? []).find((sh) => selectedShotIds.has(sh.id)) ?? null : null;
+                      if (!voiceSplitTarget(shot)) return undefined;
+                      return {
+                        progress: voiceSplitProgress,
+                        stems: voiceSplitStems,
+                        start: (keep) => void separateVoice(keep, shot),
+                        ...(studioProviders().separateStems ? { startStems: (keep: string[]) => void separateVoice(keep, shot) } : {}),
+                        cancel: () => voiceSplitStopRef.current?.abort(),
+                      };
+                    })()}
                   /></>,
     transitions: <TransitionPanel
       effect={selectedTransition?.effect ?? null}
@@ -8934,31 +8201,54 @@ export function HyperframesWorkbench({
         if (selectedTransitionIdRef.current) commitTransition({ type: "transitions.patch", id: selectedTransitionIdRef.current, patch: { direction } });
       }}
     />,
-    text: <DisplayTextPanel
-                    block={selectedDisplayTextBlock}
-                    onAdd={(preset) => insertDisplayText(preset)}
-                    onPatch={patchDisplayText}
-                    onPreset={(preset: DisplayTextPresetId, animation: DisplayTextAnimationId) =>
-                      patchDisplayText({ preset, animation })
-                    }
-                  />,
-    avatar: <AvatarPanel />,
+    effects: <PictureEffectsPanel
+      document={editorDocument}
+      selectedClipIds={effectSelection}
+      frame={effectFrame}
+      onApply={applyEffectUpdates}
+      onPreview={previewEffectUpdates}
+      editing={effectEdit}
+      onEdit={editEffect}
+    />,
   };
+  const motionPanelClipId = floatWin === "shot" || floatWin === "layout" || floatWin === "color"
+    ? selectedVisualClipId ?? selectedShot?.id ?? null
+    : floatWin === "props"
+      ? selectedCustomBlockId
+      : floatWin === "text"
+        ? selectedDisplayTextBlockId
+        : floatWin === "anim"
+          ? selectedId
+          : null;
+  const motionPanelPlacement = motionPanelClipId ? placementMotion(motionPanelClipId) : undefined;
+  const clipMotionSection = motionPanelClipId ? (
+    <ClipMotionList
+      clipId={motionPanelClipId}
+      items={clipMotion(editorDocument, motionPanelClipId)}
+      {...(motionPanelPlacement ? { placement: motionPanelPlacement } : {})}
+      onRemove={(kind) => {
+        const result = commit({ op: "clip.clearMotion", input: { clipId: motionPanelClipId, kind } });
+        if (!result.ok) toast.error(editorErrorMessage(result.error));
+      }}
+    />
+  ) : null;
   const dockContextContent = <>{floatWin ? (
                   <div className="bg-panel flex h-8 shrink-0 items-center gap-1 px-2.5">
                     <span className="text-ink truncate px-1 text-[12px] font-medium">
                       {floatWin === "props"
                         ? t("workbench.editableProperties")
+                        : floatWin === "text"
+                        ? t("displayText.title")
                         : floatWin === "script"
                         ? t("workbench.smartScriptCut")
-                        : floatWin === "person"
-                          ? t("workbench.portrait")
-                          : floatWin === "anim"
+                        : floatWin === "anim"
                             ? t("workbench.assetMotion")
                             : floatWin === "captions"
                               ? t("panels.captions")
                               : floatWin === "layout"
                                 ? t("panels.pipLayout")
+                              : floatWin === "color"
+                                ? t("panels.filters")
                               : floatWin === "shot"
                                 ? (() => {
                                     const i = (comp.shots ?? []).findIndex(
@@ -8992,7 +8282,7 @@ export function HyperframesWorkbench({
                       <X size={14} />
                     </button>
                   </div>
-                ) : null}{floatWin && (
+                ) : null}{clipMotionSection}{floatWin && (
                   <div className="flex min-h-0 flex-1">
 
                     {floatWin === "props" && selectedCustomBlock && (
@@ -9008,6 +8298,15 @@ export function HyperframesWorkbench({
                         onText={(key, value) => selectedCustomBlock && setSlot(selectedCustomBlock.id, key, value)}
                         onReplaceImage={(index) => selectedCustomBlock && void replaceCustomImg(selectedCustomBlock.id, index)}
                         onRemoveImage={(index) => selectedCustomBlock && patchCustomImg(selectedCustomBlock.id, index, () => "remove")}
+                      />
+                    )}
+                    {floatWin === "text" && selectedDisplayTextBlock && (
+                      <DisplayTextPanel
+                        block={selectedDisplayTextBlock}
+                        onPatch={patchDisplayText}
+                        onPreset={(preset: DisplayTextPresetId, animation: DisplayTextAnimationId) =>
+                          patchDisplayText({ preset, animation })
+                        }
                       />
                     )}
                     {floatWin === "code" &&
@@ -9066,22 +8365,81 @@ export function HyperframesWorkbench({
                           )}
                         <ShotTreatmentPanel
                           shot={selectedShot}
-                          onSetTreatment={setShotTreatment}
-                          onSetTreatSize={setShotTreatSize}
-                          onPreviewTreatSize={previewShotTreatSize}
-                          onSetTreatCrop={setShotTreatCrop}
-                          onPreviewTreatCrop={previewShotTreatCrop}
+                          source={pictureSourceSize(selectedShot.id)}
+                          canvas={{ width: comp.width, height: comp.height }}
+                          onSetPlacement={setShotPlacement}
+                          onPreviewPlacement={postShotPlacement}
+                          {...(placementMotion(selectedShot.id) ? { motion: placementMotion(selectedShot.id)! } : {})}
                           onSetFilter={setShotFilter}
                           onPreviewFilter={previewShotFilter}
+                          effectEditing={effectEdit}
+                          onEffectEdit={editEffect}
                           onSetAudio={setShotAudio}
                           speed={clipSpeedInDocument(editorDocument, selectedShot.id)}
                           onSetSpeed={setShotSpeed}
+                          luts={documentLuts(editorDocument)}
+                          onAddLut={addProjectLut}
+                          {...(selectedShotClip
+                            ? {
+                                cutout: !!clipCutout(selectedShotClip),
+                                onCutout: () => {
+                                  const result = commit({ op: "clip.cutout", input: { clipId: selectedShotClip.id, on: true } });
+                                  if (!result.ok) toast.error(editorErrorMessage(result.error));
+                                },
+                                ...(selectedShotClip.kind === "media" && cutoutPickerAvailable()
+                                  ? { onChooseCutout: () => setCutoutPick({ clipId: selectedShotClip.id, frame: Math.round(tRef.current * editorDocumentRef.current.canvas.fps) }) }
+                                  : {}),
+                              }
+                            : {})}
+                        />
+                        {studioProviders().improveVideo && qualitySource(selectedShot) && (
+                          <VideoQualityRow
+                            modes={studioProviders().improveVideo!.modes}
+                            shortSide={qualitySource(selectedShot)!.shortSide}
+                            running={qualityRun}
+                            onStart={(action) => void improveShot(selectedShot, action)}
+                            onCancel={() => qualityStopRef.current?.abort()}
+                          />
+                        )}
+                      </div>
+                    )}
+                    {floatWin === "shot" && !selectedShot && selectedImageClip && (() => {
+                      const target = pictureClipPlacement(editorDocument, selectedImageClip.clip.id);
+                      return target ? (
+                        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-auto p-3 text-[11.5px]">
+                          <ClipPlacementPanel
+                            clipId={target.clipId}
+                            placement={target.placement}
+                            source={target.source}
+                            canvas={{ width: comp.width, height: comp.height }}
+                            onSetPlacement={setShotPlacement}
+                            onPreviewPlacement={postShotPlacement}
+                            {...(placementMotion(target.clipId) ? { motion: placementMotion(target.clipId)! } : {})}
+                          />
+                        </div>
+                      ) : null;
+                    })()}
+                    {floatWin === "color" && selectedImageClip && (
+                      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto p-3 text-[11.5px]">
+                        <ColorPanel
+                          color={selectedImageClip.clip.filter}
+                          luts={documentLuts(editorDocument)}
+                          onCommit={(next) => setImageFilter(selectedImageClip.trackId, selectedImageClip.clip.id, next)}
+                          onPreview={(next) => showImageGrade(selectedImageClip.clip.id, next)}
+                          onAddLut={addProjectLut}
+                        />
+                        <AppliedEffects
+                          color={selectedImageClip.clip.filter}
+                          onCommit={(next) => setImageFilter(selectedImageClip.trackId, selectedImageClip.clip.id, next)}
+                          onPreview={(next) => showImageGrade(selectedImageClip.clip.id, next)}
+                          editing={effectEdit}
+                          onEdit={editEffect}
                         />
                       </div>
                     )}
                     {floatWin === "layout" && selectedLayoutClip && (
                       <PipLayoutPanel
-                        value={selectedLayoutClip.pipLayout ?? null}
+                        value={cutawayLayout(editorDocument, selectedLayoutClip.id)}
                         canvas={{ width: comp.width, height: comp.height }}
                         asset={(() => {
                           const metadata = editorDocument.assets[selectedLayoutClip.assetId]?.metadata;
@@ -9093,33 +8451,12 @@ export function HyperframesWorkbench({
                         }}
                       />
                     )}
-                    {floatWin === "person" && (
-                      <PersonFxPanel
-                        comp={comp}
-                        onChange={setPersonFx}
-                        onPrepareLocalImage={preparePickedLocalImage}
-                        matte={matteState}
-                        selectedShotMatte={(() => {
-                          const s = (comp.shots ?? []).find(
-                            (x) => x.id === selectedShotId,
-                          );
-                          return s ? !!s.personMatte : null; // equal standing: any source's segment can enable matte
-                        })()}
-                        onToggleShotMatte={toggleShotMatte}
-                        onRetry={() => {
-                          const s = (compRef.current.shots ?? []).find(
-                            (x) => x.id === selectedShotIdRef.current,
-                          );
-                          if (s) void runMatteForShot(s);
-                        }}
-                      />
-                    )}
                     {floatWin === "anim" &&
                       (() => {
                         const b = selectedId
                           ? comp.blocks.find((x) => x.id === selectedId)
                           : null;
-                        if (!b) return null; // the auto-close-panel effect takes over immediately
+                        if (!b) return null;
                         return (
                           <MediaAnimPanel
                             anim={
@@ -9132,8 +8469,6 @@ export function HyperframesWorkbench({
                             onChange={(patch) => {
                               const merged = setBlockAnim(b.id, patch);
                               if (!merged) return;
-                              // Click a card to play it once (hf:animPreview runs the tween directly in the active doc, no debounced rebuild);
-                              // changing duration replays the current entry so you feel the speed change instantly
                               if (patch.enter !== undefined)
                                 postPreview({
                                   type: "hf:animPreview",
@@ -9165,7 +8500,6 @@ export function HyperframesWorkbench({
                   </div>
                 )}</>;
 
-  /** The captions as an SRT file, and the translated line as a second one when there is one. Every plan. */
   const captionsForSrt = captionsOn ? transcriptControls.rows : [];
   const downloadCaptionsSrt = () => {
     if (!captionsForSrt.length) return;
@@ -9184,16 +8518,12 @@ export function HyperframesWorkbench({
     if (translated.length) save(toSrt(translated), `${base}-translation.srt`);
   };
 
-  /** Export for other editors: timeline XML + media + transparent graphics + subtitles, one zip. */
   const [nleExport, setNleExport] = useState<NleExportState | null>(null);
-  // Batch export and export for other editors are member features (the host says who is a member).
-  const memberFeatures = useMemberFeatures();
   const nleCancelRef = useRef(false);
   const startNleExport = async () => {
     if (nleExport?.phase === "running") return;
     nleCancelRef.current = false;
     setNleExport({ phase: "running", stage: "media", pct: 0 });
-    // Stage weights for one progress bar: media 0–30, graphics 30–90, packing 90–100.
     const span = { media: [0, 30], graphics: [30, 90], package: [90, 100] } as const;
     try {
       await prepareExportAssets(editorDocumentRef.current);
@@ -9228,19 +8558,15 @@ export function HyperframesWorkbench({
     }
   };
 
-  const whiteboardComplete = whiteboardSceneReady(comp.blocks, comp.width, comp.height, duration);
-  const sceneCanExport = whiteboardComplete && !chatBusy && !startPrompt && (sceneState === 'done' || sceneState === 'idle');
   const exportControls = <TooltipProvider delayDuration={200}>
             <div className="flex shrink-0 items-center gap-2">
-              {/* Split button like the asset panel's import control: main half exports the active
-                output, the attached "more" half opens batch export over the project's outputs. */}
               <div className="flex shrink-0 items-center">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      onClick={() => setExportOpen(true)}
-                      disabled={exporting || !hasContent || whiteboardScene && !sceneCanExport}
+                      onClick={() => { setExportRange(null); setExportOpen(true); }}
+                      disabled={exporting || !hasContent}
                       className="border-accent bg-accent text-accent-foreground hover:bg-accent/90 inline-flex shrink-0 items-center gap-1.5 rounded-l-md border px-2.5 py-1.5 text-[12px] font-medium transition-colors disabled:opacity-50"
                     >
                       {exporting ? (
@@ -9253,13 +8579,13 @@ export function HyperframesWorkbench({
                         : t("workbench.export")}
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent>{t("tools.export_video.label")}</TooltipContent>
+                  <TooltipContent side="bottom">{t("tools.export_video.label")}</TooltipContent>
                 </Tooltip>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      disabled={exporting || whiteboardScene && !sceneCanExport}
+                      disabled={exporting}
                       title={t("workbench.moreExportOptions")}
                       aria-label={t("workbench.moreExportOptions")}
                       className="border-accent bg-accent text-accent-foreground hover:bg-accent/90 -ml-px inline-flex shrink-0 items-center justify-center self-stretch rounded-r-md border border-l-accent-foreground/20 px-1.5 transition-colors disabled:opacity-50 data-[state=open]:bg-accent/90"
@@ -9274,21 +8600,19 @@ export function HyperframesWorkbench({
                   >
                     <DropdownMenuItem
                       disabled={!batchExportableOutputs.length}
-                      onSelect={() => { if (memberFeatures) openBatchExport(); else void offerMembership(t("workbench.batchExport")); }}
+                      onSelect={openBatchExport}
                       className="text-[12px]"
                     >
                       <Layers size={13} />
                       {t("workbench.batchExport")}
-                      {!memberFeatures && <Crown size={12} className="ml-auto text-amber-500" aria-label={t("workbench.membershipFeature")} />}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       disabled={!hasContent || nleExport?.phase === "running"}
-                      onSelect={() => { if (memberFeatures) void startNleExport(); else void offerMembership(t("workbench.exportForEditors")); }}
+                      onSelect={() => { void startNleExport(); }}
                       className="text-[12px]"
                     >
                       <FolderOutput size={13} />
                       {t("workbench.exportForEditors")}
-                      {!memberFeatures && <Crown size={12} className="ml-auto text-amber-500" aria-label={t("workbench.membershipFeature")} />}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       disabled={!captionsForSrt.length}
@@ -9298,6 +8622,13 @@ export function HyperframesWorkbench({
                       <Captions size={13} />
                       {t("workbench.downloadCaptionsSrt")}
                     </DropdownMenuItem>
+                    {project?.onOpenFolder && <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={project.onOpenFolder} className="text-[12px]">
+                        <FolderOpen size={13} />
+                        {t("workbench.openFolder")}
+                      </DropdownMenuItem>
+                    </>}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
@@ -9325,6 +8656,7 @@ export function HyperframesWorkbench({
                 onOpenChange={(v) => {
                   if (!v && exporting) return;
                   setExportOpen(v);
+                  if (!v) setExportRange(null);
                 }}
               >
                 <DialogContent
@@ -9335,11 +8667,9 @@ export function HyperframesWorkbench({
                     <DialogTitle>{t("tools.export_video.label")}</DialogTitle>
                   </DialogHeader>
                   {exporting ? (
-                    // Export dialog stays open: progress lives here, only "cancel export" can close it (overlay/Esc are blocked)
                     <div className="flex flex-col gap-3">
                       <div className="bg-line h-1.5 overflow-hidden rounded-full">
                         {exportStage === "preparing" ? (
-                          // Nothing to count yet: the bar is alive without claiming a figure.
                           <div className="bg-accent h-full w-1/3 animate-pulse rounded-full" />
                         ) : (
                           <div
@@ -9368,6 +8698,27 @@ export function HyperframesWorkbench({
                     </div>
                   ) : (
                     <div className="flex flex-col gap-3">
+                      {exportRange && (
+                        <div
+                          data-export-range-banner
+                          className="border-accent/35 bg-accent/10 text-ink flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]"
+                        >
+                          <span className="truncate font-medium">
+                            {t("workbench.exportRangeLabel", {
+                              from: formatRangeStamp(exportRange.startSec),
+                              to: formatRangeStamp(exportRange.endSec),
+                              dur: Math.max(0.1, exportRange.endSec - exportRange.startSec).toFixed(1),
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setExportRange(null)}
+                            className="text-ink-3 hover:text-ink shrink-0 text-[11px] underline"
+                          >
+                            {t("workbench.exportRangeReset")}
+                          </button>
+                        </div>
+                      )}
                       <ExportOptRow
                         label={t("chatGen.resolution")}
                         value={exportCap ? Math.min(exportOpts.res, exportCap) : exportOpts.res}
@@ -9380,7 +8731,6 @@ export function HyperframesWorkbench({
                         ]}
                         onPick={(res) => setExportOpts((o) => ({ ...o, res }))}
                         locked={(res) => !!exportCap && res > exportCap}
-                        // The export dialog closes first: its modal layer would leave the offer unclickable.
                         onLocked={(_res, text) => { setExportOpen(false); void offerMembership(t("workbench.exportAtResolution", { res: text }), t("workbench.exportAboveCapBody", { cap: exportCap ?? 0 })); }}
                       />
                       <ExportOptRow
@@ -9400,6 +8750,7 @@ export function HyperframesWorkbench({
                           ["mp4", "MP4"],
                           ["mov", "MOV"],
                           ["webm", "WebM"],
+                          ...studioProviders().nativeExport.formats.filter((format) => format !== "h264").map((format) => [format, format === "prores" ? "ProRes" : "HEVC"] as [ExportRenderOpts["format"], string]),
                         ]}
                         onPick={(format) =>
                           setExportOpts((o) => ({ ...o, format }))
@@ -9420,10 +8771,16 @@ export function HyperframesWorkbench({
                       <button
                         type="button"
                         onClick={() => {
-                          // Keep the dialog to show progress, close only when compositing ends (done/failed/cancelled).
-                          // Closing the save dialog without picking a file starts nothing: the options stay open.
-                          void exportVideo(exportOpts, undefined, { chooseFile: true }).then(
-                            (result) => { if (!result.dismissed) setExportOpen(false); },
+                          void exportVideo(exportOpts, undefined, {
+                            chooseFile: true,
+                            ...(exportRange ? { range: exportRange } : {}),
+                          }).then(
+                            (result) => {
+                              if (!result.dismissed) {
+                                setExportOpen(false);
+                                setExportRange(null);
+                              }
+                            },
                             () => setExportOpen(false),
                           );
                         }}
@@ -9458,144 +8815,65 @@ export function HyperframesWorkbench({
 
   return (
     <div ref={workspaceRowRef} data-studio-workspace className="studio-scope bg-bg relative flex h-full min-h-0 w-full flex-col gap-1.5 overflow-hidden p-1.5">
-      {workflowOpen && WorkflowEntry && <WorkflowEntry
-        projectId={projectId}
-        initialTemplateId={workflowEntryId}
-        open={workflowOpen}
-        onOpenChange={setWorkflowOpen}
-        blocked={!bootDataReady || busyImport || coverSceneBusy || coverApplying || chatBusy || bridgeToolsInFlight > 0 || displaced}
-        onBusyChange={(value) => { workflowBusyRef.current = value; setWorkflowBusy(value); }}
-        onImport={() => fileInputRef.current?.click()}
-        host={{
-          ...(studioProviders().autoHighlight ? { emphasizeCaptions } : {}),
-          context: () => {
-            const document = editorDocumentRef.current;
-            const sourceId = firstNarrativeAssetId(document);
-            return {
-              source: { projectId, outputId: projectOutputs.outputsRef.current.active.id, revision: workflowDocumentRevision(document) },
-              title: projectOutputs.outputsRef.current.active.title,
-              sourceLabel: sourceId ? document.assets[sourceId]?.label : undefined,
-              hasContent: hasTimelineContent(compRef.current),
-              hasNarration: !!sourceId,
-              hasTranscript: !!sourceId && !!document.semantics.transcripts[sourceId]?.length,
-            };
-          },
-          assertWritable: () => {
-            if (displacedRef.current || coverApplyingRef.current || chatBusy || bridgeToolsInFlight > 0) throw new Error(t('ui.hyperframesWorkbench.anotherTaskEditingOutput'));
-          },
-          prepareMedia: async () => {
-            const document = editorDocumentRef.current;
-            const sourceId = firstNarrativeAssetId(document);
-            const asset = sourceId ? document.assets[sourceId] : undefined;
-            const file = asset ? await speechFileForAsset(asset) : null;
-            if (!file) throw new Error(t('ui.hyperframesWorkbench.sourceMediaUnavailableRestore'));
-          },
-          call: async (name, args) => {
-            const result = await persistToolMutation(runAgentExternalTool(agentToolCtx, 'run_v3', { name, args, surface: 'bridge' }));
-            // Output duplication changes project metadata even when the document delta is empty.
-            if (result.ok && cloudSaveQueueRef.current) {
-              cloudSaveQueueRef.current.markDirty();
-              await cloudSaveQueueRef.current.flush();
-            }
-            return result;
-          },
-        }}
-      />}
+      {cutoutPick && (
+        <CutoutPicker
+          open
+          clipId={cutoutPick.clipId}
+          frame={cutoutPick.frame}
+          document={editorDocument}
+          onCommit={(next) => committer.commit({ op: "document.replace", input: { document: next } }, { origin: "user" }).ok}
+          onClose={() => setCutoutPick(null)}
+        />
+      )}
       <CoverSceneDialog canvas={editorDocument.canvas} open={coverSceneOpen} scene={coverScene} applied={projectCover} busy={coverSceneBusy || coverApplying} onClose={() => setCoverSceneOpen(false)} onPrepare={prepareCoverScene} onSaveDraft={saveCoverDraft} onLoadFrames={loadCoverFrames} onPreviewFrame={previewCoverFrame} onGenerate={generateCoverScene} onApply={onApplyCover} onApplyFrame={applyCoverFrame} />
-      {/* Entry boot layer: heavy-resource warmup + project-data double gate, covers the whole workbench (incl. the chat bar), self-unmounts when done */}
       <StudioBootOverlay dataReady={bootDataReady} />
-      <header data-studio-header data-block-selection-keep data-cap-keep className="bg-canvas flex h-11 shrink-0 items-center justify-between gap-3 rounded-sm px-3">
-        <div className="flex min-w-0 items-center gap-3">
-          {backHref ? <a href={backHref} aria-label={t("workbench.backToProjects")} title={t("workbench.backToProjects")}
-            className="text-ink-3 hover:bg-panel-2/20 hover:text-ink inline-flex size-8 shrink-0 items-center justify-center rounded-md">
-            <ArrowLeft size={16} />
-          </a> : null}
-          {whiteboardScene ? <span className="text-sm font-medium">{t('ui.hyperframesWorkbench.whiteboardVideo')}</span> : <EditorModeSwitch mode={editingMode} onChange={selectEditingMode} />}
-        </div>
-        <div className="flex min-w-0 items-center gap-3">
+      <ProjectTopBar project={project ? { ...project, onOpenFolder: undefined } : project} backHref={backHref}
+        center={surfaces.kinds.length ? <WorkSurfaceTabs shell={surfaces} dragging={!!dragAsset} /> : undefined}
+        end={<>
           {!AccountControls && themeToggle}
-          {whiteboardScene && MaterialEntry && <MaterialEntry
-            projectId={projectId}
-            document={editorDocument}
-            onReadTranscript={async () => {
-              const document = editorDocumentRef.current; const id = firstNarrativeAssetId(document);
-              if (!id) throw new Error(t('ui.workbenchMedia.importVoice'));
-              const existing = document.semantics.transcripts[id];
-              if (existing?.length) return existing.map(cue => cue.text).join('\n');
-              const file = await speechFileForAsset(document.assets[id]);
-              if (!file) throw new Error(t('ui.workbenchMedia.voiceUnreadable'));
-              const { transcribeFile } = await import('@pireel/studio-ui/media-ai');
-              const cues = await transcribeFile(file, { projectId });
-              if (editorDocumentRef.current.assets[id]) commit({ op: 'transcripts.set', input: { transcripts: { [id]: cues } } });
-              return cues.map(cue => cue.text).join('\n');
-            }}
-            blocked={!bootDataReady || busyImport || chatBusy || !!startPrompt || bridgeToolsInFlight > 0 || displaced || exporting || workflowBusy}
-          />}
-          {exportControls}
-          {AccountControls ? <AccountControls busy={chatBusy || bridgeToolsInFlight > 0} /> : CreditsBalance && <CreditsBalance busy={chatBusy || bridgeToolsInFlight > 0} />}
+          <div data-studio-export-controls hidden={surfaceAway} inert={surfaceAway} className="contents">{exportControls}</div>
+          {AccountControls ? <AccountControls busy={bridgeToolsInFlight > 0} /> : CreditsBalance && <CreditsBalance busy={bridgeToolsInFlight > 0} />}
           {accountMenu && <div data-studio-account className="shrink-0">{accountMenu}</div>}
-        </div>
-      </header>
-      {whiteboardScene && <div className="bg-canvas flex shrink-0 flex-wrap items-center gap-3 rounded-sm px-4 py-3" role="status">
-        {(chatBusy || startPrompt || !bootDataReady) && sceneState !== 'attention' ? <><Loader2 size={15} className="animate-spin" /><span className="text-sm">{t('ui.hyperframesWorkbench.understandingNarrationComposingWhiteboard')}</span></>
-          : <span className="text-sm">{sceneCanExport ? (t('ui.hyperframesWorkbench.whiteboardVideoReadyPreview')) : (t('ui.hyperframesWorkbench.generationNotCompleteCheck'))}</span>}
-        <button type="button" className="text-ink-3 hover:text-ink ml-auto rounded-md px-2 py-1 text-xs" onClick={() => { setSceneDetails(value => !value); setEditingMode('chat'); }}>{sceneDetails ? (t('ui.hyperframesWorkbench.hideDetails')) : (t('ui.hyperframesWorkbench.viewProgress'))}</button>
-        {!chatBusy && !startPrompt && bootDataReady && !sceneCanExport && <button type="button" className="bg-panel text-ink rounded-md px-3 py-1.5 text-xs" onClick={() => { setSceneDetails(true); setEditingMode('chat'); chatRef.current?.send(t('ui.hyperframesWorkbench.continueWhiteboardVideoFrom')); }}>{t('ui.hyperframesWorkbench.continueGeneration')}</button>}
-      </div>}
+        </>} />
       <div data-studio-body className="flex min-h-0 min-w-0 flex-1 gap-1.5">
-      {/* Agent file injection: the stable input and empty-canvas trigger below let an external agent
-          use the browser file-chooser bridge. The browser reads the local file directly — no cloud
-          upload — and the normal pickVideoFile path persists it in the OPFS local library. */}
       <input
         type="file"
-        accept="video/*"
+        accept={mediaAccept("video")}
         data-pireel-video-input
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          e.currentTarget.value = ""; // allow re-injecting the same path
+          e.currentTarget.value = "";
           if (f) void pickVideoFile(f);
         }}
       />
           <WorkbenchDockPanel id="editor" side="left" visible={leftPanelVisible} width={columnWidths.left} onResize={(width) => resizeColumn("left", width)}>
-            {(["chat", "captions"] as const).map((mode) => (
-              <div key={mode} role="tabpanel" id={`editor-panel-${mode}`} aria-labelledby={`editor-tab-${mode}`}
-                className={editingMode === mode ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-                {dockContent[mode]}
-              </div>
-            ))}
+            {dockContent.chat}
           </WorkbenchDockPanel>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Video import goes through the preview upload / chat; the top bar no longer has buttons (the pipeline is fully tool-ized, chat-driven) */}
         <input
           ref={fileInputRef}
           type="file"
-          accept="video/*"
+          accept={mediaAccept("video")}
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) void pickVideoFile(f);
-            e.target.value = ""; // allow re-picking the same file
+            e.target.value = "";
           }}
         />
 
-        {/* Left editing mode | preview | right tools. Sidebars share a width budget that leaves the stage visible. */}
-        <div className="mb-1.5 flex min-h-0 min-w-0 flex-1 gap-1.5">
-          {/* Preview (= the editing surface: single-click selects a block, double-click edits text in place). No video → upload area.
-            The panel clips its own children so nested surfaces cannot bleed through the outer rounded corners. */}
-          <div data-studio-preview inert={manualEditingLocked || coverSceneOpen} className={`isolate bg-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-sm ${whiteboardScene ? "pointer-events-none" : ""}`}>
+        <div className={`${surfaceAway ? "" : "mb-1.5 "}flex min-h-0 min-w-0 flex-1 gap-1.5`}>
+          <div data-studio-preview hidden={surfaceAway} inert={manualEditingLocked || coverSceneOpen || surfaceAway} className={`isolate bg-canvas flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-sm`}>
             <div className="flex min-h-0 min-w-0 flex-1 p-3">
               <div
                 ref={previewAreaRef}
                 className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center"
               >
                 <SourceDownloadNotice sigs={loadingSourceSigs} />
-                {/* Canvas-ratio picker (bottom-right): the ratio is a project decision seeded by the first
-              inserted source. Default media re-fits inside the new canvas; manually transformed media
-              keeps its relative centre and is scaled uniformly, so source pixels never deform. */}
-                <div style={whiteboardScene ? { display: "none" } : undefined} className="absolute bottom-2 right-2 z-[60]" data-cap-keep>
+                <div className="absolute bottom-2 right-2 z-[60]" data-cap-keep>
                   {ratioOpen && (
-                    <div className="border-line bg-panel absolute bottom-8 right-0 flex w-[60px] flex-col overflow-hidden rounded-md border shadow-lg">
+                    <div className="border-popup-line bg-panel absolute bottom-8 right-0 flex w-[60px] flex-col overflow-hidden rounded-md border shadow-lg">
                       <button
                         type="button"
                         onClick={applySourceCanvasRatio}
@@ -9665,7 +8943,6 @@ export function HyperframesWorkbench({
                       </div>
                     </button>
                   )}
-                  {/* Frame clipping layer: component overflow is cut here; the panel-level radius is owned by the preview surface above. */}
                   <div
                     className={`absolute inset-0 overflow-hidden shadow-xl ring-1 ring-black/20 ${
                       hasContent
@@ -9678,10 +8955,7 @@ export function HyperframesWorkbench({
                         : undefined
                     }
                   >
-                    {/* Double-buffered stages: the next document mounts in the background host, then the two swap, so a
-                    rebuild never shows a blank frame. Each stage is an in-page Shadow DOM (see preview-stage-host.ts):
-                    generated block code runs in the application's origin, styles stay isolated, and the control
-                    protocol is a direct call rather than a cross-document message. */}
+                    {}
                     {([0, 1] as const).map((i) => (
                       <div
                         key={`${i}:${bufs.revs[i]}`}
@@ -9705,9 +8979,7 @@ export function HyperframesWorkbench({
                         }}
                       />
                     ))}
-                    {/* Missing sources are per-asset (panel restore card + timeline missing strip) — no full-stage mask. */}
                   </div>
-                  {/* Insert landing skeleton: draw a dashed box + spinner where the component will appear, dissolves when the rebuild settles (more prominent than the top pill) */}
                   {pendingInsert && rebuilding && (
                     <div
                       className="pointer-events-none absolute z-10"
@@ -9726,7 +8998,6 @@ export function HyperframesWorkbench({
                       </div>
                     </div>
                   )}
-                  {/* Full-doc rebuild indicator: for structural changes like insert / AI block landing / theme mount, gives feedback during background-buffer load + handshake */}
                   {rebuilding && (
                     <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2">
                       <span className="flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-[11px] text-white shadow">
@@ -9735,16 +9006,12 @@ export function HyperframesWorkbench({
                       </span>
                     </div>
                   )}
-                  {/* The live document already has its new ratio while the old iframe remains visible.
-                  Keep the old selection chrome, but don't let its old coordinate mapper edit the new document. */}
                   {!canvasGeometrySettled && (
                     <div
                       aria-hidden
                       className="absolute inset-0 z-40 cursor-wait"
                     />
                   )}
-                  {/* Slip two-up: while a slip drag is live, the stage shows the slid window's
-                      new first and last frame (industry-standard slip feedback). */}
                   {slipTwoUp && (
                     <SlipTwoUpOverlay
                       source={slipTwoUp.source}
@@ -9752,9 +9019,51 @@ export function HyperframesWorkbench({
                       endSec={slipTwoUp.endSec}
                     />
                   )}
-                  {/* Native video/image placement: the layer box is independent from source framing.
-                  Timeline range/crop stay untouched; dragging commits one V2 clip.patch on release. */}
-                  {!playing &&
+                  {effectRegionEditor?.boxes.map((box, index) =>
+                    index === effectRegionEditor.current ? null : (
+                      <div
+                        key={index}
+                        data-effect-area={index}
+                        className="ring-accent/50 hover:ring-accent/80 absolute z-30 cursor-pointer ring-2"
+                        style={boxSelectionRect(box, boxW, boxH, 0)}
+                        onPointerDown={(event) => {
+                          event.stopPropagation();
+                          effectRegionEditor.choose(index);
+                        }}
+                      />
+                    ),
+                  )}
+                  {effectRegionEditor && (
+                    <BoxEditOverlay
+                      box={effectRegionEditor.drag(true).box}
+                      stageW={boxW}
+                      stageH={boxH}
+                      overlayRef={rotateOverlayRef}
+                      bodyMove
+                      outset={0}
+                      onMovePointerDown={(event) => canvasGripDrag(event, effectRegionEditor.drag(true))}
+                      onScalePointerDown={(event, sgnX, sgnY) => canvasScaleDrag(event, effectRegionEditor.drag(false), sgnX, sgnY)}
+                      onEdgePointerDown={(event, side) => canvasEdgeDrag(event, effectRegionEditor.drag(false), side)}
+                      toolbar={
+                        <div className="border-popup-line bg-panel flex items-center gap-1 rounded-lg border p-1 shadow-lg">
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              effectRegionEditor.remove();
+                            }}
+                            title={t("panels.effects.removeArea")}
+                            aria-label={t("panels.effects.removeArea")}
+                            className="text-ink-3 hover:bg-panel-2 hover:text-ink inline-flex size-7 items-center justify-center rounded"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      }
+                    />
+                  )}
+                  {!effectRegionEditor &&
+                    !playing &&
                     !scrubHideSel &&
                     selectedCanvasMedia &&
                     (scrubActive ||
@@ -9770,13 +9079,8 @@ export function HyperframesWorkbench({
                         bodyMove
                         outset={0}
                         onMovePointerDown={(event) => {
-                          // Point what you see: the shell exists to drag the picture, but anything
-                          // drawn above the picture under the pointer (a caption line, a component,
-                          // another visual clip) takes the click as if the shell were not there.
                           const host = stageHostsRef.current[bufsRef.current.active];
                           const hit = host?.hitTest(event.clientX, event.clientY)?.closest("[data-composition-id], [data-hf-visual-clip]");
-                          // The picture being dragged (the spine canvas or this visual clip) and the
-                          // stage roots are not "something above the picture".
                           const other = hit
                             && hit.id !== selectedCanvasMedia.elementId
                             && !["root", "vid"].includes(hit.getAttribute("data-composition-id") ?? "");
@@ -9792,19 +9096,9 @@ export function HyperframesWorkbench({
                           canvasGripDrag(event, {
                             box: selectedCanvasMedia.box,
                             onLive: (box) =>
-                              postPreview({
-                                type: "hf:mediaBox",
-                                id: selectedCanvasMedia.elementId,
-                                box: selectedCanvasMedia.placementFromContent(
-                                  box,
-                                ),
-                              }),
+                              previewMediaCanvasBox(selectedCanvasMedia, box),
                             onCommit: (box) =>
-                              setMediaCanvasBox(
-                                selectedCanvasMedia.trackId,
-                                selectedCanvasMedia.clipId,
-                                selectedCanvasMedia.placementFromContent(box),
-                              ),
+                              setMediaCanvasBox(selectedCanvasMedia, box),
                             onPick: (x, y) =>
                               postPreview({ type: "hf:pickAt", x, y }),
                           });
@@ -9815,19 +9109,9 @@ export function HyperframesWorkbench({
                             {
                               box: selectedCanvasMedia.box,
                               onLive: (box) =>
-                                postPreview({
-                                  type: "hf:mediaBox",
-                                  id: selectedCanvasMedia.elementId,
-                                  box: selectedCanvasMedia.placementFromContent(
-                                    box,
-                                  ),
-                                }),
+                                previewMediaCanvasBox(selectedCanvasMedia, box),
                               onCommit: (box) =>
-                                setMediaCanvasBox(
-                                  selectedCanvasMedia.trackId,
-                                  selectedCanvasMedia.clipId,
-                                  selectedCanvasMedia.placementFromContent(box),
-                                ),
+                                setMediaCanvasBox(selectedCanvasMedia, box),
                             },
                             sgnX,
                             sgnY,
@@ -9839,26 +9123,16 @@ export function HyperframesWorkbench({
                             {
                               box: selectedCanvasMedia.box,
                               onLive: (box) =>
-                                postPreview({
-                                  type: "hf:mediaBox",
-                                  id: selectedCanvasMedia.elementId,
-                                  box: selectedCanvasMedia.placementFromContent(
-                                    box,
-                                  ),
-                                }),
+                                previewMediaCanvasBox(selectedCanvasMedia, box),
                               onCommit: (box) =>
-                                setMediaCanvasBox(
-                                  selectedCanvasMedia.trackId,
-                                  selectedCanvasMedia.clipId,
-                                  selectedCanvasMedia.placementFromContent(box),
-                                ),
+                                setMediaCanvasBox(selectedCanvasMedia, box),
                             },
                             side,
                           )
                         }
                         toolbar={
                           selectedCanvasMedia.assetKind === "video" || selectedCanvasMedia.kind === "media" ? (
-                            <div className="border-line bg-panel flex items-center gap-1 rounded-lg border p-1 shadow-lg">
+                            <div className="border-popup-line bg-panel flex items-center gap-1 rounded-lg border p-1 shadow-lg">
                               {selectedCanvasMedia.kind === "media" && (
                                 <button
                                   type="button"
@@ -9879,6 +9153,47 @@ export function HyperframesWorkbench({
                                   }`}
                                 >
                                   <PictureInPicture2 size={14} />
+                                </button>
+                              )}
+                              {selectedCanvasMedia.assetKind === "image" && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    if (floatWin === "shot") setFloatWin(null);
+                                    else openShotSettings(selectedCanvasMedia.clipId);
+                                  }}
+                                  title={t("workbench.cameraFraming")}
+                                  aria-label={t("workbench.cameraFraming")}
+                                  className={`inline-flex size-7 items-center justify-center rounded-md ${
+                                    floatWin === "shot"
+                                      ? "bg-panel-2/35 text-ink"
+                                      : "text-ink-3 hover:bg-panel-2 hover:text-ink"
+                                  }`}
+                                >
+                                  <Frame size={14} />
+                                </button>
+                              )}
+                              {selectedCanvasMedia.assetKind === "image" && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    if (floatWin === "color") setFloatWin(null);
+                                    else {
+                                      selectVisualClip(selectedCanvasMedia.clipId);
+                                      setFloatWin("color");
+                                    }
+                                  }}
+                                  title={t("panels.filters")}
+                                  aria-label={t("panels.filters")}
+                                  className={`inline-flex size-7 items-center justify-center rounded ${
+                                    floatWin === "color"
+                                      ? "bg-panel-2/35 text-ink"
+                                      : "text-ink-3 hover:bg-panel-2 hover:text-ink"
+                                  }`}
+                                >
+                                  <Palette size={14} />
                                 </button>
                               )}
                               {selectedCanvasMedia.assetKind === "video" && <>
@@ -9924,10 +9239,6 @@ export function HyperframesWorkbench({
                         }
                       />
                     )}
-                  {/* Selected block has a box → frame-level drag/resize handles (a boxless full-canvas block is positioned by its internal layout, no handles).
-                  Hidden during playback — the edit box follows selection, not time, so it looks like a band-aid pinned on the frame during play;
-                  hover-preview jumping outside the component's time window (scrubHideSel) steps aside likewise. **Not unmounted** during drag (ghost semantics:
-                  baseline solid line stays, dashed line follows; unmounting would also tear down pointer capture, once covered by the shield) */}
                   {!playing &&
                     !scrubHideSel &&
                     (() => {
@@ -9935,14 +9246,11 @@ export function HyperframesWorkbench({
                         ? comp.blocks.find((b) => b.id === selectedId)
                         : null;
                       if (!sb || !selOnScreen(sb)) return null;
-                      // Sentence-level captions (no box): give global position/scale handles — dragging comp.captionStyle moves all captions at once
                       if (isSentenceCaption(sb)) {
                         const subSelected =
                           capSelPart === "sub" &&
                           typeof sb.slots.sub === "string" &&
                           !!sb.slots.sub;
-                        // Visual line counts (cue blocks stack lines at big font sizes): the selection box height
-                        // is analytic — same splitter as the render, so it tracks font-size changes instantly.
                         const csSel = resolveCaptionStyle(comp);
                         const selWords = (sb.slots.words ?? []) as {
                           text: string;
@@ -9982,8 +9290,7 @@ export function HyperframesWorkbench({
                             : 1;
                         const subStyleSel = (() => {
                           const base = resolveSubCaptionStyle(comp);
-                          if (csSel.sub?.yPct != null) return base; // explicit anchor: bottom convention already
-                          // Default follow-under-main: the derived bottom accounts for ONE line — push it down for extra lines
+                          if (csSel.sub?.yPct != null) return base;
                           const subText0 =
                             typeof sb.slots.sub === "string"
                               ? sb.slots.sub
@@ -10048,7 +9355,6 @@ export function HyperframesWorkbench({
                           : 1;
                         return (
                           <>
-                            {/* Selection sub-target: clicking the main line shows the main handles, the translation line shows the translation handles (two instances of the same component, never overlaid) */}
                             {subSelected && (
                               <CaptionEditOverlay
                                 style={subStyleSel}
@@ -10089,8 +9395,6 @@ export function HyperframesWorkbench({
                                 lines={mainLines}
                                 onChange={setCaptionStyle}
                                 onLive={(s) =>
-                                  // Send only position + box height (the surface min-height follows): the live channel has no font size. Including fontPx would make the iframe
-                                  // rewrite font-size for every word of every caption block each frame — hundreds of style writes + a full-doc reflow, dragging stutters into a slideshow
                                   postPreview({
                                     type: "hf:capStyle",
                                     xPct: s.xPct ?? 50,
@@ -10105,7 +9409,6 @@ export function HyperframesWorkbench({
                       }
                       if (!sb.box) return null;
                       if (genIds.has(sb.id)) {
-                        // No handles while generating: box/time-window already snapshotted to the worker, a drag would be overwritten by the result using old data
                         return (
                           <div
                             className="pointer-events-none absolute z-10 flex items-center justify-center"
@@ -10140,8 +9443,6 @@ export function HyperframesWorkbench({
                         />
                       );
                     })()}
-                  {/* Empty component block: in-block action overlay (AI generate / upload). Buttons can't go in the sandbox iframe,
-                  the parent overlays them aligned to the box so they look like they're inside the block */}
                   {!playing &&
                     !scrubHideSel &&
                     !bodyDragging &&
@@ -10165,7 +9466,7 @@ export function HyperframesWorkbench({
                         typeof s.spec === "string" ||
                         mediaBusy[eb.id]
                       )
-                        return null; // no actions while uploading, the badge layer is playing loading
+                        return null;
                       return (
                         <div
                           className="pointer-events-none absolute z-40 flex items-center justify-center gap-2"
@@ -10193,8 +9494,6 @@ export function HyperframesWorkbench({
                         </div>
                       );
                     })()}
-                  {/* Asset drop layer: covers the stage while dragging assets out of the upload panel (drop would be swallowed by the iframe doc, the parent must catch it);
-                  hitting a component card = fill, a miss = create a new component card at the drop point */}
                   {dragAsset && (
                     <div
                       className="ring-accent/60 absolute inset-0 z-50 rounded-xl ring-2"
@@ -10208,10 +9507,6 @@ export function HyperframesWorkbench({
                       }}
                     />
                   )}
-                  {/* Floating toolbar (Notion-style, hovering just outside the selected block's border): drag handle · AI edit · edit source · background · delete.
-                  Media blocks (uploaded image/video) show the toolbar with equal standing to generated components (per user), entry/exit animation still on the bottom bar;
-                  a generating block already has a badge in its box, so no toolbar.
-                  Not unmounted during drag — boxDrag displacement directly sets DOM translate to follow the component, so handles don't vanish from under the finger */}
                   {!playing &&
                     !scrubHideSel &&
                     (() => {
@@ -10220,20 +9515,16 @@ export function HyperframesWorkbench({
                         : null;
                       if (!mb || !selOnScreen(mb) || genIds.has(mb.id))
                         return null;
-                      if (isSentenceCaption(mb)) return null; // captions = a pure computed product: no source/delete semantics, no toolbar
-                      if (imgSel && imgSel.blockId === mb.id) return null; // the in-block image toolbar takes over (image-hugging render, see below)
-                      // Positioning via toolbarXY (same formula for drag-follow and render, identical numbers = zero jump):
-                      // the toolbar purely follows without clipping; the component itself may go off-bounds, cut by canvas overflow
+                      if (isSentenceCaption(mb)) return null;
+                      if (imgSel && imgSel.blockId === mb.id) return null;
                       const p = toolbarXY(mb.box);
-                      // Media block (image/video) toolbar: swap media + entry/exit animation popover + delete —
-                      // no AI edit/source/background (those are layout-component semantics); an empty media slot's upload/AI-generate is in the in-block overlay
                       if (blockKind(mb) === "media") {
                         const m = mb.slots.media as MediaRef | undefined;
                         return (
                           <TooltipProvider delayDuration={200}>
                             <div
                               ref={toolbarRef}
-                              className="border-line bg-panel absolute z-50 flex items-center gap-1 rounded-lg border px-1.5 py-1 shadow-lg"
+                              className="border-popup-line bg-panel absolute z-50 flex items-center gap-1 rounded-lg border px-1.5 py-1 shadow-lg"
                               style={{
                                 left: p.left,
                                 top: p.top,
@@ -10322,8 +9613,8 @@ export function HyperframesWorkbench({
                                       type: "hf:radius",
                                       blockId: mb.id,
                                       px: v,
-                                    }); // live preview
-                                    setBlockRadius(mb.id, v); // commit to Block (debounced rebuild bakes it into HTML)
+                                    });
+                                    setBlockRadius(mb.id, v);
                                   }}
                                 />
                               )}
@@ -10351,7 +9642,7 @@ export function HyperframesWorkbench({
                         <TooltipProvider delayDuration={200}>
                           <div
                             ref={toolbarRef}
-                            className="border-line bg-panel absolute z-50 flex items-center gap-1 rounded-lg border px-1.5 py-1 shadow-lg"
+                            className="border-popup-line bg-panel absolute z-50 flex items-center gap-1 rounded-lg border px-1.5 py-1 shadow-lg"
                             style={{
                               left: p.left,
                               top: p.top,
@@ -10375,16 +9666,12 @@ export function HyperframesWorkbench({
                                 </TooltipContent>
                               </Tooltip>
                             )}
-                            {/* AI edit: switch to chat (the selection pill is already attached in the input via the selection state) and focus the input to type directly.
-                        Agent view: there is NO way to write into the host agent's input box, and opening Pireel's own chat would burn credits the user
-                        meant to spend on their agent — so copy a ready-made block-reference prompt instead; the user pastes it into the agent chat. */}
                             <Tooltip>
                               <TooltipTrigger asChild>
                                 <button
                                   type="button"
                                   onClick={() => {
                                     if (agentView) {
-                                      // Minimal reference — the agent has the pireel skill and knows what to do with a blockId
                                       const label =
                                         mb.label?.slice(0, 30) || blockKind(mb);
                                       const cmd = `Pireel block ${mb.id} ("${label}"): `;
@@ -10408,7 +9695,7 @@ export function HyperframesWorkbench({
                                     setTimeout(
                                       () => chatRef.current?.focusInput(),
                                       0,
-                                    ); // focus after the panel show/hide transition settles (a hidden component can't be focused)
+                                    );
                                   }}
                                   className="text-ink-3 hover:text-ink inline-flex items-center gap-1 rounded p-1 text-[11px] whitespace-nowrap"
                                 >
@@ -10421,8 +9708,6 @@ export function HyperframesWorkbench({
                                   : t("workbench.tellChatHowChange")}
                               </TooltipContent>
                             </Tooltip>
-                            {/* Sync content: one capability across HTML data-edit slots and kit schema props. The provider still owns
-                        narration matching; hidden only when the selected block has no content contract or the shell has no syncFill capability. */}
                             {isBlockContentSyncable(mb) &&
                               !!studioProviders().syncFill && (
                                 <Tooltip>
@@ -10449,8 +9734,6 @@ export function HyperframesWorkbench({
                                   </TooltipContent>
                                 </Tooltip>
                               )}
-                            {/* Save as component: a custom block edited on the canvas flows back to the asset library (the reverse channel of copy semantics —
-                        library → canvas is a copy, here canvas → library is likewise a snapshot copy, later edits don't affect each other) */}
                             {mb.templateId === "custom" &&
                               typeof (mb.slots as { innerHtml?: unknown })
                                 .innerHtml === "string" && (
@@ -10470,7 +9753,6 @@ export function HyperframesWorkbench({
                                   </TooltipContent>
                                 </Tooltip>
                               )}
-                            {/* Layer: move a block up/down one layer; when matte is on, also give a block-level "in front of / behind the person" override */}
                             {!isSentenceCaption(mb) && (
                               <>
                                 <Tooltip>
@@ -10506,76 +9788,19 @@ export function HyperframesWorkbench({
                                     {t("workbench.sendBackward")}
                                   </TooltipContent>
                                 </Tooltip>
-                                {(comp.shots ?? []).some(
-                                  (sh) => sh.personMatte,
-                                ) && (
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <button
-                                        type="button"
-                                        onClick={() => togglePersonLayer(mb)}
-                                        aria-label={t(
-                                          "workbench.portraitLayer",
-                                        )}
-                                        className={`rounded p-1 ${(mb.personLayer ? mb.personLayer === "behind" : !!comp.personFx?.personFront) ? "text-ink bg-panel-2/35" : "text-ink-3 hover:text-ink"}`}
-                                      >
-                                        <BringToFront size={13} />
-                                      </button>
-                                    </TooltipTrigger>
-                                    <TooltipContent>
-                                      {(
-                                        mb.personLayer
-                                          ? mb.personLayer === "behind"
-                                          : !!comp.personFx?.personFront
-                                      )
-                                        ? t(
-                                            "workbench.elementSitsBehindPortrait",
-                                          )
-                                        : t(
-                                            "workbench.elementSitsAbovePortrait",
-                                          )}
-                                    </TooltipContent>
-                                  </Tooltip>
-                                )}
                               </>
                             )}
-                            {hasVideoTrack && (
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <button
-                                    type="button"
-                                    onClick={(e) =>
-                                      floatWin === "person"
-                                        ? setFloatWin(null)
-                                        : openFloatAt(
-                                            "person",
-                                            e.currentTarget.getBoundingClientRect(),
-                                          )
-                                    }
-                                    disabled={!selectedShotId}
-                                    aria-label={t("panels.smartCutout")}
-                                    className={`rounded p-1 disabled:opacity-40 ${(comp.shots ?? []).some((s) => s.personMatte) && comp.personFx?.personFront ? "text-ink bg-panel-2/35" : "text-ink-3 hover:text-ink"}`}
-                                  >
-                                    <SendToBack size={13} />
-                                  </button>
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  {t("workbench.personTopSmartCutout")}
-                                </TooltipContent>
-                              </Tooltip>
-                            )}
-                            {/* Editable properties live in the rail inspector; the bar only opens it. */}
-                            {(mb.templateId === "custom" || mb.templateId.startsWith("kit:") || mb.templateId.startsWith("look:")) && (
+                            {(mb.templateId === "custom" || mb.templateId === "title" || mb.templateId.startsWith("kit:") || mb.templateId.startsWith("look:")) && (
                               <Tooltip>
                                 <TooltipTrigger asChild>
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setFloatWin("props");
+                                      setFloatWin(mb.templateId === "title" ? "text" : "props");
                                       setLibCollapsed(false);
                                     }}
                                     aria-label={t("workbench.editableProperties")}
-                                    className={`rounded p-1 ${floatWin === "props" ? "text-ink bg-panel-2/35" : "text-ink-3 hover:text-ink"}`}
+                                    className={`rounded p-1 ${floatWin === (mb.templateId === "title" ? "text" : "props") ? "text-ink bg-panel-2/35" : "text-ink-3 hover:text-ink"}`}
                                   >
                                     <SlidersHorizontal size={13} />
                                   </button>
@@ -10583,9 +9808,6 @@ export function HyperframesWorkbench({
                                 <TooltipContent>{t("workbench.editableProperties")}</TooltipContent>
                               </Tooltip>
                             )}
-                            {/* Background / border / corners: block-level chrome for free-form elements.
-                        Kit components carry these in their own props (each renders them in its own
-                        design language), so the generic control would be a second, conflicting one. */}
                             {!isSentenceCaption(mb) &&
                               !mb.templateId.startsWith("kit:") && (
                                 <span className="relative inline-flex">
@@ -10607,8 +9829,7 @@ export function HyperframesWorkbench({
                                     </TooltipContent>
                                   </Tooltip>
                                   {bgOpen && (
-                                    <div className="border-line bg-panel absolute left-1/2 top-full z-50 mt-1.5 flex -translate-x-1/2 flex-col gap-2 rounded-lg border px-2.5 py-2 shadow-xl">
-                                      {/* Background */}
+                                    <div className="border-popup-line bg-panel absolute left-1/2 top-full z-50 mt-1.5 flex -translate-x-1/2 flex-col gap-2 rounded-lg border px-2.5 py-2 shadow-xl">
                                       <div className="flex items-center gap-1.5">
                                         <span className="text-ink-4 w-9 shrink-0 text-[10px]">
                                           {t("workbench.background")}
@@ -10673,7 +9894,6 @@ export function HyperframesWorkbench({
                                           />
                                         </label>
                                       </div>
-                                      {/* Border */}
                                       <div className="flex items-center gap-1.5">
                                         <span className="text-ink-4 w-9 shrink-0 text-[10px]">
                                           {t("workbench.border")}
@@ -10745,7 +9965,6 @@ export function HyperframesWorkbench({
                                           />
                                         </label>
                                       </div>
-                                      {/* Opacity */}
                                       <div className="flex items-center gap-1.5">
                                         <span className="text-ink-4 w-9 shrink-0 text-[10px]">
                                           {t("panels.opacity")}
@@ -10785,8 +10004,8 @@ export function HyperframesWorkbench({
                                     type: "hf:radius",
                                     blockId: mb.id,
                                     px: v,
-                                  }); // live preview
-                                  setBlockRadius(mb.id, v); // commit to Block (debounced rebuild bakes it into HTML)
+                                  });
+                                  setBlockRadius(mb.id, v);
                                 }}
                               />
                             )}
@@ -10810,8 +10029,6 @@ export function HyperframesWorkbench({
                         </TooltipProvider>
                       );
                     })()}
-                  {/* Image slot toolbar (contract B): clicking an <img> inside a custom block → an image-specific bar hugging the image rect (swap/delete),
-                  zero-LLM and instant. The selection ring is drawn by the parent (doesn't depend on iframe attributes, survives doc rebuilds); dismissed on block drag / selection change */}
                   {!playing &&
                     !scrubHideSel &&
                     !bodyDragging &&
@@ -10833,7 +10050,7 @@ export function HyperframesWorkbench({
                             }}
                           />
                           <div
-                            className="border-line bg-panel absolute z-50 flex items-center gap-1 rounded-lg border px-1.5 py-1 shadow-lg"
+                            className="border-popup-line bg-panel absolute z-50 flex items-center gap-1 rounded-lg border px-1.5 py-1 shadow-lg"
                             style={{
                               left: p.left,
                               top: p.top,
@@ -10895,8 +10112,6 @@ export function HyperframesWorkbench({
                         </TooltipProvider>
                       );
                     })()}
-                  {/* Media loading badge: uploading (file in transit) / loading (awaiting rebuild + CDN load to debut) —
-                  same style as "generating"; a boxless block (full-canvas custom) falls back to centering on the whole canvas */}
                   {Object.keys(mediaBusy).length > 0 && (
                     <div className="pointer-events-none absolute inset-0 z-30">
                       {comp.blocks
@@ -10926,18 +10141,13 @@ export function HyperframesWorkbench({
                         ))}
                     </div>
                   )}
-                  {/* Parent-side handle-drag shield: pressing an edge/corner handle unmounts the overlay, so pointer capture is lost when the component is removed,
-                  and subsequent events as the pointer slides over the iframe are swallowed by the iframe doc (window gets no move/up, the drag freezes) —
-                  a full-screen transparent shield keeps events in the parent doc. Body/grip drag doesn't mount it (the capture component is resident, see dragCursorRef='') */}
                   {bodyDragging && dragCursorRef.current !== "" && (
                     <div
                       className="fixed inset-0 z-40"
                       style={{ cursor: dragCursorRef.current }}
                     />
                   )}
-                  {/* Body-drag center snap guides: resident nodes, toggled via setGuideVis directly on display during drag (zero React work) */}
                   <div className="pointer-events-none absolute inset-0 z-20">
-                    {/* Drag ghost dashed box (like caption-handle semantics): the baseline solid line stays, this dashed line follows the pointer, applied once on release */}
                     <div
                       ref={ghostRef}
                       className="border-accent pointer-events-none absolute rounded-md border-2 border-dashed"
@@ -10960,7 +10170,6 @@ export function HyperframesWorkbench({
                       }}
                     />
                   </div>
-                  {/* Debug overlay: face (red) / subject (blue dashed) / safe zone (green). Normalized coords → % align directly with the canvas */}
                   {dbgGeom && (
                     <div className="pointer-events-none absolute inset-0 z-20">
                       <div className="absolute left-1 top-1 rounded bg-black/75 px-1.5 py-0.5 text-[9px] leading-tight text-emerald-600">
@@ -11045,20 +10254,21 @@ export function HyperframesWorkbench({
             </div>
           </div>
 
-          <WorkbenchDockPanel id="tools" side="right" visible={!libCollapsed && !whiteboardScene} width={columnWidths.right} onResize={(width) => resizeColumn("right", width)}>
+          <WorkSurfaceViews shell={surfaces} timeline={sheetTimeline} />
+          <div data-studio-video-dock hidden={surfaceAway} inert={surfaceAway} className="contents">
+          <WorkbenchDockPanel id="tools" side="right" visible={!libCollapsed} width={columnWidths.right} onResize={(width) => resizeColumn("right", width)}>
             {RIGHT_DOCK_TABS.map((tab) => {
               const visible = !contextDockVisible && libTab === tab;
               return <div key={tab} data-studio-tool-panel={tab} inert={manualEditingLocked} className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-                {visible || tab === "assets" ? dockContent[tab] : null}
+                {visible || tab === "assets" || tab === "caption-style" ? dockContent[tab] : null}
               </div>;
             })}
             {contextDockVisible && <div data-studio-tool-panel="context" inert={manualEditingLocked} className="flex min-h-0 flex-1 flex-col">{dockContextContent}</div>}
           </WorkbenchDockPanel>
-          {/* Tools stay on the right; the left editor has its own two-mode switch. */}
           <div
             data-studio-tools
             className="bg-canvas flex shrink-0 flex-col overflow-hidden rounded-sm"
-            style={{ width: RAIL_NAV_W, ...(whiteboardScene ? { display: "none" } : {}) }}
+            style={{ width: RAIL_NAV_W }}
           >
             <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto px-1 py-2">
               {(
@@ -11068,16 +10278,10 @@ export function HyperframesWorkbench({
                     icon: LayoutGrid,
                     label: "workbench.assets",
                   },
-                  { v: "caption-style", icon: Captions, label: "captions.stylePanel" },
-                  { v: "text", icon: Type, label: "displayText.title" },
+                  { v: "caption-style", icon: Captions, label: "panels.captions" },
                   { v: "transitions", icon: ArrowLeftRight, label: "workbench.transitionsTab" },
+                  { v: "effects", icon: WandSparkles, label: "workbench.effectsTab" },
                   { v: "audio", icon: Music, label: "panels.music" },
-                  {
-                    v: "avatar",
-                    icon: AudioLines,
-                    label: "workbench.avatar",
-                  },
-                  // Themes tab hidden (per user 2026-07-19): the component library is already grouped by theme with its own tokens, mount themes via the chat selector
                 ] as {
                   v: RightDockTab;
                   icon: typeof LayoutGrid;
@@ -11096,12 +10300,13 @@ export function HyperframesWorkbench({
                     setLibTab(n.v);
                     setLibCollapsedManual(false);
                   }}
+                  onMouseDown={(event) => event.preventDefault()}
                   aria-label={t(n.label)}
                   aria-pressed={active}
                   title={t(n.label)}
                   className={`relative flex w-full flex-col items-center gap-1 rounded-md py-1.5 transition ${
                     active
-                      ? "bg-panel-2/35 text-ink"
+                      ? "bg-panel-2 text-ink"
                       : "text-ink-4 hover:text-ink-2"
                   }`}
                 >
@@ -11113,10 +10318,11 @@ export function HyperframesWorkbench({
               })}
             </div>
           </div>
+          </div>
         </div>
 
-        {/* Each project output opens an independent timeline. */}
-        {!whiteboardScene && <ProjectOutputSwitcher
+        <div hidden={surfaceAway} inert={surfaceAway} className="contents">
+        <ProjectOutputSwitcher
           outputs={outputTabs}
           activeId={projectOutputs.outputs.active.id}
           label={t("workbench.outputSwitcher")}
@@ -11124,7 +10330,7 @@ export function HyperframesWorkbench({
           deleteLabel={t("workbench.deleteOutput")}
           untitledLabel={t("workbench.untitledOutput")}
           switching={outputRuntime.switching}
-          locked={chatBusy || bridgeToolsInFlight > 0 || workflowBusy}
+          locked={bridgeToolsInFlight > 0}
           lockedHint={t("workbench.outputSwitchPausedByAgent")}
           onSwitch={switchOutput}
           onCreate={createOutput}
@@ -11150,12 +10356,10 @@ export function HyperframesWorkbench({
               </Tooltip>
             </TooltipProvider>
           }
-        />}
+        />
 
-        {whiteboardScene && <ScenePreviewTransport duration={hasContent ? duration : 0} playing={playing} onToggle={togglePlaybackFromUserGesture} onSeek={time => { setPlaying(false); applyT(time); }} />}
-        {/* Transport bar. On narrow windows (≤1280) button text must not wrap: when space is short the whole bar scrolls horizontally, don't let "safe zone" stack into three lines */}
         <TooltipProvider delayDuration={200}>
-          <div style={whiteboardScene ? { display: "none" } : undefined} className="bg-panel flex items-center gap-3 overflow-x-auto py-1 pl-2 whitespace-nowrap [&>button]:shrink-0">
+          <div className="bg-panel flex items-center gap-3 overflow-x-auto py-1 pl-2 whitespace-nowrap [&>button]:shrink-0">
             {(hasContent || projectCover) && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -11228,8 +10432,7 @@ export function HyperframesWorkbench({
               </TooltipTrigger>
               <TooltipContent>{t("workbench.scrollPlayhead")}</TooltipContent>
             </Tooltip>
-            {/* Undo/redo + editing (on the shot at the playhead, icons only): split / trim left / trim right — ][ glyph, dashed side = the side being trimmed */}
-            <div style={whiteboardScene ? { display: "none" } : undefined} inert={manualEditingLocked} className={`text-ink-3 ml-1 flex shrink-0 items-center gap-0.5 ${manualEditingLocked ? 'opacity-40' : ''}`}>
+            <div inert={manualEditingLocked} className={`text-ink-3 ml-1 flex shrink-0 items-center gap-0.5 ${manualEditingLocked ? 'opacity-40' : ''}`}>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
@@ -11298,7 +10501,6 @@ export function HyperframesWorkbench({
                 )}
               </AtPlayhead>
             </div>
-            {/* Delete selection: works for shots/components alike (same guard as the Delete key: don't delete while generating / keep at least one shot) */}
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -11353,47 +10555,6 @@ export function HyperframesWorkbench({
                   : t("panels.disableClip")}
               </TooltipContent>
             </Tooltip>
-            {/* 剪口播 / 字幕 moved to the library rail tabs (siblings of 素材); the caption-selected
-              shortcuts + style popover still open them floating. */}
-            {/* Person: matte global config (feather/stroke/background swap); which components go behind the person is on the component toolbar */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={(e) =>
-                    floatWin === "person"
-                      ? setFloatWin(null)
-                      : openFloatAt(
-                          "person",
-                          e.currentTarget.getBoundingClientRect(),
-                        )
-                  }
-                  disabled={!hasVideoTrack || !selectedShotId}
-                  aria-label={t("workbench.portrait")}
-                  className={`ml-1 rounded p-1 disabled:opacity-40 ${floatWin === "person" ? "text-ink bg-panel-2/35" : "text-ink-3 hover:text-ink hover:bg-panel-2/20"}`}
-                >
-                  <UserRound size={14} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {t("workbench.smartCutoutPersonTop")}
-              </TooltipContent>
-            </Tooltip>
-            {/* Audio settings: opens the rail's audio tab (selected clip, or the video's own sound) */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={openAudioTab}
-                  disabled={!hasVideoTrack}
-                  aria-label={t("panels.music")}
-                  className={`rounded p-1 disabled:opacity-40 ${!floatWin && libTab === "audio" ? "text-ink bg-panel-2/35" : "text-ink-3 hover:text-ink hover:bg-panel-2/20"}`}
-                >
-                  <Music size={14} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>{t("panels.music")}</TooltipContent>
-            </Tooltip>
             <div className="flex-1" />
             <Tooltip>
               <TooltipTrigger asChild>
@@ -11437,9 +10598,7 @@ export function HyperframesWorkbench({
                 )}
               </TooltipContent>
             </Tooltip>
-            {/* Timeline zoom: − thin slider + (borderless, vertically centered) */}
             <div className="text-ink-3 flex shrink-0 items-center gap-2">
-              {/* Fit sits at the slider's left end, where it is on the slider. */}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
@@ -11470,8 +10629,6 @@ export function HyperframesWorkbench({
                   {t("workbench.zoomOutTimelineLabel")}
                 </TooltipContent>
               </Tooltip>
-              {/* An even step of the slider is an even ratio of zoom: the range runs from a whole
-                  hour on screen to single frames. */}
               <input
                 type="range"
                 min={Math.log(minPps)}
@@ -11499,8 +10656,6 @@ export function HyperframesWorkbench({
                 </TooltipContent>
               </Tooltip>
             </div>
-            {/* Debug hook (developer): admin-only, leaving a single "analysis" entry — face/safe-zone and source
-              are folded into the analysis panel header, no longer each a separate toolbar button */}
             {isAdmin && (
               <div className="border-line flex shrink-0 items-center gap-0.5 border-l pl-2">
                 <Tooltip>
@@ -11524,11 +10679,9 @@ export function HyperframesWorkbench({
           </div>
         </TooltipProvider>
 
-        {/* Caption style popover: reuses CaptionsPanel wholesale; clicking a style applies globally, click outside / Esc dismisses */}
-        {/* Multi-track timeline */}
-        <div ref={timelineHostRef} data-studio-timeline data-cap-keep aria-disabled={manualEditingLocked || undefined} hidden={timelineCollapsed || whiteboardScene} className="shrink-0 overflow-hidden rounded-b-sm">
+        <div ref={timelineHostRef} data-studio-timeline data-cap-keep aria-disabled={manualEditingLocked || undefined} hidden={timelineCollapsed} className="shrink-0 overflow-hidden rounded-b-sm">
           <StudioTimeline
-            comp={timelineComp}
+            comp={comp}
             density={timelineDensity}
             directorScenes={showDebug ? directorTimelineScenes : undefined}
             videoPlacements={videoPlacements}
@@ -11560,26 +10713,48 @@ export function HyperframesWorkbench({
             audioMuted={audioTrackMuted}
             trackStates={timelineTrackStates}
             disabledClipIds={disabledClipIds}
+            motionClipIds={motionClipIds}
             audioPeaks={audioOps.audioPeaks}
             sourcePeaks={audioOps.sourcePeaks}
             shotSourceDurations={shotSourceDurations}
             clipPendingAt={clipPending}
-            pendingRanges={pendingGenerations}
             transitions={timelineTransitions}
             selectedTransitionId={selectedTransitionId}
             onSelectTransition={selectTransition}
             onChangeTransition={changeTransitionTiming}
+            onClipContextMenu={manualEditingLocked ? undefined : setClipContextMenu}
             {...timelineCbs}
           />
+          {clipMenuInfo && (
+            <TimelineClipContextMenu
+              target={clipContextMenu}
+              enabled={clipMenuInfo.enabled}
+              muted={clipMenuInfo.muted}
+              canDuplicate={clipMenuInfo.canDuplicate}
+              canSplit={clipMenuInfo.canSplit}
+              canToggleEnabled={clipMenuInfo.canToggleEnabled}
+              canToggleMute={clipMenuInfo.canToggleMute}
+              canEffects={clipMenuInfo.canEffects}
+              canSettings={clipMenuInfo.canSettings}
+              canExport={clipMenuInfo.canExport}
+              onClose={() => setClipContextMenu(null)}
+              onDuplicate={() => clipContextMenu && duplicateContextClip(clipContextMenu)}
+              onSplit={() => clipContextMenu && splitContextClip(clipContextMenu)}
+              onEffects={() => clipContextMenu && openContextClipEffects(clipContextMenu)}
+              onSettings={() => clipContextMenu && openContextClipSettings(clipContextMenu)}
+              onToggleEnabled={() => clipContextMenu && toggleContextClipEnabled(clipContextMenu)}
+              onToggleMute={() => clipContextMenu && toggleContextClipMute(clipContextMenu)}
+              onExport={() => clipContextMenu && exportContextClip(clipContextMenu)}
+              onDelete={() => clipContextMenu && deleteContextClip(clipContextMenu)}
+            />
+          )}
         </div>
 
-        {/* Test hook: narration script + visual analysis (read-only) */}
         {showDebug && (
           <div className="border-line flex h-44 flex-col border-t">
             <div className="border-line text-ink-4 flex items-center gap-2 border-b px-3 py-1.5 text-[11px]">
               <span>{t("workbench.transcriptVisualAnalysisRead")}</span>
               <div className="ml-auto flex items-center gap-1.5">
-                {/* Face/safe-zone overlay (folded in from the old toolbar button): overlay face (red)/subject (blue)/safe zone (green) on the preview */}
                 <button
                   type="button"
                   onClick={() => setShowGeom((s) => !s)}
@@ -11588,7 +10763,6 @@ export function HyperframesWorkbench({
                 >
                   <ScanFace size={11} /> {t("workbench.facesSafeZones")}
                 </button>
-                {/* assembled HTML (folded in from the old toolbar button) */}
                 <button
                   type="button"
                   onClick={() => setShowCode((s) => !s)}
@@ -11615,7 +10789,6 @@ export function HyperframesWorkbench({
           </div>
         )}
 
-        {/* assembled HTML (read-only, transparent for inspection) */}
         {showCode && (
           <div className="border-line flex h-44 flex-col border-t">
             <div className="border-line text-ink-4 border-b px-3 py-1.5 text-[11px]">
@@ -11629,6 +10802,7 @@ export function HyperframesWorkbench({
             />
           </div>
         )}
+        </div>
       </div>
       </div>
     </div>

@@ -34,8 +34,6 @@ const definitions = kitComponents as Record<string, KitDefinition>;
 
 function isContentLeaf(schema: JsonSchema, nested: boolean): schema is JsonSchema & { type: 'string' | 'number' } {
   if (schema.type === 'string') return !schema.enum && schema.format !== 'color';
-  // Top-level numbers in the kit are presentation controls (for example chart.highlight).
-  // Numbers inside row arrays are authored data values and belong to narration content.
   return nested && schema.type === 'number';
 }
 
@@ -71,7 +69,6 @@ function setAtPath(root: Record<string, unknown>, path: Array<string | number>, 
   (cursor as Record<string | number, unknown>)[path[path.length - 1]!] = value;
 }
 
-/** Schema-driven adapter for props-based kit blocks; presentation props never enter narration sync. */
 export function componentContentSyncTarget(block: Block): ComponentContentSyncTarget | null {
   if (!block.templateId.startsWith('kit:')) return null;
   const component = block.templateId.slice('kit:'.length);
@@ -102,7 +99,6 @@ export function componentContentSyncTarget(block: Block): ComponentContentSyncTa
   };
 }
 
-/** One capability gate for both authored HTML components and props-driven kit components. */
 export function isBlockContentSyncable(block: Block): boolean {
   if (block.templateId === 'custom') {
     const html = (block.slots as { innerHtml?: unknown }).innerHtml;

@@ -1,5 +1,5 @@
 'use client';
-/** Local probing, fingerprints and thumbnails. No generation or network service. */
+import { studioProviders } from '@pireel/studio-engine/providers';
 import {extractThumbnails, extractThumbnailsFromUrl} from '@pireel/studio-engine/video-edit/thumbnails';
 
 
@@ -15,13 +15,9 @@ const durableFileSigs = new WeakMap<File, string>();
 
 const CONTENT_SIG_MARKER = '#pireel=';
 
-/** Name-free content identity: `pireel2:<hash>:<size>`. Same bytes → same asset on every device,
- * regardless of filename, mtime or the MIME a particular picker reports. */
 const CONTENT_SIG_PREFIX = 'pireel2:';
 
 
-/** Legacy synchronous identity. Newly imported browser files are upgraded through durableFileSig;
- * callers that receive an aligned/restored File transparently get its remembered durable sig. */
 export function fileSig(file: File): string {
   return durableFileSigs.get(file) ?? `${file.name}:${file.size}:${file.lastModified}`;
 }
@@ -30,7 +26,6 @@ export function fileSig(file: File): string {
 export const isContentSig = (sig: string): boolean => sig.startsWith(CONTENT_SIG_PREFIX);
 
 
-/** Byte size encoded in any locator format (content sig: last field; legacy: second to last). */
 export function sigSize(sig: string): number | null {
   const parts = sig.split(':');
   const raw = Number(isContentSig(sig) ? parts[parts.length - 1] : parts[parts.length - 2]);
@@ -63,10 +58,6 @@ async function sampledContentHash(file: File): Promise<string> {
 }
 
 
-/** Stable lightweight content identity for imported files. Hashing five bounded slices keeps
- * multi-GB videos cheap while preventing unrelated same-size files from sharing OPFS, ASR or cloud
- * entries. Filename, mtime and MIME are deliberately NOT part of the identity: the same file imported
- * from another device or after a rename must dedupe to one asset and one upload. */
 export async function durableFileSig(file: File): Promise<string> {
   const remembered = durableFileSigs.get(file);
   if (remembered) return remembered;
@@ -76,7 +67,6 @@ export async function durableFileSig(file: File): Promise<string> {
 }
 
 
-/** Legacy fingerprint (`name#pireel=<hash>:size:mtime`) recomputed only to validate an old locator. */
 async function legacyDurableFileSig(file: File): Promise<string> {
   const chunkSize = 64 * 1024;
   const slices = file.size <= chunkSize * 3
@@ -107,8 +97,6 @@ export function rememberDurableFileSig(file: File, sig: string): File {
 }
 
 
-/** Display filename recoverable from LEGACY locators only. Content sigs carry no name: callers fall
- * back to the asset's label. */
 export function fileNameFromSig(sig: string): string {
   if (isContentSig(sig)) return '';
   const raw = sig.split(':').slice(0, -2).join(':') || sig;
@@ -135,15 +123,18 @@ export async function fileMatchesSig(file: File, sig: string): Promise<boolean> 
 }
 
 
-/** Probe video metadata locally (MediaBunny dynamically loaded, no upload). */
 export async function probeVideoFile(file: File): Promise<ProbedFile> {
+  const host = studioProviders().hostProbe;
+  if (host) {
+    const sig = await durableFileSig(file).catch(() => null);
+    const probed = sig ? await host(sig).catch(() => null) : null;
+    if (probed) return { durationSec: probed.durationSec > 0 ? probed.durationSec : 0, width: probed.hasVideo ? probed.width : 0, height: probed.hasVideo ? probed.height : 0, hasAudio: probed.hasAudio };
+  }
   const { ALL_FORMATS, BlobSource, Input } = await import('mediabunny');
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const v = await input.getPrimaryVideoTrack();
     const a = await input.getPrimaryAudioTrack().catch(() => null);
-    // computeDuration measures the "max end timestamp": an mp4 with a non-zero first packet inflates the
-    // duration by that offset. Subtract getFirstTimestamp to convert to <video> playback frame (currentTime 0 = earliest sample).
     const duration = (await input.computeDuration()) - Math.max(0, await input.getFirstTimestamp());
     return {
       durationSec: Number.isFinite(duration) && duration > 0 ? duration : 0,
@@ -157,7 +148,6 @@ export async function probeVideoFile(file: File): Promise<ProbedFile> {
 }
 
 
-/** Audio track's first-packet offset relative to the playback zero (earliest sample across all tracks), in seconds. ≈0 for normal in-sync files. */
 export async function audioPlaybackOffset(file: File): Promise<number> {
   const { ALL_FORMATS, BlobSource, Input } = await import('mediabunny');
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
@@ -167,14 +157,16 @@ export async function audioPlaybackOffset(file: File): Promise<number> {
     const off = Math.max(0, await a.getFirstTimestamp()) - Math.max(0, await input.getFirstTimestamp());
     return Math.abs(off) > 0.02 ? off : 0;
   } catch {
-    return 0;
+    const opened = await studioProviders().hostSound?.open(file).catch(() => null);
+    const off = opened?.sound?.startTime ?? 0;
+    opened?.sound?.close();
+    return Math.abs(off) > 0.02 ? off : 0;
   } finally {
     await input.dispose();
   }
 }
 
 
-/** One filmstrip frame: global timestamp + blob URL (backing the timeline video track). */
 export interface FilmstripFrame {
   t: number;
   url: string;
@@ -183,7 +175,6 @@ export interface FilmstripFrame {
 
 const filmstripTimestamps = (durationSec: number, count: number): number[] => {
   const n = Math.max(2, Math.min(count, 600));
-  // Each cell takes its interval's midpoint, avoiding 0 and the trailing black frame.
   return Array.from({ length: n }, (_, i) => Math.min(durationSec - 0.05, ((i + 0.5) / n) * durationSec));
 };
 
@@ -216,8 +207,6 @@ export function filmstripSourceRangeForTimelineWindow(
 }
 
 
-/** Stable, source-clock thumbnail demand for the ranges that survive the edit. The grid is anchored
- * to source time so trimming a clip inside one bucket does not schedule a whole new filmstrip. */
 export function filmstripTimestampsForRanges(
   ranges: readonly FilmstripSourceRange[],
   maxCount = 60,
@@ -292,10 +281,6 @@ export async function extractFilmstripFromUrlAtTimestamps(
 }
 
 
-/**
- * Sample evenly-spaced filmstrip frames to back the timeline video track (local decode, no upload).
- * count controls density; onFrame is an incremental callback so the filmstrip appears as it decodes.
- */
 export async function extractFilmstrip(
   file: File,
   durationSec: number,
@@ -308,8 +293,6 @@ export async function extractFilmstrip(
 }
 
 
-/** Remote counterpart: MediaBunny's UrlSource requests only the container index and sample
- * ranges needed for the visible strip instead of materializing the entire video as a Blob. */
 export async function extractFilmstripFromUrl(
   url: string,
   durationSec: number,
@@ -322,8 +305,6 @@ export async function extractFilmstripFromUrl(
 }
 
 
-/** Extract embedded cover art from an audio file (ID3 APIC / MP4 covr / FLAC PICTURE — MediaBunny
- *  reads them all) as an object URL, or null. Best-effort: any failure = no cover, never an error. */
 export async function audioCoverUrl(file: File): Promise<string | null> {
   try {
     const { ALL_FORMATS, BlobSource, Input } = await import('mediabunny');

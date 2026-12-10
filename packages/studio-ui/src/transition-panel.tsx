@@ -1,15 +1,5 @@
 'use client';
 
-/**
- * Transition panel (opened from a timeline cut hotspot/zone, hosted in the shared popover): the effect
- * set = picks from the gl-transitions gallery, sharing the exact shader source with preview/export
- * (GL_MIXER_SRC in transition-gl.ts). Each card is a canvas running the real shader over two **real
- * photos** — static freeze at the midpoint, looping start-to-end on hover (matching the
- * gl-transitions.com/gallery interaction). All cards share one WebGL mixer (canvas contexts are capped;
- * one per card would get reclaimed by the browser), then blit into each card's 2d canvas.
- * Push/wipe carry a direction. Duration is dragged symmetrically on the handles at both sides of the
- * timeline zone (≤4s); the panel doesn't manage duration.
- */
 
 import { useEffect, useRef } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react';
@@ -64,10 +54,11 @@ const HINTS: Record<CutTransitionEffect, string> = {
 const CW = 168;
 const CH = 104;
 
-/** Preview resource singleton: two real photos cover-fit into CW×CH plates + a shared GL mixer. */
-let RES: Promise<{ mixer: GlMixer | null; plateA: HTMLCanvasElement; plateB: HTMLCanvasElement }> | null = null;
-function res() {
-  RES ??= (async () => {
+export { CW as PLATE_W, CH as PLATE_H };
+
+let PLATES: Promise<{ plateA: HTMLCanvasElement; plateB: HTMLCanvasElement }> | null = null;
+export function stockPlates() {
+  PLATES ??= (async () => {
     const load = (src: string) =>
       new Promise<HTMLImageElement | null>((ok) => {
         const im = new Image();
@@ -90,12 +81,17 @@ function res() {
       }
       return cv;
     };
-    return { mixer: createGlMixer(CW, CH), plateA: plate(a, '#6b4e35'), plateB: plate(b, '#2b3a55') };
+    return { plateA: plate(a, '#6b4e35'), plateB: plate(b, '#2b3a55') };
   })();
+  return PLATES;
+}
+
+let RES: Promise<{ mixer: GlMixer | null; plateA: HTMLCanvasElement; plateB: HTMLCanvasElement }> | null = null;
+function res() {
+  RES ??= stockPlates().then((plates) => ({ mixer: createGlMixer(CW, CH), ...plates }));
   return RES;
 }
 
-/** A single effect card: real shader render, static freeze at the midpoint; on hover, loops p 0→1 (1.2s + a short hold). */
 function EffectCard({ effect, dir }: { effect: CutTransitionEffect | null; dir: TransitionDirection }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef(0);
@@ -105,7 +101,7 @@ function EffectCard({ effect, dir }: { effect: CutTransitionEffect | null; dir: 
     if (!g) return;
     const { mixer, plateA, plateB } = await res();
     if (effect == null) {
-      g.drawImage(p < 0.5 ? plateA : plateB, 0, 0); // none = hard cut
+      g.drawImage(p < 0.5 ? plateA : plateB, 0, 0);
       return;
     }
     const [dx, dy] = glDirection(dir);
@@ -122,7 +118,7 @@ function EffectCard({ effect, dir }: { effect: CutTransitionEffect | null; dir: 
     const t0 = performance.now();
     const loop = (now: number) => {
       if (!hoverRef.current) return;
-      void paint(Math.min(1, ((now - t0) % 1600) / 1200)); // 1.2s to play + 0.4s hold
+      void paint(Math.min(1, ((now - t0) % 1600) / 1200));
       rafRef.current = requestAnimationFrame(loop);
     };
     cancelAnimationFrame(rafRef.current);
@@ -150,15 +146,10 @@ export function TransitionPanel({
   onPick,
   onDirection,
 }: {
-  /** The selected transition's effect (null = nothing selected). */
   effect: CutTransitionEffect | null;
-  /** Current direction (push/wipe only; defaults to left). */
   direction: TransitionDirection;
-  /** A transition is selected on the lane (its effect is highlighted; its direction can be changed here). */
   selected: boolean;
-  /** A pick lands on the cut nearest the playhead, replacing a transition already there. */
   onPick: (effect: CutTransitionEffect, direction?: TransitionDirection) => void;
-  /** Direction of the selected directional transition. */
   onDirection: (direction: TransitionDirection) => void;
 }) {
   const cards = CUT_TRANSITION_EFFECTS.map((e) => ({ id: e.id as CutTransitionEffect, name: e.name, hint: HINTS[e.id] }));
@@ -177,9 +168,10 @@ export function TransitionPanel({
                 onClick={() => onPick(ef.id, direction)}
                 aria-label={t('panels.transitionName', { name: t(ef.name) })}
                 title={t(ef.hint)}
-                className="group flex flex-col items-center gap-1"
+                onMouseDown={(event) => event.preventDefault()}
+                className="group flex flex-col items-center gap-1 rounded-lg outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent"
               >
-                <div className={`w-full overflow-hidden rounded-lg border-2 transition ${active ? 'border-accent' : 'border-transparent group-hover:border-line-2'}`}>
+                <div className={`w-full overflow-hidden rounded-lg transition ${active ? 'ring-accent ring-offset-panel ring-2 ring-offset-2' : 'group-hover:ring-line-2 group-hover:ring-1'}`}>
                   <EffectCard effect={ef.id} dir={DIRECTIONAL_TRANSITIONS.has(ef.id) ? direction : 'left'} />
                 </div>
                 <span className={`text-[10.5px] ${active ? 'text-ink font-medium' : 'text-ink-3 group-hover:text-ink'}`}>{t(ef.name)}</span>

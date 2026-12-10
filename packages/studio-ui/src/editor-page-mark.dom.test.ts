@@ -39,8 +39,6 @@ it('leaves the body alone for a surface that is not editor-themed', () => {
 });
 
 it('keeps :has() out of ancestor positions in the editor theme', () => {
-  // `body:has(.x) .y` restyles everything under <body> on every node added or removed; `body:has(.x)`
-  // alone only looks at the body again.
   const css = readFileSync(join(import.meta.dirname, 'editor-theme.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const selectors = css.split('{').flatMap((chunk) => (chunk.split('}').pop() ?? '').split(',')).map((selector) => selector.trim()).filter(Boolean);
   expect(selectors.filter((selector) => /:has\([^)]*\)\s*[\s>+~]\s*\S/.test(selector))).toEqual([]);

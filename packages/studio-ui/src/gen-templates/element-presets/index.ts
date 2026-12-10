@@ -11,7 +11,6 @@ const ELEMENT_PRESETS: Record<string, ArtDirectedElementSpec> = {
   ...ACCENT_ELEMENT_PRESETS,
 };
 
-/** Hydrate the insertable visual with localized library metadata. */
 export function artDirectedTemplateElement(template: GenTemplate, label: string): GenElementResult | null {
   const preset = ELEMENT_PRESETS[template.id];
   if (!preset) return null;

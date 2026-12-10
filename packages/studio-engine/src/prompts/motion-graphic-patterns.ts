@@ -1,10 +1,3 @@
-/**
- * Open Motion Graphic capability map + query-time pattern retrieval.
- *
- * The map teaches breadth without becoming an enum. Detailed recipes are
- * retrieved only for the current moment, so the free-form designer gets enough
- * structural help without every prompt anchoring on the same small catalogue.
- */
 
 import type { BlockEdit, ComposeContext } from "@pireel/studio-engine/compose";
 

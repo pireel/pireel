@@ -1,11 +1,3 @@
-/**
- * mythFact — a common belief corrected.
- *
- * Variants:
- *  - strike  the myth appears, gets struck through and sinks; the fact rises into the main slot.
- *            The default.
- *  - split   myth and fact side by side under their tags, the myth dimmed.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';

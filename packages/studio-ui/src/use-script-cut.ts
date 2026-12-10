@@ -1,11 +1,5 @@
 'use client';
 
-/**
- * Script-panel scissors: batch delete/restore (source, source-time-range) cuts, word replacement
- * (transcript is the single source of truth — the caption layer recomputes whole), and the panel's
- * ASR extraction (with auto-extract on panel open). Extracted from hyperframes-workbench.tsx —
- * bodies verbatim.
- */
 
 import { type MutableRefObject, useEffect, useRef, useState } from 'react';
 import { toast } from '@pireel/ui/toast';
@@ -38,7 +32,6 @@ export interface ScriptCutDeps {
   projectId: string;
   comp: Composition;
   document: EditorDocumentV2;
-  /** Which tool panel is open ('script' triggers auto-extract). */
   floatWin: string | null;
   asrSentences: AsrSegment[] | null;
   compRef: MutableRefObject<Composition>;
@@ -61,7 +54,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
     projectId, comp, document: liveDocument, floatWin, asrSentences, compRef, tRef, asrRef, clipAsrRef, setClipAsr, setAsrSentences,
     documentRef, commit, setSelectedId, setSelectedShotId, applyT, ensureShots, stepAsr,
   } = deps;
-  /** Runtime transcript mirrors, carried into an operation only when the document lacks them. */
   const currentTranscripts = () => transcriptInputsFor(documentRef.current, asrRef.current, clipAsrRef.current);
 
   const cutTimelineRanges = (cuts: TimelineScriptCut[], msg: string) => {
@@ -102,7 +94,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
           mode: 'ripple' as const,
           includeLinked: true,
         };
-        // Preview to learn what the cut removes; the same commands then land as one transaction.
         const edit = applyEditorCommand(document, command);
         if (!edit.ok) {
           toast.error(editorErrorMessage(edit.error));
@@ -131,13 +122,10 @@ export function useScriptCut(deps: ScriptCutDeps) {
     applyT(Math.max(0, Math.min(tRef.current, Math.max(0, endFrame / captions.document.canvas.fps - 0.05))));
     toast.success(t('workbench.msgUndoHint', { msg }));
   };
-  /** The captions script's restore: put cut source back at its cut on the story track, next to the
-   *  kept clip it continues (merging with it when the source meets), in the same transcript section. */
   const restoreTimelineRanges = (restores: TranscriptRestore[], msg: string) => {
     if (!restores.length) return;
     let document = documentRef.current;
     const ops: DocumentOp[] = [];
-    // Latest first, so an earlier insertion never shifts a later cut's position.
     for (const restore of [...restores].sort((left, right) => right.atSec - left.atSec || right.range[0] - left.range[0])) {
       const neighbour = document.timeline.tracks.flatMap((track) => track.clips)
         .find((clip): clip is NarrativeTimelineClip => clip.id === restore.clipId && clip.kind === 'narrative');
@@ -150,7 +138,8 @@ export function useScriptCut(deps: ScriptCutDeps) {
         sourceOutSec: restore.range[1],
         properties: neighbour.properties,
         ...(neighbour.box ? { box: neighbour.box } : {}),
-        ...(neighbour.mediaFraming ? { mediaFraming: neighbour.mediaFraming } : {}),
+        ...(neighbour.crop ? { crop: neighbour.crop } : {}),
+        ...(neighbour.radius ? { radius: neighbour.radius } : {}),
         transcriptSectionId: restore.sectionId,
         coalesceAdjacent: true,
       };
@@ -174,9 +163,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
     setSelectedShotId(null);
     toast.success(t('workbench.msgUndoHint', { msg }));
   };
-  /** The script panel's scissors: delete a batch of (source, source-time range) (shared by delete-sentence / delete-silence
-   *  / delete-filler; the mapping math is in trim.removeSrcRanges); grouped and computed per source (source timelines are
-   *  independent), overlay blocks compressed in deletion order; one document publish avoids rebuild flicker. */
   const cutSrcRanges = (cuts: ScriptCut[], msg: string) => {
     const c0 = compRef.current;
     if (!cuts.length) return;
@@ -212,8 +198,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
     applyT(Math.max(0, Math.min(tRef.current, Math.max(0, newDur - 0.05))));
     toast.success(t('workbench.msgUndoHint', { msg }));
   };
-  /** Script panel "restore": reconnect a deleted (source, source range) back into the video (the gap merges into an adjacent
-   *  same-source shot or inserts a new shot); overlay blocks after the restore point shift right by the restored duration to stay content-aligned. */
   const restoreSrcRanges = (cuts: ScriptCut[], msg: string) => {
     const c0 = compRef.current;
     if (!cuts.length) return;
@@ -224,7 +208,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
     for (const { src, range: [s, e] } of cuts) {
       const before = shots;
       const inSrc = (c: VideoShot) => (c.src ?? null) === src;
-      // An insert source entirely absent from the video = no anchor and no srcSig, unrecoverable (the panel only emits words for present sources, so this shouldn't happen in theory)
       if (src && !before.some(inSrc)) continue;
       const sourceShot = src ? before.find((candidate) => candidate.src === src) : before.find((candidate) => !candidate.src);
       const sourceClip = sourceShot
@@ -240,7 +223,7 @@ export function useScriptCut(deps: ScriptCutDeps) {
         s,
         e,
         (a, b) => {
-          const shot = { id: shotId(), ...(src ? { src } : {}), srcStart: a, srcEnd: b, treatment: 'full' as const };
+          const shot = { id: shotId(), ...(src ? { src } : {}), srcStart: a, srcEnd: b };
           generated.push(shot);
           return shot;
         },
@@ -271,12 +254,12 @@ export function useScriptCut(deps: ScriptCutDeps) {
           atSec: at,
           sourceInSec: inserted.srcStart,
           sourceOutSec: inserted.srcEnd,
-          properties: presentation?.properties ?? { treatment: 'full' as const },
+          properties: presentation?.properties ?? {},
           ...(presentation?.box ? { box: presentation.box } : {}),
-          ...(presentation?.mediaFraming ? { mediaFraming: presentation.mediaFraming } : {}),
+          ...(presentation?.crop ? { crop: presentation.crop } : {}),
+          ...(presentation?.radius ? { radius: presentation.radius } : {}),
           coalesceAdjacent: true,
         };
-        // Preview so the next range sees the restored neighbour; the same inputs land as one transaction.
         const edit = insertNarrativeAssetRange({ document, ...input });
         if (!edit.ok) {
           toast.error(editorErrorMessage(edit.error));
@@ -299,9 +282,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
     setSelectedShotId(null);
     toast.success(t('workbench.msgUndoHint', { msg }));
   };
-  /** Script panel "replace word": edit the transcript (word + sentence text), and the caption layer is **recomputed whole**
-   *  (captions = a pure computed product of the transcript; changing a word may change segment width → segmentation boundaries
-   *  shift, per-block patches can't keep up). Text only, audio untouched. src identifies which source's script. */
   const replaceScriptWord = (src: string | null, si: number, word: { start: number; end: number }, text: string) => {
     const txt = text.trim();
     if (!txt) return;
@@ -316,7 +296,7 @@ export function useScriptCut(deps: ScriptCutDeps) {
       const next = [...prev];
       next[si] = patchSent(prev[si]!);
       setAsrSentences(next);
-      asrRef.current = next; // mirror immediately (the state mirror writes on next render): the recompute below needs the latest transcript
+      asrRef.current = next;
     } else {
       const list = clipAsrRef.current[src];
       if (!list?.[si]) return;
@@ -331,8 +311,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
     }
     toast.success(t('workbench.replacedText', { text: txt }));
   };
-  /** Mask words (beep/mute their sound, swap their caption text) on the runtime transcripts, then
-   *  publish through the caption transaction so the document, captions and export all follow. */
   const maskScriptWords = (targets: ScriptMaskTarget[], patch: WordMaskPatch, msg: string) => {
     if (!targets.length) return;
     const bySrc = new Map<string | null, { sentenceIndex: number; wordIndex: number }[]>();
@@ -399,8 +377,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
     }
     toast.success(t('workbench.replacedText', { text: txt }));
   };
-  /** Native-panel mask writer: masks live on the document transcripts; the main copy mirrors the first
-   *  narrative asset so the semantic panel and captions relay see the same state. */
   const maskTimelineScriptWords = (targets: TimelineMaskTarget[], patch: WordMaskPatch, msg: string) => {
     if (!targets.length) return;
     const current = documentRef.current;
@@ -547,7 +523,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
     const result = commit({ op: 'captions.edit', input: { cueEdits: [{ assetId: first.assetId, index: first.si, w0: Math.min(...indexes), w1: Math.max(...indexes), text }] } });
     if (!result.ok) toast.error(editorErrorMessage(result.error));
   };
-  /** The script panel's "extract narration script" (spinner prevents double-clicks; errors toast). */
   const [asrBusy, setAsrBusy] = useState(false);
   const asrBusyRef = useRef(false);
   const extractForScript = async () => {
@@ -568,11 +543,6 @@ export function useScriptCut(deps: ScriptCutDeps) {
       setAsrBusy(false);
     }
   };
-  // Opening the script panel auto-extracts (no button needed): fileSig cache hit returns instantly; runs ASR once if uncached.
-  // Only triggers when asrSentences is still null (never extracted) — an empty array = extracted but empty, don't retry in a loop.
-  // Auto-extraction attempts each asset ONCE per session: an unresolvable target (bytes not
-  // restored, provider failure) must not re-launch the whole extraction flow on every tab
-  // switch/refresh. The panel's explicit extract button remains a fresh attempt.
   const autoAsrAttemptedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const targets = timelineTranscriptionTargets(liveDocument, liveDocument.semantics.managedCaptionSource ?? { mode: 'auto' });

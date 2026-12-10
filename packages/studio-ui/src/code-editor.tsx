@@ -1,33 +1,26 @@
 'use client';
 
-/**
- * Lightweight code editor (used by the component source editor): a transparent textarea layered over a
- * shiki highlight layer — input/cursor/selection/undo are all native textarea behavior, the highlight
- * layer is just a read-only mirror at the same character metrics.
- *  - Line-number gutter + scroll sync (textarea is the only scroll source; pre/gutter follow);
- *  - Tab/Shift+Tab indent (multi-line selection indents/dedents as a whole), Enter inherits the current line's indent;
- *  - Single-point insert uses execCommand to preserve the native undo stack; multi-line indent falls back to setRangeText.
- * No CodeMirror: there are only two small code segments here (HTML fragment + GSAP timeline body), enough and zero new deps.
- */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { HighlighterGeneric } from 'shiki';
+import type { HighlighterCore } from 'shiki/core';
 
 type Lang = 'html' | 'javascript';
 
-// Singleton highlighter (both languages loaded at once); module-level cache, shared across editors / repeated open-close
-type Hl = HighlighterGeneric<never, never>;
+type Hl = HighlighterCore;
 let hlPromise: Promise<Hl> | null = null;
 function getHighlighter(): Promise<Hl> {
-  hlPromise ??= import('shiki').then(
-    (m) => m.createHighlighter({ langs: ['html', 'javascript'], themes: ['github-light', 'github-dark'] }) as Promise<Hl>,
+  hlPromise ??= Promise.all([import('shiki/core'), import('shiki/engine/javascript')]).then(([core, engine]) =>
+    core.createHighlighterCore({
+      langs: [import('shiki/langs/html.mjs'), import('shiki/langs/javascript.mjs')],
+      themes: [import('shiki/themes/github-light.mjs'), import('shiki/themes/github-dark.mjs')],
+      engine: engine.createJavaScriptRegexEngine(),
+    }),
   );
   return hlPromise;
 }
 
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-// pre and textarea must have identical character metrics for the highlight layer to align char-by-char with the cursor — both share this font-metrics class string
 const METRICS = 'font-mono text-[11px] leading-[1.6] [tab-size:2]';
 
 export function CodeEditor({
@@ -54,15 +47,12 @@ export function CodeEditor({
       .then((h) => {
         if (alive) setHl(h);
       })
-      .catch(() => {}); // If highlighting fails, fall back to a plain-text mirror; editing is unaffected
+      .catch(() => {});
     return () => {
       alive = false;
     };
   }, []);
 
-  // Highlighted HTML: before the highlighter is ready, use escaped plain text (same metrics, just no color).
-  // Dual theme: light uses the default color, dark is read from --shiki-dark by globals.css's .dark .shiki rule.
-  // Pad a trailing space: when the value ends in a newline, pre's last line doesn't collapse, keeping line-number/scroll height in sync with the textarea.
   const highlighted = useMemo(() => {
     const padded = value.endsWith('\n') ? `${value} ` : value;
     if (!hl) return `<pre class="shiki"><code>${escapeHtml(padded)}</code></pre>`;
@@ -75,7 +65,6 @@ export function CodeEditor({
 
   const lineCount = useMemo(() => value.split('\n').length, [value]);
 
-  // Scroll sync: textarea is the only scroll source; pre is overflow:hidden but scrollTop can be set programmatically
   const syncScroll = () => {
     const ta = taRef.current;
     if (!ta) return;
@@ -85,10 +74,8 @@ export function CodeEditor({
     }
     if (gutterRef.current) gutterRef.current.style.transform = `translateY(${-ta.scrollTop}px)`;
   };
-  // Content changes (e.g. AI filling back a whole segment) can shift the scroll position; re-align once after render
   useEffect(syncScroll, [highlighted]);
 
-  /** Single-point insert: prefer execCommand (preserves native undo stack), fall back to setRangeText if unsupported. */
   const insertText = (text: string) => {
     const ta = taRef.current;
     if (!ta) return;
@@ -117,7 +104,6 @@ export function CodeEditor({
         insertText('  ');
         return;
       }
-      // Multi-line indent / any dedent: rewrite the selected range line by line (setRangeText, one-shot replace)
       const lineStart = value.lastIndexOf('\n', s - 1) + 1;
       const lineEnd = en > lineStart && value[en - 1] === '\n' ? en - 1 : en;
       const seg = value.slice(lineStart, lineEnd);
@@ -131,7 +117,6 @@ export function CodeEditor({
     }
 
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-      // Inherit the current line's indent (no syntax awareness, good enough)
       const lineStart = value.lastIndexOf('\n', s - 1) + 1;
       const indent = /^[ \t]*/.exec(value.slice(lineStart, s))?.[0] ?? '';
       if (indent) {
@@ -143,7 +128,6 @@ export function CodeEditor({
 
   return (
     <div className={`bg-panel-2 relative min-h-0 overflow-hidden ${className}`}>
-      {/* Line-number gutter (follows vertical scroll) */}
       <div className="border-line bg-panel-2 absolute bottom-0 left-0 top-0 z-[1] w-9 overflow-hidden border-r">
         <div ref={gutterRef} className={`text-ink-4 select-none py-3 pr-1.5 text-right ${METRICS}`}>
           {Array.from({ length: lineCount }, (_, i) => (
@@ -151,14 +135,12 @@ export function CodeEditor({
           ))}
         </div>
       </div>
-      {/* Highlight mirror: same metrics and padding as the textarea, read-only, ignores pointer events */}
       <pre
         ref={preRef}
         aria-hidden
         className={`pointer-events-none absolute bottom-0 left-9 right-0 top-0 m-0 overflow-hidden p-3 whitespace-pre ${METRICS} [&_pre]:!m-0 [&_pre]:!bg-transparent [&_pre]:!p-0 [&_code]:!font-mono`}
         dangerouslySetInnerHTML={{ __html: highlighted }}
       />
-      {/* The real input surface: transparent text leaving only cursor/selection, the scroll source */}
       <textarea
         ref={taRef}
         value={value}

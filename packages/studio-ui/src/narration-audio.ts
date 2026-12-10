@@ -1,58 +1,33 @@
-/**
- * Preview narration sound on the Web Audio clock.
- *
- * The narration used to play through one `<video>` element per source, and that element was the
- * master clock. A jump cut within a source meant seeking the playing element, and every such seek
- * cost the clock ~75–120 ms (measured in Chrome on 1080p, 2 s GOP footage): the sound dropped out
- * and the picture, slaved to the clock, stood still at every cut. A second element parked at the
- * in-point only won back ~25 ms — starting a paused element costs most of it.
- *
- * Here the narration is rendered the way the export renders it (same readers, retime stretch, shot
- * gain × fades, word masks and beep tones) in short chunks a little ahead of the playhead, and each
- * chunk is scheduled sample-accurately on the AudioContext. A cut is just the next sample, and the
- * clock is the AudioContext's, which never stalls.
- */
 
 import type { InputAudioTrack } from 'mediabunny';
 import { type MaskedAudioRange, maskedAudioAt } from '@pireel/studio-engine/word-masks';
-import { MIX_CH, MIX_RATE, type MixTone, PcmStream, TONE_HZ, TONE_LEVEL, toneGainAt } from './export-audio-mix';
+import { MIX_CH, MIX_RATE, type MixTone, PcmStream, TONE_HZ, TONE_LEVEL, toneGainAt, trackPcm } from './export-audio-mix';
 import { type TimeStretch, defaultTimeStretch, needsStretch } from './time-stretch';
 
-/** One narration shot on the edited timeline (timeline span already resolved). */
 export interface NarrationSeg {
   key: string;
   srcStart: number;
   srcEnd: number;
   timelineStart: number;
   timelineEnd: number;
-  /** Linear shot gain (absent = 1; 0 = silent). */
   gain?: number;
-  /** Segment-local fade factor (segmentFadeFn: shot fades × seam micro-fades). */
   fadeAt?: (tLocal: number) => number;
 }
 
-/** Sequential PCM over one source: `read` adds [srcT0, srcT0 + frames / MIX_RATE) into `out`. */
 export interface PcmReader {
   read(srcT0: number, frames: number, out: Float32Array, outOffset: number, gainAt: (k: number) => number, sourceRate?: number): Promise<void>;
-  /** Stop reading; the samples decoded ahead are closed. */
   close?(): void;
 }
 
-/** Opens a reader over [from, to) source seconds of a source's narration sound; null = no sound. */
 export type OpenPcmReader = (key: string, from: number, to: number) => PcmReader | null;
 
 export function trackReader(track: InputAudioTrack | null | undefined): OpenPcmReader {
-  return (_key, from, to) => (track ? new PcmStream(track, Math.max(0, from), to) : null);
+  return (_key, from, to) => (track ? new PcmStream(trackPcm(track), Math.max(0, from), to) : null);
 }
 
 const sourceRateOf = (seg: NarrationSeg) => (seg.srcEnd - seg.srcStart) / Math.max(1e-6, seg.timelineEnd - seg.timelineStart);
 const segSig = (seg: NarrationSeg) => `${seg.key}|${seg.srcStart}|${seg.srcEnd}|${seg.timelineStart}|${seg.timelineEnd}`;
 
-/**
- * Renders the narration of any span of the edited timeline to interleaved 48 kHz stereo PCM.
- * Each shot keeps its own reader, so a render that walks forward continues one decode per shot and a
- * render that lands somewhere else (a seek) opens a fresh one there.
- */
 export class NarrationRenderer {
   private segs: NarrationSeg[] = [];
   private masks = new Map<string, readonly MaskedAudioRange[]>();
@@ -70,14 +45,12 @@ export class NarrationRenderer {
     this.rebuildTones();
   }
 
-  /** Word masks of one source (source seconds); empty removes them. */
   setMasks(key: string, ranges: readonly MaskedAudioRange[]): void {
     if (ranges.length) this.masks.set(key, ranges);
     else this.masks.delete(key);
     this.rebuildTones();
   }
 
-  /** The source's sound changed underneath (a dub mounted or removed): drop what was read from it. */
   resetSource(key: string, open?: OpenPcmReader): void {
     if (open) this.open = open;
     for (const sig of this.readers.keys()) if (sig.startsWith(`${key}|`)) this.dropReader(sig);
@@ -90,7 +63,6 @@ export class NarrationRenderer {
     this.stretched.clear();
   }
 
-  /** Close every reader (the renderer is going away). */
   dispose(): void {
     for (const sig of [...this.readers.keys()]) this.dropReader(sig);
     this.stretched.clear();
@@ -101,7 +73,6 @@ export class NarrationRenderer {
     this.readers.delete(sig);
   }
 
-  /** Beeped words on the narration become tones on the timeline (same mapping as the export). */
   private rebuildTones(): void {
     const tones: MixTone[] = [];
     for (const seg of this.segs) {
@@ -119,7 +90,6 @@ export class NarrationRenderer {
     this.tones = tones;
   }
 
-  /** Shot gain × fades, silenced across masked source seconds. */
   private envelope(seg: NarrationSeg): (tLocal: number) => number {
     const gain = seg.gain ?? 1;
     const masks = this.masks.get(seg.key);
@@ -133,7 +103,6 @@ export class NarrationRenderer {
   private readerFor(seg: NarrationSeg, srcT: number): PcmReader | null {
     const sig = segSig(seg);
     const cur = this.readers.get(sig);
-    // Forward continues the running decode; anything else (a seek, a re-render after an edit) restarts.
     if (cur && srcT >= cur.next - 0.5 / MIX_RATE && srcT < cur.next + 0.25) return cur.reader;
     cur?.reader?.close?.();
     const reader = this.open(seg.key, Math.max(0, srcT - 0.05), seg.srcEnd + 0.1);
@@ -141,7 +110,6 @@ export class NarrationRenderer {
     return reader;
   }
 
-  /** A retimed shot plays from a pitch-preserving stretch of its whole span, made once. */
   private stretchedPcm(seg: NarrationSeg): Promise<Float32Array[] | null> {
     const rate = sourceRateOf(seg);
     const sig = `${segSig(seg)}#${rate}`;
@@ -165,8 +133,6 @@ export class NarrationRenderer {
     return pending;
   }
 
-  /** Start the slow part of rendering [t0, t1) early: a retimed shot's stretch is made once for its
-   *  whole span, which can take a moment on a long shot. */
   prepare(t0: number, t1: number): void {
     for (const seg of this.segs) {
       if (seg.timelineEnd <= t0 || seg.timelineStart >= t1 || (seg.gain ?? 1) <= 0) continue;
@@ -174,7 +140,6 @@ export class NarrationRenderer {
     }
   }
 
-  /** Interleaved stereo PCM for [t0, t0 + frames / MIX_RATE) of the edited timeline. */
   async render(t0: number, frames: number): Promise<Float32Array> {
     const out = new Float32Array(frames * MIX_CH);
     const t1 = t0 + frames / MIX_RATE;
@@ -228,24 +193,19 @@ export class NarrationRenderer {
   }
 }
 
-/** Chunk length, and how much rendered sound is kept queued ahead of what is heard. */
 const CHUNK_SEC = 0.5;
 const AHEAD_SEC = 2;
-/** Lead for the first chunk after a start, and for a splice after an edit. */
 const START_LEAD_SEC = 0.04;
 const SPLICE_LEAD_SEC = 0.12;
 const PUMP_MS = 40;
-/** How far ahead a retimed shot's stretch is started. */
 const PREPARE_SEC = 8;
 
 interface Scheduled {
   node: AudioBufferSourceNode;
-  /** Context seconds this chunk plays over. */
   from: number;
   to: number;
 }
 
-/** The slice of AudioContext the player needs (tests stand in for it). */
 export type PlayerContext = Pick<AudioContext, 'currentTime' | 'sampleRate' | 'createBuffer' | 'createBufferSource'> & {
   getOutputTimestamp?: () => AudioTimestamp;
   outputLatency?: number;
@@ -253,32 +213,20 @@ export type PlayerContext = Pick<AudioContext, 'currentTime' | 'sampleRate' | 'c
 };
 
 export interface NarrationPlayerStats {
-  /** Chunks whose render finished after the moment they were due (an audible gap). */
   late: number;
   scheduled: number;
 }
 
-/**
- * Plays rendered narration on the AudioContext: chunks are queued back to back, so their joins are
- * sample-exact, and the edited time being HEARD is the playback clock. `splice` swaps the queued
- * sound for a fresh render after an edit, at a sample boundary a little ahead of the playhead.
- */
 export class NarrationPlayer {
   private queue: Scheduled[] = [];
-  /** Edited time `t` plays at context time `ctx`. */
   private anchor: { ctx: number; t: number } | null = null;
-  /** Edited time up to which sound is rendered and queued. */
   private queuedUntil = 0;
   private gen = 0;
   private pumping = false;
-  /** A splice owns the queue while it renders; the pump stays out. */
   private splicing = false;
-  /** Renders run one at a time: they share each shot's sequential reader. */
   private rendering: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setInterval> | null = null;
   readonly stats: NarrationPlayerStats = { late: 0, scheduled: 0 };
-  /** The sound could not be read while playing (a decoder the browser refuses partway, a reader
-   *  closed under it). Called once per failure of the current playback; start() rejects instead. */
   onError: ((error: unknown) => void) | null = null;
 
   constructor(
@@ -292,7 +240,6 @@ export class NarrationPlayer {
     return this.anchor !== null;
   }
 
-  /** Start playing at edited time t. Resolves false when superseded by another start/stop. */
   async start(t: number): Promise<boolean> {
     this.stop();
     const gen = this.gen;
@@ -318,20 +265,18 @@ export class NarrationPlayer {
     this.splicing = false;
   }
 
-  /** The edited time being heard right now (null when stopped). Holds at the start until sound begins. */
   now(): number | null {
     if (!this.anchor) return null;
     const heard = this.heardContextTime();
     return Math.min(this.totalSec(), this.anchor.t + Math.max(0, heard - this.anchor.ctx));
   }
 
-  /** Re-render everything not yet played (an edit changed the sound) and splice it in seamlessly. */
   async splice(): Promise<void> {
     if (!this.anchor) return;
     this.gen += 1;
     const gen = this.gen;
     this.splicing = true;
-    this.pumping = false; // an in-flight pump sees the new generation and drops its chunk
+    this.pumping = false;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         const anchor: { ctx: number; t: number } | null = this.anchor;
@@ -340,7 +285,7 @@ export class NarrationPlayer {
         const t = anchor.t + (at - anchor.ctx);
         const pcm = await this.render(t);
         if (gen !== this.gen || this.anchor !== anchor) return;
-        if (this.ctx.currentTime > at - 0.005) continue; // rendered too slowly for this splice point: try further out
+        if (this.ctx.currentTime > at - 0.005) continue;
         for (const item of this.queue) {
           if (item.from >= at) this.silence(item.node);
           else if (item.to > at) {
@@ -422,17 +367,14 @@ export class NarrationPlayer {
     try {
       node.stop();
     } catch {
-      /* never started */
     }
     node.disconnect();
   }
 
-  /** Snap a context time to the sample grid, so queued chunks meet exactly. */
   private onGrid(t: number): number {
     return Math.round(t * MIX_RATE) / MIX_RATE;
   }
 
-  /** The context time leaving the speakers now: what is heard, which the picture should match. */
   private heardContextTime(): number {
     const stamp = this.ctx.getOutputTimestamp?.();
     if (stamp && stamp.contextTime !== undefined && stamp.performanceTime !== undefined && stamp.performanceTime > 0) {

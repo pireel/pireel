@@ -3,50 +3,66 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Bold, Check, ChevronDown } from 'lucide-react';
 import { BASE_CAPTION_FONT_PX,  getCaptionPreset, isDisplayTextFontId, type CaptionStyle, type DisplayTextFontId } from '@pireel/studio-engine/composition';
-import { FontPicker } from './display-text-panel';
-import { cachedLocalFontFamilies, loadLocalFontFamilies, supportsLocalFontAccess, type LocalFontFamilyOption } from './local-font-access';
+import { FontPicker } from './font-picker';
 import { CaptionPresetCard, type CaptionStyleCtl } from './captions-panel';
 import { t } from './i18n';
 import { CaptionMotionSample } from './caption-stage-sample';
 import { CAPTION_ART_PRESETS, CAPTION_STYLE_PRESETS, SUB_CAPTION_PRESET_IDS, type CaptionPreset } from '@pireel/studio-engine/caption-presets';
 import { CAPTION_ANIMATIONS, captionAnimationId, animatedCaptionPreset } from '@pireel/studio-engine/caption-animations';
+import { CaptionTemplateSection } from './caption-template-panel';
 
-/** Global subtitle look: main-line appearance, main-line animation, and the translation line as three
- *  first-level tabs. The translation line only gets simple looks — no stacking, no motion. */
-export function CaptionStylePanel({ styleCtl, active, generating, onPickPreset, translationControls, showTranslation = true }: {
+export type CaptionSection = 'script' | 'appearance' | 'animation' | 'sub';
+
+export function CaptionStylePanel({ styleCtl, active, generating, onPickPreset, translationControls, showTranslation = true, script, section: chosen, onSection }: {
   styleCtl: CaptionStyleCtl;
   active: boolean;
   generating: boolean;
   onPickPreset: (preset: string, patch?: Partial<CaptionStyle>) => void;
-  /** Language choice shown at the top of the translation tab, for hosts that pick it here. */
   translationControls?: ReactNode;
-  /** Hosts whose captions never carry a second line (e.g. dubbing, which already speaks the target language) hide the tab. */
   showTranslation?: boolean;
+  script?: ReactNode;
+  section?: CaptionSection;
+  onSection?: (section: CaptionSection) => void;
 }) {
-  const [section, setSection] = useState<'appearance' | 'animation' | 'sub'>('appearance');
+  const [own, setOwn] = useState<CaptionSection>(script ? 'script' : 'appearance');
   const main = styleCtl.main;
+  const templated = !!main.template;
+  const picked = chosen ?? own;
+  const section = templated && picked === 'animation' ? 'appearance' : picked;
+  const setSection = (next: CaptionSection) => {
+    setOwn(next);
+    onSection?.(next);
+  };
   const animation = captionAnimationId(main);
   const motionSampleText = [t('captions.samplePre'), t('captions.sampleWord'), t('captions.samplePost')].join('|');
   const reset = { color: undefined, bg: undefined, font: undefined, bold: undefined };
-  const pickMain = (preset: string) => onPickPreset(preset, { animation, ...reset });
+  const pickMain = (preset: string) => onPickPreset(preset, { animation, ...reset, template: undefined, templateProps: undefined });
   const pickSub = (preset: string) => styleCtl.onSubPatch({ preset, ...reset });
   const tabs = ([
+    ['script', 'captions.scriptTab'],
     ['appearance', 'captions.appearanceTab'],
     ['animation', 'captions.animationTab'],
     ['sub', 'captions.subLine'],
-  ] as const).filter(([part]) => showTranslation || part !== 'sub');
-  return <div data-cap-keep className="min-h-0 flex-1 overflow-auto p-3">
-    <fieldset disabled={generating} className="min-w-0 space-y-3 disabled:opacity-60">
-      <div className="border-line flex gap-5 border-b">
-        {tabs.map(([part, label]) => <button key={part} type="button" aria-pressed={section === part} onClick={() => setSection(part)}
-          className={`-mb-px border-b-2 pb-2 text-[12px] ${section === part ? 'border-ink text-ink font-medium' : 'text-ink-4 border-transparent hover:text-ink'}`}>
+  ] as const).filter(([part]) => (part === 'script' ? !!script : part === 'animation' ? !templated : showTranslation || part !== 'sub'));
+  return <div data-cap-keep className="flex min-h-0 flex-1 flex-col">
+    <div className="shrink-0 px-3 pt-3">
+      <div className="border-line flex gap-4 overflow-x-auto border-b [scrollbar-width:none]" data-caption-sections>
+        {tabs.map(([part, label]) => <button key={part} type="button" aria-pressed={section === part} data-caption-section={part} onClick={() => setSection(part)}
+          className={`-mb-px shrink-0 whitespace-nowrap border-b-2 pb-2 text-[12px] ${section === part ? 'border-ink text-ink font-medium' : 'text-ink-4 border-transparent hover:text-ink'}`}>
           {t(label)}
         </button>)}
       </div>
+    </div>
+    {script ? <div className={section === 'script' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} data-caption-script>{script}</div> : null}
+    <div className={section === 'script' ? 'hidden' : 'min-h-0 flex-1 overflow-auto p-3'}>
+    <fieldset disabled={generating} className="min-w-0 space-y-3 disabled:opacity-60">
       {section === 'appearance' && <div data-caption-appearance className="space-y-3">
-        <StyleControls key="main" style={main} onPatch={styleCtl.onMainPatch} highlight={animatedCaptionPreset(getCaptionPreset(main.preset), main.animation)} />
-        <PresetGroup title={t('captions.artGroup')} presets={CAPTION_ART_PRESETS} tall current={active ? main.preset : undefined} onPick={pickMain} />
-        <PresetGroup title={t('captions.basicGroup')} presets={CAPTION_STYLE_PRESETS} current={active ? main.preset : undefined} onPick={pickMain} />
+        <CaptionTemplateSection template={main.template} stored={main.templateProps}
+          onApply={(template, templateProps) => onPickPreset(main.preset, { template, templateProps })}
+          onProps={(templateProps) => styleCtl.onTemplateProps?.(templateProps)} />
+        {!templated && <StyleControls key="main" style={main} onPatch={styleCtl.onMainPatch} highlight={animatedCaptionPreset(getCaptionPreset(main.preset), main.animation)} />}
+        <PresetGroup title={t('captions.artGroup')} presets={CAPTION_ART_PRESETS} tall current={active && !templated ? main.preset : undefined} onPick={pickMain} />
+        <PresetGroup title={t('captions.basicGroup')} presets={CAPTION_STYLE_PRESETS} current={active && !templated ? main.preset : undefined} onPick={pickMain} />
       </div>}
       {section === 'animation' && <div data-caption-animation>
         <div className="grid grid-cols-2 gap-2">
@@ -54,7 +70,6 @@ export function CaptionStylePanel({ styleCtl, active, generating, onPickPreset, 
             key={effect.id} type="button" title={t(effect.name)} aria-pressed={animation === effect.id}
             onClick={() => styleCtl.onMainPatch({ animation: effect.id })}
             className={`relative overflow-hidden rounded-lg text-left transition ${animation === effect.id ? 'ring-accent ring-2' : 'hover:ring-ink-4 hover:ring-1'}`}>
-            {/* Drawn and animated by the engine itself, so the card shows exactly what picking it does. */}
             <div className="flex h-[64px] items-center overflow-hidden bg-[#2b2b2e]" data-motion={effect.id}>
               <CaptionMotionSample id={effect.id} style={{ ...main, animation: effect.id }} text={motionSampleText} />
             </div>
@@ -71,6 +86,7 @@ export function CaptionStylePanel({ styleCtl, active, generating, onPickPreset, 
       </div>}
     </fieldset>
     {generating && <p role="status" className="text-ink-4 mt-3 text-[12px]">{t('captions.generatingCaptions')}</p>}
+    </div>
   </div>;
 }
 
@@ -97,26 +113,8 @@ const BG_SWATCHES = ['#101114', '#FFFFFF', '#FF2E4D', '#FFD24D', '#3F6DF6'];
 
 type StylePatch = { scale?: number; emphasis?: string | undefined; color?: string | undefined; bg?: string | null | undefined; bold?: boolean | undefined; font?: string | undefined };
 
-/** Size, weight, colors and font — always open; the preset gallery below sets the rest. */
-/** highlight = the main line's effective preset (appearance + animation); absent on the translation line. */
 function StyleControls({ style, onPatch, highlight }: { style: CaptionStyle; onPatch: (patch: StylePatch) => void; highlight?: CaptionPreset }) {
   const [pop, setPop] = useState<null | 'size'>(null);
-  // Font picker shares the display-text picker (built-ins + common + system fonts via Local Font Access).
-  const [localFonts, setLocalFonts] = useState<LocalFontFamilyOption[]>(cachedLocalFontFamilies);
-  const [fontAccess, setFontAccess] = useState<'idle' | 'loading' | 'loaded' | 'denied' | 'unsupported'>('idle');
-  const requestLocalFonts = async () => {
-    if (!supportsLocalFontAccess()) {
-      setFontAccess('unsupported');
-      return;
-    }
-    setFontAccess('loading');
-    try {
-      setLocalFonts(await loadLocalFontFamilies());
-      setFontAccess('loaded');
-    } catch {
-      setFontAccess('denied');
-    }
-  };
   const fontId: DisplayTextFontId = isDisplayTextFontId(style.font) ? style.font : 'preset';
   const rootRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -132,7 +130,6 @@ function StyleControls({ style, onPatch, highlight }: { style: CaptionStyle; onP
   const effColor = style.color ?? preset.text;
   const effBg = style.bg === null ? null : (style.bg ?? preset.bg ?? null);
   const effBold = style.bold === true;
-  // Size options in real px, mapped back to the preset-relative scale on pick.
   const sizeOpts = [16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 96].filter((px) => {
     const k = px / BASE_CAPTION_FONT_PX;
     return k >= 0.4 && k <= 4;
@@ -145,9 +142,6 @@ function StyleControls({ style, onPatch, highlight }: { style: CaptionStyle; onP
         <div className="min-w-0 flex-1">
           <FontPicker
             value={fontId}
-            localFonts={localFonts}
-            accessState={fontAccess}
-            onLoadMore={() => void requestLocalFonts()}
             onChoose={(font) => onPatch({ font: font === 'preset' ? undefined : font })}
           />
         </div>
@@ -165,7 +159,7 @@ function StyleControls({ style, onPatch, highlight }: { style: CaptionStyle; onP
             <ChevronDown size={11} className="text-ink-4" />
           </button>
           {pop === 'size' && (
-            <div className="border-line bg-panel absolute left-0 top-full z-30 mt-1 max-h-56 w-20 overflow-auto rounded-lg border p-1 shadow-xl">
+            <div className="border-popup-line bg-panel absolute left-0 top-full z-30 mt-1 max-h-56 w-20 overflow-auto rounded-lg border p-1 shadow-xl">
               {sizeOpts.map((px) => (
                 <button
                   key={px}
@@ -211,8 +205,6 @@ function StyleControls({ style, onPatch, highlight }: { style: CaptionStyle; onP
   );
 }
 
-/** "No color" swatch face: transparency checkerboard (same visual language as block previews'
- *  honest ground, scaled to swatch size — screen pixels, block-preview-card convention). */
 const NO_COLOR_CHECKER: CSSProperties = {
   backgroundColor: '#ffffff',
   backgroundImage:
@@ -221,19 +213,14 @@ const NO_COLOR_CHECKER: CSSProperties = {
   backgroundPosition: '0 0,4px 4px',
 };
 
-/** Inline color row: fixed swatches, optional "no plate", and a free custom color. */
 function SwatchRow({ swatches, value, current, none, auto, onPick }: {
   swatches: string[];
-  /** Current override value (undefined = following the preset). */
   value?: string | undefined;
-  /** Effective color, seeds the custom picker. */
   current: string;
   none?: { active: boolean; onPick: () => void };
-  /** "Follow the animation" cell showing the animation's own color. */
   auto?: { color: string; active: boolean; onPick: () => void };
   onPick: (color: string) => void;
 }) {
-  // 20px cells, 4px gaps: 7 cells fit the default 280px dock without wrapping.
   const cell = 'h-5 w-5 shrink-0 rounded border';
   return (
     <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1">

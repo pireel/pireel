@@ -15,8 +15,6 @@ const COMPONENT_PREVIEW_COMP: Composition = {
   shots: [],
 };
 
-/** Kit components are laid out for the box they land in, so they preview on a real canvas in the
- *  box an insert gives them — a full landscape frame stretched every layout and shrank the type. */
 const KIT_PREVIEW_CANVAS = { width: 1080, height: 1920 };
 
 export interface ComponentPreviewSource {
@@ -30,14 +28,11 @@ export interface ComponentPreviewModel {
   comp: Composition;
   block: Block;
   insertProps?: Record<string, unknown>;
-  /** Design-canvas px of the component's own box: previews frame this, not the whole canvas. */
   focus?: { x: number; y: number; w: number; h: number };
 }
 
-/** Normalize native kit components and authored HTML components into one preview contract. */
 export function componentPreviewModel(
   source: ComponentPreviewSource,
-  /** The project composition (lightbox): kit previews take its canvas size, authored ones its look. */
   canvas?: Composition,
 ): ComponentPreviewModel | null {
   if (source.kit) {
@@ -86,12 +81,10 @@ export function componentPreviewModel(
   };
 }
 
-/** Width ÷ height of what a preview shows: the component's box when it has one, else its canvas. */
 export function componentPreviewAspect(model: ComponentPreviewModel): number {
   return model.focus ? model.focus.w / model.focus.h : model.comp.width / model.comp.height;
 }
 
-/** One renderer for every component-library thumbnail and lightbox preview. */
 export function LibraryComponentPreview({
   model,
   width,

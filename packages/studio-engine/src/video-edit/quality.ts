@@ -1,22 +1,10 @@
 import { ALL_FORMATS, BlobSource, Input, VideoSampleSink } from 'mediabunny';
 
-/**
- * Clip quality check + dedup fingerprint. All in-browser, pure algorithm, no
- * model, no extra network.
- *
- * Decodes N frames once and computes: sharpness / black-frame ratio / static-
- * frame degree / perceptual hash (aHash), plus a display thumbnail (middle
- * frame). Replaces a bare extractThumbnails at no extra decode cost.
- */
 
 export interface ClipQuality {
-  /** Mean Laplacian variance; lower = blurrier */
   blurScore: number;
-  /** Fraction of sampled frames that are "near all-black / solid color", 0-1 */
   blackRatio: number;
-  /** Max diff between adjacent sampled frames; lower = more like a static/frozen frame */
   motionScore: number;
-  /** 8×8 average hash, 64 bits 0/1. Compare Hamming distance across clips to dedup */
   aHash: Uint8Array;
 }
 
@@ -26,21 +14,16 @@ export interface ClipAssessment extends ClipQuality {
 }
 
 export interface QualityVerdict {
-  /** Whether it's recommended for use */
   usable: boolean;
-  /** Reason it's unusable (given when usable=false) */
   reason?: 'too_short' | 'black' | 'blurry' | 'frozen';
   label?: string;
 }
 
-const BLUR_MIN = 12; // Laplacian variance below this = blurry (empirical, 320px grayscale)
-const BLACK_LUMA = 24; // frame mean luma below this = black frame
-const BLACK_VAR = 60; // and variance below this (excludes "dark but has content")
-const MOTION_MIN = 1.5; // adjacent-frame diff below this = static frame
+const BLUR_MIN = 12;
+const BLACK_LUMA = 24;
+const BLACK_VAR = 60;
+const MOTION_MIN = 1.5;
 
-/**
- * Sample ~6 frames to assess quality + compute aHash + produce a thumbnail.
- */
 export async function assessClip(
   file: File,
   opts: { samples?: number; size?: number } = {},
@@ -80,7 +63,6 @@ export async function assessClip(
         i++;
         continue;
       }
-      // try/finally: the mid-frame thumb awaits convertToBlob before close — a throw must not leak the sample.
       try {
         sample.draw(ctx, 0, 0, w, h);
         const data = ctx.getImageData(0, 0, w, h).data;
@@ -106,7 +88,6 @@ export async function assessClip(
     }
 
     if (!thumbBlob) {
-      // middle frame didn't decode (very short/corrupt), fall back to whatever's on the canvas
       thumbBlob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.78 });
     }
 
@@ -126,7 +107,6 @@ export async function assessClip(
   }
 }
 
-/** Verdict from thresholds. duration comes from probe. Shorter than minDuration = too short (default 5s). */
 export function judgeQuality(q: ClipQuality, duration: number, minDuration = 5): QualityVerdict {
   if (duration < minDuration) {
     return { usable: false, reason: 'too_short', label: `too short (<${minDuration}s)` };
@@ -137,20 +117,12 @@ export function judgeQuality(q: ClipQuality, duration: number, minDuration = 5):
   return { usable: true };
 }
 
-/** Hamming distance between two aHashes (0-64, smaller = more alike) */
 export function aHashDistance(a: Uint8Array, b: Uint8Array): number {
   let d = 0;
   for (let i = 0; i < 64; i++) if (a[i] !== b[i]) d++;
   return d;
 }
 
-/**
- * Dedup grouping. Only "very high similarity" (distance ≤ threshold) counts as a
- * duplicate; medium similarity (multi-camera, same scene) is kept — multi-angle
- * B-roll is valuable material, don't delete it by mistake.
- *
- * Returns each id → the id it duplicates (first in a group is kept, the rest marked as dupes).
- */
 export function findDuplicates(
   items: Array<{ id: string; aHash: Uint8Array }>,
   threshold = 6,
@@ -165,7 +137,6 @@ export function findDuplicates(
   return dupOf;
 }
 
-// ---- Pixel helpers ----
 
 function toGray(rgba: Uint8ClampedArray, w: number, h: number): Float32Array {
   const out = new Float32Array(w * h);
@@ -184,7 +155,6 @@ function lumaStats(gray: Float32Array): { mean: number; variance: number } {
   return { mean, variance: v / gray.length };
 }
 
-/** Variance after a 3×3 Laplacian convolution — the classic sharpness/focus metric */
 function laplacianVariance(gray: Float32Array, w: number, h: number): number {
   const lap: number[] = [];
   for (let y = 1; y < h - 1; y++) {
@@ -207,7 +177,6 @@ function frameDiff(a: Float32Array, b: Float32Array): number {
   return sum / a.length;
 }
 
-/** 8×8 average hash */
 function averageHash(rgba: Uint8ClampedArray, w: number, h: number): Uint8Array {
   const N = 8;
   const cells = new Float32Array(N * N);

@@ -1,14 +1,5 @@
-import { V3_STRICT_INPUT_SCHEMAS, V3_TOOL_SCHEMAS } from '@pireel/studio-engine/agent-surface-v3/schemas';
+import { V3_TOOL_SCHEMAS } from '@pireel/studio-engine/agent-surface-v3/schemas';
 
-/**
- * Context-free input validation against the published tool schemas, run by the server before a
- * call is handed to the live tab. The adapter's own checks run wherever the call executes — for
- * document edits that is the browser, whose bundle is only as new as the page load — so a value
- * the schema already forbids (an effect not in the enum, an object where a [from, to] pair is
- * expected) must be refused here, with the same receipt shape, regardless of which code the tab is
- * running. Only what the schema states is checked: types, enums, required fields and fixed-length
- * pairs. Bounds, ids and anything that needs the document stay with the adapter.
- */
 
 export interface V3InputProblem {
   status: 'error';
@@ -50,8 +41,6 @@ function check(schema: Schema, value: unknown, path: string): V3InputProblem | n
     const branches = schema.anyOf as Schema[];
     const found = branches.map((branch) => check(branch, value, path));
     if (found.some((entry) => entry === null)) return null;
-    // The one branch of the value's own kind names the real problem (a row's stray field), not just
-    // that the value fits none of them.
     const kind = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
     const same = branches.flatMap((branch, index) => branch.type === kind || kind === 'number' && branch.type === 'integer' ? [index] : []);
     return same.length === 1 ? found[same[0]!]! : problem('invalid_value', path, schema, value);
@@ -92,7 +81,7 @@ function check(schema: Schema, value: unknown, path: string): V3InputProblem | n
     }
     case 'string':
       if (typeof value !== 'string') return problem('invalid_value', path, schema, value);
-      if (Array.isArray(schema.enum) && !(schema.enum as string[]).includes(value)) return problem('invalid_value', path, schema, value);
+      if (Array.isArray(schema.enum) && !(schema.enum as string[]).includes(value) && !(Array.isArray(schema.legacyEnum) && (schema.legacyEnum as string[]).includes(value))) return problem('invalid_value', path, schema, value);
       return null;
     case 'integer':
       return typeof value === 'number' && Number.isInteger(value) ? null : problem('invalid_value', path, schema, value);
@@ -105,12 +94,10 @@ function check(schema: Schema, value: unknown, path: string): V3InputProblem | n
   }
 }
 
-/** Null when the input fits the tool's schema; unknown tools pass, unknown fields are refused. A
- * refused field the tool's redirect table knows gets the fix naming the tool it belongs to. */
 export function validateV3Input(tool: string, args: Record<string, unknown>): V3InputProblem | null {
   const entry = V3_TOOL_SCHEMAS[tool];
   if (!entry) return null;
-  const found = check((V3_STRICT_INPUT_SCHEMAS[tool] ?? entry.inputSchema) as Schema, args ?? {}, '');
+  const found = check(entry.inputSchema as Schema, args ?? {}, '');
   if (found?.error === 'unknown_field' && entry.redirects) {
     const key = found.path.split('.').pop() ?? '';
     const redirect = entry.redirects[key];

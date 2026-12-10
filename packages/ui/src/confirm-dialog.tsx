@@ -10,18 +10,13 @@ interface Props {
   description?: React.ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
-  /** 'danger' tints the confirm button red — use for destructive actions. */
   tone?: 'default' | 'danger';
+  secondaryLabel?: string;
   onCancel: () => void;
   onConfirm: () => void;
+  onSecondary?: () => void;
 }
 
-/**
- * Minimal confirm modal — single primary action plus cancel. Clicking the
- * backdrop or pressing Escape cancels. Focus trap is intentionally simple
- * (autofocus the confirm button) since the only interactive elements are
- * two buttons plus the backdrop.
- */
 export function ConfirmDialog({
   open,
   title,
@@ -29,8 +24,10 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   tone = 'default',
+  secondaryLabel,
   onCancel,
   onConfirm,
+  onSecondary,
 }: Props) {
   const messages = useUiI18n();
   useEffect(() => {
@@ -51,14 +48,12 @@ export function ConfirmDialog({
   if (!open) return null;
 
   return (
-    // pointer-events-auto: a modal dialog still open underneath turns pointer events off on the
-    // page, and the confirm (outside it) must stay clickable.
     <div
       className="pointer-events-auto fixed inset-0 z-[100] flex items-center justify-center bg-black/40"
       onClick={onCancel}
     >
       <div
-        className="border-line bg-panel min-w-[320px] max-w-[420px] rounded-lg border p-5 shadow-[var(--shadow-lg)]"
+        className="border-popup-line bg-panel min-w-[320px] max-w-[420px] rounded-lg border p-5 shadow-[var(--shadow-lg)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="text-ink text-[15px] font-bold tracking-tight">{title}</div>
@@ -69,6 +64,11 @@ export function ConfirmDialog({
           <Button size="sm" onClick={onCancel}>
             {cancelLabel ?? messages.cancel}
           </Button>
+          {secondaryLabel && onSecondary && (
+            <Button size="sm" onClick={onSecondary}>
+              {secondaryLabel}
+            </Button>
+          )}
           <Button
             size="sm"
             variant={tone === 'danger' ? 'accent' : 'primary'}

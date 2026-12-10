@@ -1,14 +1,4 @@
 import { introducedFindings } from './timeline-audit';
-/**
- * Agent tools for video-level templates (look.ts):
- *  - set_look: write the output's look — its visual system and parametric pieces;
- *  - place_graphics: place instances of the look's pieces (props + box + time, optionally anchored
- *    to a spoken word so they follow later cuts);
- *  - set_confirm_list: hand the creator what they must confirm (unverified facts, music, voice).
- *
- * Document-only: they return the next document like every other v3 edit, so the tab, the offline
- * executor and server replay run them the same way.
- */
 
 import { fail, freeGraphicsStackOrder, mutation, string, uniqueId, type AgentTimelineOutcome } from '@pireel/studio-engine/agent-timeline';
 import { blockId, type Block } from '@pireel/studio-engine/composition-core';
@@ -27,7 +17,6 @@ type Input = Record<string, unknown>;
 
 const isFrame = (value: unknown, min = 0) => Number.isInteger(value) && (value as number) >= min;
 
-/** A short, stable id for a new look: derived from its content, so replaying the same call yields the same id. */
 function lookIdFor(value: Input): string {
   const text = JSON.stringify(value);
   let hash = 2166136261;
@@ -35,7 +24,6 @@ function lookIdFor(value: Input): string {
   return `look-${(hash >>> 0).toString(36)}`;
 }
 
-/** The first list-row field of a props schema that a tool call cannot carry. */
 function listFieldOutsideRows(schema: unknown): { prop: string; field: string } | undefined {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return undefined;
   const record = schema as Input;
@@ -49,7 +37,6 @@ function listFieldOutsideRows(schema: unknown): { prop: string; field: string } 
   return undefined;
 }
 
-/** The class names a stylesheet has rules for (read from its selectors, not from values). */
 export function styledClassNames(css: string): Set<string> {
   const out = new Set<string>();
   const bare = css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -60,7 +47,6 @@ export function styledClassNames(css: string): Set<string> {
   return out;
 }
 
-/** The class names a piece's markup wears (literal ones; a class built from a prop is not listed). */
 export function pieceClassNames(pieceSource: string): Set<string> {
   const out = new Set<string>();
   for (const attribute of pieceSource.matchAll(/class=\\?["']([^"'\\]*)/g)) {
@@ -69,13 +55,6 @@ export function pieceClassNames(pieceSource: string): Set<string> {
   return out;
 }
 
-/**
- * What a refused set_look tells the model to do next: nothing of the call was kept. In a real edit a
- * look arrived with its full stylesheet and one faulty piece; the refusal asked for "only those
- * pieces again", the model sent that piece alone, and the stylesheet of the refused call (2,277
- * characters, over the 297 of the look it had) was never sent again: every graphic of the video
- * rendered as bare white text.
- */
 export function refusedLookFix(input: Input): string {
   const raw = input.look && typeof input.look === 'object' && !Array.isArray(input.look) ? (input.look as Input) : {};
   const sent = [typeof raw.css === 'string' ? 'css' : '', Array.isArray(raw.pieces) && raw.pieces.length ? 'pieces' : '', raw.fonts !== undefined ? 'fonts' : '', raw.notes !== undefined ? 'notes' : ''].filter(Boolean);
@@ -88,7 +67,6 @@ export function setLookV3(document: EditorDocumentV2, input: Input): AgentTimeli
   const previous = document.appearance.look;
   if (!previous && typeof raw.css !== 'string') return fail('missing_field', { path: 'look.css', fix: 'The first look needs its stylesheet: pass look.css with the pieces.' });
   const removed = Array.isArray(raw.removePieces) ? raw.removePieces.filter((id): id is string => typeof id === 'string') : [];
-  // Pieces arrive as a list (the tool contract has no free-form maps); stored keyed by id.
   let pieces = raw.pieces;
   if (pieces === undefined && previous) pieces = [];
   if (Array.isArray(pieces)) {
@@ -103,13 +81,10 @@ export function setLookV3(document: EditorDocumentV2, input: Input): AgentTimeli
           return fail('invalid_value', { path: `look.pieces[${index}].propsSchema`, fix: 'propsSchema is a JSON object string, e.g. {"title":{"type":"string"}}.' });
         }
       }
-      // A list field no tool call can fill would leave the piece unplaceable: refuse it while the look is written.
       const stray = listFieldOutsideRows(propsSchema);
       if (stray) return fail('invalid_value', { path: `look.pieces[${index}].propsSchema.${stray.prop}.items.properties.${stray.field}`, fix: `List rows carry only ${COMPONENT_ROW_FIELDS.join(', ')}; carry ${stray.field} in one of them.` });
       keyed[id] = { label: piece.label, source: piece.source, ...(propsSchema && typeof propsSchema === 'object' ? { propsSchema } : {}) };
     }
-    // An existing look is updated in place: the pieces sent replace those ids, the rest stay, and
-    // css, fonts and notes keep their values unless sent.
     pieces = previous
       ? { ...Object.fromEntries(Object.entries(previous.pieces).filter(([id]) => !removed.includes(id))), ...keyed }
       : keyed;
@@ -121,10 +96,6 @@ export function setLookV3(document: EditorDocumentV2, input: Input): AgentTimeli
       ...(raw.fonts !== undefined ? { fonts: raw.fonts } : previous.fonts ? { fonts: previous.fonts } : {}),
     }
     : { css: raw.css, ...(raw.notes !== undefined ? { notes: raw.notes } : {}), ...(raw.fonts !== undefined ? { fonts: raw.fonts } : {}) };
-  // Pieces are merged by id, but css is the whole stylesheet: a call that sends only the rules it
-  // wants to change would strip every other piece bare (white text, no panel, no marker), and the
-  // instances already on the timeline with it. Refuse a stylesheet that drops the rules of classes
-  // the pieces still wear; the complete stylesheet is what changes a look.
   if (previous && typeof raw.css === 'string' && pieces && typeof pieces === 'object') {
     const before = styledClassNames(previous.css);
     const after = styledClassNames(raw.css);
@@ -154,7 +125,6 @@ export function setLookV3(document: EditorDocumentV2, input: Input): AgentTimeli
   if (syntaxIssues.length) return fail('invalid_look', { issues: syntaxIssues, fix: `Correct the JavaScript syntax. ${nothingSaved}` });
   const patched = patchEditorAppearance(document, { look });
   if (!patched.ok) return fail(patched.error?.message ?? 'look was not applied');
-  // Instances of pieces the new look no longer has would render empty: name them.
   const orphaned = document.timeline.tracks.flatMap((track) => track.clips.flatMap((clip) => {
     if (clip.kind !== 'graphic' || !clip.block.templateId.startsWith(LOOK_TEMPLATE_PREFIX)) return [];
     return look.pieces[clip.block.templateId.slice(LOOK_TEMPLATE_PREFIX.length)] ? [] : [clip.id];
@@ -167,7 +137,6 @@ export function setLookV3(document: EditorDocumentV2, input: Input): AgentTimeli
   });
 }
 
-/** Pieces most of whose classes the stylesheet has no rule for: they would render as bare text. */
 function unstyledPieces(look: { css: string; pieces: Record<string, { source: string }> }): { unstyled?: Record<string, string[]>; unstyledNote?: string } {
   const styled = styledClassNames(look.css);
   const bare: Record<string, string[]> = {};
@@ -181,7 +150,6 @@ function unstyledPieces(look: { css: string; pieces: Record<string, { source: st
     : {};
 }
 
-/** A word in a transcript the instance should follow through later cuts. */
 function wordAnchor(document: EditorDocumentV2, raw: unknown, path: string): TimelineAnchor | AgentTimelineOutcome {
   const value = raw && typeof raw === 'object' ? (raw as Input) : {};
   const assetId = string(value.assetId);
@@ -199,24 +167,15 @@ function wordAnchor(document: EditorDocumentV2, raw: unknown, path: string): Tim
   return { type: 'word', assetId, segmentIndex, wordIndex, offsetFrames };
 }
 
-/** How long an instance stays after the last of its words when no length is given. */
 const HOLD_AFTER_WORDS_SEC = 0.8;
 
 interface SpokenPlacement {
   anchor: TimelineAnchor;
   startFrame: number;
-  /** Where the last of the words ends. */
   endFrame: number;
-  /** The words as the piece receives them: seconds from the instance start. */
   words: { text: string; start: number; end: number }[];
 }
 
-/**
- * The spoken words an instance lands on, named the way set_captions highlights names words: a
- * transcript row and the exact words copied from it. Resolved to where those words play now, so
- * the caller does no arithmetic between source seconds and timeline frames (rows are timed in
- * source seconds, which stop matching the timeline at the first cut).
- */
 function spokenPlacement(
   document: EditorDocumentV2,
   raw: unknown,
@@ -239,7 +198,6 @@ function spokenPlacement(
   if (!found) {
     return fail('invalid_value', { path: `${path}.text`, value: text, fix: `"${text}" is not in row ${index}: ${JSON.stringify(segment.captionText ?? segment.text)}. Copy the words exactly from that row.` });
   }
-  // Every occurrence in the row comes back together: take the first one the cut still plays.
   const runs: number[][] = [];
   for (const wordIndex of found) {
     const last = runs[runs.length - 1];
@@ -265,7 +223,6 @@ function spokenPlacement(
   return fail('words_not_playing', { path, value: text, fix: `Row ${index} holds "${text}", but the cut no longer plays those words. Quote words that still play (get_transcript shows what each row keeps), or restore them first.` });
 }
 
-/** Where the picture and sound end: a graphic that starts after it would never be seen. */
 function contentEndFrame(document: EditorDocumentV2): number {
   return Math.max(0, ...document.timeline.tracks.flatMap((track) => track.clips.flatMap((clip) => (
     clip.kind === 'narrative' || clip.kind === 'media' || clip.kind === 'audio' ? [clip.startFrame + clip.durationFrames] : []
@@ -292,7 +249,6 @@ export function placeGraphicsV3(document: EditorDocumentV2, input: Input): Agent
     if (!pieceId || !look.pieces[pieceId]) {
       return fail('unknown_id', { path: `${path}.pieceId`, value: pieceId, fix: `Pieces in the current look: ${Object.keys(look.pieces).join(', ')}.` });
     }
-    // Named by its words, the program finds where they play; a frame is for a moment nobody speaks.
     const spoken = item.on === undefined ? null : spokenPlacement(next, item.on, `${path}.on`, framesOf);
     if (spoken && 'ok' in spoken) return spoken;
     if (!spoken && !isFrame(item.startFrame)) {
@@ -312,7 +268,6 @@ export function placeGraphicsV3(document: EditorDocumentV2, input: Input): Agent
     if (![box.x, box.y, box.w, box.h].every(Number.isFinite) || box.w <= 0 || box.h <= 0) {
       return fail('invalid_value', { path: `${path}.box`, fix: 'box is { x, y, w, h } in canvas units (0–1); omit it for the full frame.' });
     }
-    // Props arrive as [{ key, value }] (the same shape set_clip_properties takes); a plain object is accepted too.
     const props: Input = Array.isArray(item.props)
       ? Object.fromEntries((item.props as Input[]).flatMap((row) => (row && typeof row.key === 'string' ? [[row.key, row.value]] : [])))
       : item.props && typeof item.props === 'object' ? (item.props as Input) : {};
@@ -360,8 +315,6 @@ export function placeGraphicsV3(document: EditorDocumentV2, input: Input): Agent
     clipIds.push(id);
     placed.push({ clipId: id, frames: [startFrame, startFrame + durationFrames], ...(spoken ? { on: spoken.words.map((word) => word.text).join('') } : {}) });
   }
-  // A graphic placed again where the same one already shows (a retried or resumed run) would sit
-  // on screen twice. The first stays; the call is told how to change it.
   const doubled = introducedFindings(document, next, ['graphic-duplicate']);
   if (doubled.length) {
     return fail('graphic_already_placed', {
@@ -386,7 +339,6 @@ export function setConfirmListV3(document: EditorDocumentV2, input: Input): Agen
     if (!text) return fail('missing_field', { path: `items[${index}].text`, fix: 'What the creator should confirm, in their language.' });
     if (!HANDOFF_KINDS.has(kind)) return fail('invalid_value', { path: `items[${index}].kind`, value: kind, fix: 'fact, music or voice.' });
     const id = string(row.id) ?? `confirm-${index + 1}`;
-    // An item the creator already answered keeps its answer when the agent rewrites the list.
     const kept = previous.get(id);
     items.push({
       id,

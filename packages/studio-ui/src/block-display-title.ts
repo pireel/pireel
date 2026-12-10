@@ -1,11 +1,3 @@
-/**
- * Human-facing block titles for chat receipts and references.
- *
- * Persisted `Block.label` is an authoring hint and older generated blocks often store a
- * style description there ("theme + shape"). UI titles should instead describe what the
- * viewer can read. This extractor is deliberately schema-agnostic so adding another kit
- * component does not require another title switch statement.
- */
 
 import { kitComponents } from '@pireel/studio-engine/kit-templates';
 import { type Block, blockKind, getTemplate } from '@pireel/studio-engine/composition';
@@ -50,7 +42,6 @@ function keyPriority(key: string): number {
   return 5;
 }
 
-/** Collect meaningful copy from arbitrary JSON props/slots. Presentation controls are ignored. */
 function structuredText(value: unknown): string[] {
   const found: { text: string; priority: number; order: number }[] = [];
   let order = 0;
@@ -81,7 +72,6 @@ function structuredText(value: unknown): string[] {
   });
 }
 
-/** Extract visible copy from generated markup without needing DOMParser (keeps tests/server rendering deterministic). */
 function htmlText(html: string): string[] {
   const plain = decodeHtmlEntities(
     html
@@ -93,8 +83,6 @@ function htmlText(html: string): string[] {
   return plain.split(/\s*·\s*/).map(compact).filter((text) => !!usefulText(text));
 }
 
-/** A registered component's words: only its content-group properties (style, surface, layout and
- *  motion values are settings, not what it says). */
 function kitContentProps(componentId: string, props: unknown): unknown {
   const schema = (kitComponents as Record<string, { jsonSchema?: { properties?: Record<string, { 'x-group'?: string }> } }>)[componentId]?.jsonSchema?.properties;
   if (!schema || !props || typeof props !== 'object') return props;
@@ -108,12 +96,10 @@ export function blockContentTitle(block: Block): string | null {
     ? htmlText(slots.innerHtml)
     : structuredText(block.templateId.startsWith('kit:')
       ? kitContentProps(block.templateId.slice(4), slots.props)
-      // A look instance says what its props say; its other slots are bookkeeping (look id, words).
       : block.templateId.startsWith('look:') ? slots.props : slots);
   return pieces.length ? shorten(pieces.slice(0, 4).join(' · ')) : null;
 }
 
-/** Content first; if a block has no readable copy, fall back to its semantic template role, never its style-description label. */
 export function blockDisplayTitle(block: Block): string {
   const content = blockContentTitle(block);
   if (content) return content;

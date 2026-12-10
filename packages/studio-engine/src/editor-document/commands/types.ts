@@ -10,8 +10,8 @@ import type {
   GraphicBlockPayload,
   AudioClipProperties,
   AudioTimelineClip,
-  ClipPipLayout,
   GraphicTimelineClip,
+  MediaTimelineClip,
   NarrativeTimelineClip,
   NarrativeProperties,
   MediaVideoProperties,
@@ -19,7 +19,8 @@ import type {
   TimelineClipId,
   TrackId,
 } from '../types';
-import type { AtomicMediaFraming, CaptionStyle, ShotFilter, ShotFramingPatch } from '../../composition-core';
+import type { CaptionStyle, ShotFilter } from '../../composition-core';
+import type { ClipPlacement, PictureRect, PlacementKey } from '../../placement';
 
 export interface ShotAudioPatch {
   volumeDb?: number;
@@ -29,12 +30,10 @@ export interface ShotAudioPatch {
 }
 
 export interface NarrativeClipPatch {
-  /** Sparse semantic shot fields such as transitions, matte and treatment metadata. */
   properties?: Partial<NarrativeProperties>;
-  framing?: ShotFramingPatch;
-  /** Stable overlay identity occupying the framing vacancy; null deliberately clears the link. */
+  placement?: ClipPlacement;
+  placementKeys?: PlacementKey[] | null;
   partnerBlockId?: TimelineClipId | null;
-  /** `null` and an all-neutral filter both remove the persisted grade. */
   filter?: ShotFilter | null;
   audio?: ShotAudioPatch;
 }
@@ -52,11 +51,9 @@ export interface InsertTrackInput {
   muted?: boolean;
   hidden?: boolean;
   locked?: boolean;
-  /** New tracks follow ripple edits by default, matching ordinary NLE sync-lock behaviour. */
   syncLocked?: boolean;
   stackOrder?: number;
   clips?: TimelineClip[];
-  /** Keep the lane through commits while it holds no clips. */
   keepEmpty?: boolean;
 }
 
@@ -66,26 +63,16 @@ export type TrackPatch = Partial<Pick<EditorTrack,
 
 export interface ClipPatch {
   enabled?: boolean;
-  /** Source-clock trim boundaries for video narrative/media clips. Duration/ripple is coordinated by the caller. */
   sourceInSec?: number;
   sourceOutSec?: number;
-  /** Visual media fill policy; valid only for media clips. */
-  fit?: 'contain' | 'cover';
-  /** Canvas-relative placement. x/y may be outside 0..1 and w/h may exceed 1. */
-  box?: { x: number; y: number; w: number; h: number };
-  /** Canonical layer-space transform/crop. null returns the clip to identity/legacy fallback. */
-  mediaFraming?: AtomicMediaFraming | null;
-  /** Full video-clip settings replacement. `null` clears settings back to neutral defaults. */
+  box?: PictureRect;
+  crop?: PictureRect | null;
+  radius?: number | null;
   video?: MediaVideoProperties | null;
-  anchorX?: number;
-  anchorY?: number;
+  filter?: ShotFilter | null;
   opacity?: number;
-  keyframes?: {
-    box?: Array<{ frame: number; x: number; y: number; w: number; h: number }>;
-    opacity?: Array<{ frame: number; value: number }>;
-  } | null;
-  /** A picture-in-picture layout with the speaker; null clears it. A box or keyframes patch clears it too. */
-  pipLayout?: ClipPipLayout | null;
+  keyframes?: MediaTimelineClip['keyframes'] | null;
+  placementKeys?: PlacementKey[] | null;
 }
 
 export type CanvasPatch = Pick<EditorDocumentV2['canvas'], 'width' | 'height'>;
@@ -101,7 +88,6 @@ export interface OverlayClipPatchUpdate {
   patch: OverlayClipPatch;
 }
 
-/** Fully resolved audio state. Replacing properties lets normalized defaults remove stale fields. */
 export interface AudioTimelineClipPatch {
   startFrame: number;
   durationFrames: number;
@@ -163,7 +149,6 @@ export type EditorCommand =
     clip: Omit<NarrativeTimelineClip, 'startFrame'>;
     asset?: EditorMediaAsset;
     mode?: 'ripple' | 'overwrite';
-    /** Director scene that owns this inserted interval; inferred by placement when omitted. */
     sceneId?: string;
   }
   | { type: 'narrative.reorder'; clipIds: TimelineClipId[] }
@@ -175,11 +160,9 @@ export type EditorCommand =
     type: 'clips.insert';
     trackId: TrackId;
     atFrame: number;
-    /** Offsets are relative to atFrame, allowing compound same-lane inserts to stay atomic. */
     clips: TimelineClipPlacement[];
     mode: 'overwrite' | 'ripple';
     includeLinked?: boolean;
-    /** Director scene that owns the inserted visual interval; inferred from overlap when omitted. */
     sceneId?: string;
   }
   | {
@@ -188,9 +171,7 @@ export type EditorCommand =
     startFrame: number;
     endFrame: number;
     mode: 'lift' | 'ripple';
-    /** Linked partners are an editing invariant by default, but callers may explicitly unlink an operation. */
     includeLinked?: boolean;
-    /** Empty lanes are retained by default so the user's track layout remains stable. */
     pruneEmptyTracks?: boolean;
   }
   | {
@@ -198,7 +179,6 @@ export type EditorCommand =
     trackId: TrackId;
     clipId: TimelineClipId;
     atFrame: number;
-    /** Linked partners split at the same timeline frame by default. */
     includeLinked?: boolean;
   }
   | { type: 'narrative.patch'; updates: NarrativeClipPatchUpdate[] };
@@ -214,7 +194,6 @@ export type EditorCommandErrorCode =
   | 'invalid-track-role'
   | 'primary-track-required'
   | 'track-locked'
-  /** A document patch made against a document this host does not hold. */
   | 'stale-base';
 
 export interface EditorCommandError {
@@ -222,7 +201,6 @@ export interface EditorCommandError {
   message: string;
   path?: string;
   trackIds?: TrackId[];
-  /** Structured detail from the failing tool (a fix, unknown ids, conflicts) for the caller's receipt. */
   details?: unknown;
 }
 

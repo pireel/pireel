@@ -11,7 +11,7 @@ describe('content signature', () => {
     expect(sigA).toMatch(/^pireel2:[0-9a-f]{32}:10$/);
     expect(sigSize(sigA)).toBe(10);
     expect(fileNameFromSig(sigA)).toBe('');
-    expect(fileSig(a)).toBe(sigA); // remembered on the File
+    expect(fileSig(a)).toBe(sigA);
   });
 
   it('separates files that differ only in the middle of a large body', async () => {

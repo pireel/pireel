@@ -1,11 +1,5 @@
 'use client';
 
-/**
- * Slip two-up over the preview stage: while a slip drag is active, show the slid window's NEW
- * first and last frame side by side. Frames are plain <video> elements seeked to the target
- * times — rapid currentTime writes re-target the in-flight seek, so pointer-speed updates
- * coalesce natively; no per-move extraction pipeline. Display only, never interactive.
- */
 
 import { useEffect, useRef } from 'react';
 import { t } from './i18n';
@@ -29,7 +23,6 @@ export function SlipTwoUpOverlay({
   const endRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
     seekTo(startRef.current, startSec + 0.01);
-    // Nudge inside the window so "last frame" never samples the first frame of the next cut.
     seekTo(endRef.current, endSec - 0.05);
   }, [startSec, endSec]);
   const pane = (

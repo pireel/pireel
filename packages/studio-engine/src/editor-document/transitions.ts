@@ -2,11 +2,6 @@ import { CUT_TRANSITION_EFFECTS, MAX_TRANSITION_SEC, type CutTransitionEffect, t
 import { primaryNarrativeTrack } from './create';
 import type { EditorDocumentV2, NarrativeTimelineClip, TimelineTransition } from './types';
 
-/**
- * Transitions are free items on their own lane, placed by time. These helpers keep them in step
- * with ripple edits (the lane is sync-locked with the spine) and migrate the older model, where a
- * transition hung on the incoming spine clip as `properties.transIn`.
- */
 
 export const DEFAULT_TRANSITION_SEC = 0.6;
 
@@ -20,7 +15,6 @@ export const sortTransitions = (list: readonly TimelineTransition[]) =>
 
 export const maxTransitionFrames = (fps: number) => Math.round(MAX_TRANSITION_SEC * fps);
 
-/** Where a new transition starts: at the playhead, or right after any transitions already there. */
 export function transitionSlotAt(list: readonly TimelineTransition[], atFrame: number): number {
   let start = Math.max(0, atFrame);
   for (const transition of sortTransitions(list)) {
@@ -29,8 +23,6 @@ export function transitionSlotAt(list: readonly TimelineTransition[], atFrame: n
   return start;
 }
 
-/** A cut on the story spine: two enabled primary-lane clips meeting at `frame` (the rule
- *  `transitionWindows` hands over at). `from`/`to` bound the two clips, so a window stays on them. */
 export interface SpineCut {
   frame: number;
   from: number;
@@ -52,7 +44,6 @@ export function spineCuts(document: EditorDocumentV2): SpineCut[] {
   return cuts;
 }
 
-/** The spine cut a transition hands over at: strictly inside it, the one nearest its middle. */
 export function transitionCut(cuts: readonly SpineCut[], transition: TimelineTransition): SpineCut | null {
   const middle = transition.startFrame + transition.durationFrames / 2;
   return cuts
@@ -62,12 +53,9 @@ export function transitionCut(cuts: readonly SpineCut[], transition: TimelineTra
 
 export type TransitionAtCut =
   | { kind: 'insert'; startFrame: number; durationFrames: number }
-  /** `timing` is set when the one already there only touched the cut and gets re-centred on it. */
   | { kind: 'replace'; id: string; timing?: { startFrame: number; durationFrames: number } }
   | { kind: 'none'; reason: 'no-cut' | 'no-room' };
 
-/** Where a transition picked at `atFrame` goes: centred on the spine cut nearest to it, clamped to
- *  the two clips and the neighbouring transitions. A transition already on that cut is replaced. */
 export function transitionAtNearestCut(document: EditorDocumentV2, atFrame: number, wantedFrames = Math.round(DEFAULT_TRANSITION_SEC * document.canvas.fps)): TransitionAtCut {
   const cut = spineCuts(document).reduce<SpineCut | null>(
     (best, candidate) => (!best || Math.abs(candidate.frame - atFrame) < Math.abs(best.frame - atFrame) ? candidate : best),
@@ -94,33 +82,32 @@ export function transitionAtNearestCut(document: EditorDocumentV2, atFrame: numb
   return timing ? { kind: 'insert', ...timing } : { kind: 'none', reason: 'no-room' };
 }
 
-/** Ripple removal of [start, end): later items move up, items inside are dropped, straddlers shrink. */
 export function transitionsAfterRangeRemoval(list: readonly TimelineTransition[], startFrame: number, endFrame: number): TimelineTransition[] {
-  const gap = endFrame - startFrame;
+  if (!Number.isFinite(startFrame) || !Number.isFinite(endFrame) || endFrame <= startFrame) return [...list];
+  const lo = Math.max(0, startFrame);
+  const hi = Math.max(lo, endFrame);
+  if (hi <= lo) return [...list];
+  const gap = hi - lo;
   return list.flatMap((transition) => {
     const end = transitionEnd(transition);
-    if (end <= startFrame) return [transition];
-    if (transition.startFrame >= endFrame) return [{ ...transition, startFrame: transition.startFrame - gap }];
-    const kept = Math.max(0, startFrame - transition.startFrame) + Math.max(0, end - endFrame);
+    if (end <= lo) return [transition];
+    if (transition.startFrame >= hi) return [{ ...transition, startFrame: Math.max(0, transition.startFrame - gap) }];
+    const kept = Math.max(0, lo - transition.startFrame) + Math.max(0, end - hi);
     if (kept <= 0) return [];
-    return [{ ...transition, startFrame: Math.min(transition.startFrame, startFrame), durationFrames: kept }];
+    return [{ ...transition, startFrame: Math.max(0, Math.min(transition.startFrame, lo)), durationFrames: kept }];
   });
 }
 
-/** Ripple insertion of `spanFrames` at `atFrame`: items starting at or after it move later. */
 export function transitionsAfterInsertion(list: readonly TimelineTransition[], atFrame: number, spanFrames: number): TimelineTransition[] {
-  if (!spanFrames) return [...list];
-  return list.map((transition) => (transition.startFrame >= atFrame ? { ...transition, startFrame: transition.startFrame + spanFrames } : transition));
+  if (!Number.isFinite(atFrame) || !Number.isFinite(spanFrames) || !spanFrames) return [...list];
+  return list.map((transition) => (transition.startFrame >= atFrame ? { ...transition, startFrame: Math.max(0, transition.startFrame + spanFrames) } : transition));
 }
 
-/** A ripple retime changes the timeline length from `fromFrame` by `deltaFrames` (negative = shorter). */
 export function transitionsAfterRetime(list: readonly TimelineTransition[], fromFrame: number, deltaFrames: number): TimelineTransition[] {
   if (deltaFrames < 0) return transitionsAfterRangeRemoval(list, fromFrame + deltaFrames, fromFrame);
   return transitionsAfterInsertion(list, fromFrame, deltaFrames);
 }
 
-/** Older documents: a spine clip's `properties.transIn` becomes a lane item centred on the cut it
- *  followed (same place and length as it played). The clip property is removed. */
 export function withMigratedTransitions(document: EditorDocumentV2): EditorDocumentV2 {
   const fps = document.canvas.fps;
   const migrated: TimelineTransition[] = [];
@@ -136,10 +123,16 @@ export function withMigratedTransitions(document: EditorDocumentV2): EditorDocum
       const previous = index > 0 ? ordered[index - 1] : undefined;
       const adjacent = previous && previous.id === transIn.prevId && previous.startFrame + previous.durationFrames === clip.startFrame;
       if (adjacent && isTransitionEffect(transIn.effect)) {
+        const durSec = Number.isFinite(transIn.durationSec) && transIn.durationSec > 0
+          ? Math.min(MAX_TRANSITION_SEC, transIn.durationSec)
+          : DEFAULT_TRANSITION_SEC;
+        const nextClip = ordered[index + 1];
+        const nextHasTrans = nextClip?.kind === 'narrative' && !!nextClip.properties.transIn && nextClip.properties.transIn.prevId === clip.id;
+        const maxRight = nextHasTrans && clip.durationFrames >= 2 ? Math.floor(clip.durationFrames / 2) : clip.durationFrames;
         const half = Math.max(1, Math.min(
-          Math.round((Math.min(MAX_TRANSITION_SEC, transIn.durationSec) / 2) * fps),
+          Math.round((durSec / 2) * fps),
           previous.durationFrames,
-          clip.durationFrames,
+          maxRight,
         ));
         migrated.push({
           id: `transition_${clip.id}`,
@@ -156,8 +149,13 @@ export function withMigratedTransitions(document: EditorDocumentV2): EditorDocum
   if (!changed) return document;
   const existing = document.timeline.transitions ?? [];
   const known = new Set(existing.map((transition) => transition.id));
+  const accepted: TimelineTransition[] = sortTransitions(existing);
+  for (const candidate of sortTransitions(migrated.filter((transition) => !known.has(transition.id)))) {
+    const overlaps = accepted.some((other) => other.startFrame < transitionEnd(candidate) && candidate.startFrame < transitionEnd(other));
+    if (!overlaps) accepted.push(candidate);
+  }
   return {
     ...document,
-    timeline: { ...document.timeline, tracks, transitions: sortTransitions([...existing, ...migrated.filter((transition) => !known.has(transition.id))]) },
+    timeline: { ...document.timeline, tracks, transitions: sortTransitions(accepted) },
   };
 }

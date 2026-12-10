@@ -1,5 +1,3 @@
-/** The "other fragments in this video" list the component generator reads, so a new or edited
- *  Motion Graphic can differ from its neighbours instead of repeating the same staging. */
 
 import type { Block } from './composition-core';
 
@@ -22,11 +20,6 @@ function visibleText(block: Block): string {
   return text.length > TEXT_CHARS ? `${text.slice(0, TEXT_CHARS)}…` : text;
 }
 
-/**
- * Motion Graphics of the composition in play order, each as one line, with «THIS» on the fragment
- * being made. `target` is the block being edited, or the start time of a new one. Only the
- * nearest fragments are listed. Empty when there is nothing to compare against.
- */
 export function motionGraphicNeighbors(blocks: readonly Block[], target: { blockId: string } | { atSec: number }): string[] {
   const graphics = blocks.filter(isMotionGraphic).slice().sort((a, b) => a.startSec - b.startSec);
   const lines = graphics.map((block) => ({

@@ -1,8 +1,3 @@
-/**
- * Arms a mount-time side effect only after the current render/effect cascade has
- * settled. Re-scheduling cancels the previous timer, which also makes this safe
- * under React Strict Mode's setup-cleanup-setup probe.
- */
 export class DeferredActivation {
   private armed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;

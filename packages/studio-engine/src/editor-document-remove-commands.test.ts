@@ -10,7 +10,7 @@ import {
 function narrative(id: string, startFrame: number, linkGroupId?: string): NarrativeTimelineClip {
   return {
     id, kind: 'narrative', assetId: 'video', startFrame, durationFrames: 60,
-    sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' }, enabled: true,
+    sourceInSec: 0, sourceOutSec: 2, properties: {}, enabled: true,
     ...(linkGroupId ? { linkGroupId } : {}),
   };
 }

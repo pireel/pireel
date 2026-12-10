@@ -1,4 +1,3 @@
-/** Semantic narration range edits shared by the live browser and offline MCP executor. */
 
 import type { AsrSegment } from './build-blocks';
 import {
@@ -35,11 +34,6 @@ export type NarrationDocumentEditResult =
     }
   | { ok: false; document: EditorDocumentV2; error: EditorCommandError };
 
-/**
- * Runs the neutral multi-track ripple first, then re-derives Pireel's managed captions from the
- * surviving narration. The final reconciliation changes only caption clips; native media lanes and
- * command geometry remain owned by the V2 result.
- */
 export function applyNarrationDocumentEdit(input: NarrationDocumentEditInput): NarrationDocumentEditResult {
   const sourceDocument = syncCaptionTranscripts(input.document, input.mainTranscript, input.clipTranscripts);
   const command = applyNarrationRangeCommands(sourceDocument, input.ranges);
@@ -62,7 +56,6 @@ export function applyNarrationDocumentEdit(input: NarrationDocumentEditInput): N
   };
 }
 
-/** Empty selected narration clips without moving independent sibling lanes. */
 export function removeNarrationClipsWithoutRipple(input: NarrationClipRemovalInput): NarrationDocumentEditResult {
   const sourceDocument = syncCaptionTranscripts(input.document, input.mainTranscript, input.clipTranscripts);
   const removed = applyEditorCommand(sourceDocument, {

@@ -1,19 +1,13 @@
 'use client';
 import { editorRequest } from '@pireel/studio-ui/host-request';
 
-/**
- * Library — personal uploads across projects (/api/me/materials) + project components
- * (element-history), merged into one reverse-chronological grid distinguished by origin.
- *
- * Host-curated content is injected separately through StudioShell. The current project's media —
- * imports AND generated outputs — lives in MyAssetsPanel (the project media directory).
- */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Search, SlidersHorizontal, Upload } from 'lucide-react';
 import { imageThumb } from '@pireel/ui/image-url';
 import { studioProviders } from '@pireel/studio-engine/providers';
 import { toast } from '@pireel/ui/toast';
+import { downloadLibraryMedia, keptLibrarySig, libraryNeedsDownload } from './library-downloads';
 import { confirm } from '@pireel/ui/confirm';
 import {
   DropdownMenu,
@@ -39,7 +33,7 @@ import {
   syncElementEntries,
 } from '@pireel/studio-ui/element-history';
 import {
-  AssetCard,
+  LibraryAssetCard,
   AssetLightbox,
   type LibraryItem,
   type PanelDragAsset,
@@ -69,7 +63,6 @@ type UploadKind = 'image' | 'video' | 'audio';
 const UPLOAD_KINDS: readonly UploadKind[] = ['image', 'video', 'audio'];
 const UPLOAD_PAGE = 200;
 
-/** One page of a kind's uploads, newest first, with the cursor of the next older page; null = failed. */
 async function fetchUploadPage(kind: UploadKind, before?: { before: number; beforeId: string }): Promise<{ items: LibraryItem[]; next?: { before: number; beforeId: string } } | null> {
   const cursor = before ? `&before=${before.before}&before_id=${encodeURIComponent(before.beforeId)}` : '';
   try {
@@ -96,7 +89,6 @@ const KIND_FILTERS: { value: KindFilter; label: string }[] = [
 const CLOUD_FILTER_ITEM_CLASS = 'pl-2 text-[10.5px] data-[state=checked]:bg-panel-2 data-[state=checked]:text-ink [&>span:first-child]:hidden';
 const CLOUD_ASSET_LABEL_MAX_LENGTH = 80;
 
-/** Measure a local file's natural dims before upload (instant, no network) → persist so the grid/insert can reuse. */
 const fileDims = (f: File, kind: 'image' | 'video'): Promise<{ w: number; h: number } | null> =>
   new Promise((res) => {
     const url = URL.createObjectURL(f);
@@ -125,8 +117,6 @@ function materialToItem(it: MaterialItem): LibraryItem | null {
     id: `up:${it.id}`,
     kind: it.kind,
     origin: 'upload',
-    // Rows store BARE keys by convention; every kind resolves through imageThumb ('original'
-    // = cdn prefix, no transform) — audio once bypassed it and 404'd as a relative path.
     insertUrl: imageThumb(it.url, 'original'),
     thumbSrc: it.thumb_url ?? (it.kind === 'image' ? it.url : null),
     label: it.label ?? t(it.kind === 'video' ? 'panels.untitledVideo' : it.kind === 'audio' ? 'panels.untitledAudio' : 'panels.untitledImage'),
@@ -161,20 +151,13 @@ export function CloudAssetsPanel({
   onUseAudio,
   genRefreshTick = 0,
 }: {
-  /** Element lightbox live preview needs theme/canvas (BlockPreviewFrame). */
   comp: Composition;
-  /** Generated assets and components are isolated to this Studio project. */
   projectId: string;
   onInsert: (asset: MediaRef, label?: string, dims?: { w: number; h: number }) => void;
-  /** Click-insert default for image/video: MAIN TRACK at the playhead (drag targets the stage). */
   onInsertClip?: (asset: PanelMediaAsset) => void;
-  /** Insert an element (seedId re-scoping and empty-slot backfill happen on the insert side). */
   onInsertElement: (el: GenElementResult, prompt: string) => void;
-  /** Drag out an asset (asset on dragstart, null on dragend) — workbench uses this to overlay a drop layer on stage/timeline. */
   onDragAsset?: (asset: PanelDragAsset | null) => void;
-  /** Audio asset's primary action: mount as the background-music bed (workbench → use-bgm). */
-  onUseAudio?: (url: string, label?: string) => void;
-  /** Bumped when the generate popover closes → refetch gen history/elements. */
+  onUseAudio?: (url: string, label?: string, sig?: string | null) => void;
   genRefreshTick?: number;
 }) {
   const [kind, setKind] = useState<KindFilter>('all');
@@ -188,20 +171,15 @@ export function CloudAssetsPanel({
   const [renaming, setRenaming] = useState<LibraryItem | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
-  /** Per kind, the cursor of the next older page (absent = everything is loaded). */
   const [more, setMore] = useState<Partial<Record<UploadKind, { before: number; beforeId: string }>>>({});
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // Uploads: fetch images/videos in parallel and merge (the API requires a single kind value).
-  // reqSeq guards against races: a slower in-flight load can't overwrite a newer one.
   const reqSeq = useRef(0);
   const loadUploads = useCallback((silent = false) => {
     const seq = ++reqSeq.current;
     if (!silent) setLoading(true);
-    // null = that request failed: keep what is already listed for the kind instead of emptying it
-    // (a background refresh on a flaky network must not make the library look wiped).
     return Promise.all(UPLOAD_KINDS.map((k) => fetchUploadPage(k))).then((results) => {
-      if (seq !== reqSeq.current) return; // superseded by a newer load
+      if (seq !== reqSeq.current) return;
       setUploads((current) => UPLOAD_KINDS.flatMap((k, index) => {
         const page = results[index];
         return page ? page.items : current.filter((it) => it.kind === k);
@@ -218,7 +196,6 @@ export function CloudAssetsPanel({
   useEffect(() => {
     void loadUploads();
   }, [reloadTick, loadUploads]);
-  /** The next older page of every kind that has one, appended after what is listed. */
   const loadMore = async () => {
     if (loadingMore) return;
     const seq = reqSeq.current;
@@ -226,14 +203,14 @@ export function CloudAssetsPanel({
     try {
       const kinds = UPLOAD_KINDS.filter((k) => more[k]);
       const results = await Promise.all(kinds.map((k) => fetchUploadPage(k, more[k])));
-      if (seq !== reqSeq.current || !mountedRef.current) return; // a reload replaced the list meanwhile
+      if (seq !== reqSeq.current || !mountedRef.current) return;
       const seen = new Set(uploads.map((it) => it.id));
       setUploads((current) => [...current, ...results.flatMap((page) => page?.items ?? []).filter((it) => !seen.has(it.id))]);
       setMore((current) => {
         const next = { ...current };
         kinds.forEach((k, index) => {
           const page = results[index];
-          if (!page) return; // failed: keep the cursor so the button can try again
+          if (!page) return;
           if (page.next) next[k] = page.next;
           else delete next[k];
         });
@@ -244,8 +221,6 @@ export function CloudAssetsPanel({
     }
   };
 
-  // Videos uploaded before posters existed get one in the background, one at a time, written back
-  // to the row so every later load shows an image. A failure is not retried this session.
   const posterTriedRef = useRef(new Set<string>());
   const posterBusyRef = useRef(false);
   const [posterTick, setPosterTick] = useState(0);
@@ -273,9 +248,6 @@ export function CloudAssetsPanel({
       });
   }, [uploads, posterTick]);
 
-  // Agent uploads (import_media helper → /api/studio/media) land server-side with NO signal to this
-  // tab, so the library would stay stale until a full reload. Silently refetch when the tab regains
-  // focus/visibility, plus a light poll while visible, so agent-added media shows up on its own.
   useEffect(() => {
     const refresh = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') void loadUploads(true);
@@ -290,8 +262,6 @@ export function CloudAssetsPanel({
     };
   }, [loadUploads]);
 
-  // Gen history + elements: refetch on mount / popover close. Elements: read cache synchronously
-  // for instant open, then fetch and merge cloud (cloud wins; local-only entries backfill to cloud, see element-history)
   useEffect(() => {
     let gone = false;
     setElements(loadElementEntries(projectId));
@@ -314,7 +284,6 @@ export function CloudAssetsPanel({
   }, [items, kind, q]);
 
 
-  /** Body click: audio toggles inline playback (its "preview"), everything else opens the lightbox. */
   const activate = (it: LibraryItem) => {
     if (it.kind === 'audio') {
       if (it.insertUrl) toggleAudio(it.insertUrl);
@@ -335,9 +304,8 @@ export function CloudAssetsPanel({
       const k = f.type.startsWith('video/') ? 'video' : f.type.startsWith('audio/') ? 'audio' : 'image';
       setUploading(true);
       try {
-        const dims = k === 'audio' ? null : await fileDims(f, k); // measured locally, persisted along with the upload
+        const dims = k === 'audio' ? null : await fileDims(f, k);
         const { url } = await studioProviders().uploads.upload(f, { contentType: f.type || 'application/octet-stream', filename: f.name });
-        // A video's card cover: one first-frame still stored with the row (a failed extraction just leaves it to the background fill).
         const thumbKey = k === 'video' ? await storeVideoPoster(f, f.name).catch(() => null) : null;
         await editorRequest('/api/me/uploads', {
           method: 'POST',
@@ -356,7 +324,6 @@ export function CloudAssetsPanel({
     input.click();
   };
 
-  /** Delete: uploads use a soft-delete API (optimistic remove, roll back on failure); elements are removed from local history. */
   const doDelete = async (it: LibraryItem) => {
     if (it.kind === 'element') {
       const ok = await confirm({
@@ -366,7 +333,7 @@ export function CloudAssetsPanel({
         confirmLabel: t('tools.delete_block.label'),
       });
       if (!ok) return;
-      removeElementEntry(projectId, it.id.slice(3)); // strip 'el:' prefix
+      removeElementEntry(projectId, it.id.slice(3));
       setElements(loadElementEntries(projectId));
       toast.success(t('panels.deleted'));
       return;
@@ -387,7 +354,7 @@ export function CloudAssetsPanel({
       if (!r.ok) throw new Error(String(r.status));
       toast.success(t('panels.deleted'));
     } catch {
-      setUploads(prev); // roll back on failure so the asset doesn't vanish
+      setUploads(prev);
       toast.error(t('panels.deleteFailedTryAgain'));
     }
   };
@@ -446,18 +413,22 @@ export function CloudAssetsPanel({
       if (it.element) onInsertElement(it.element, it.prompt ?? it.label);
       return;
     }
-    if (it.kind === 'audio') {
-      if (it.insertUrl) onUseAudio?.(it.insertUrl, it.label);
+    if (!it.insertUrl) return;
+    if (libraryNeedsDownload(it.insertUrl)) {
+      void downloadLibraryMedia(it.insertUrl, { name: it.label, type: it.kind === 'video' ? 'video/mp4' : it.kind === 'audio' ? 'audio/mpeg' : 'image/png' });
       return;
     }
-    if (!it.insertUrl) return;
-    // Click-insert default = MAIN TRACK (video whole-segment, image still-frame clip); drag targets the stage.
-    if (onInsertClip) onInsertClip({ type: it.kind as 'image' | 'video', url: it.insertUrl, label: it.label, dims: dimsOf(it) });
+    const sig = keptLibrarySig(it.insertUrl);
+    if (it.kind === 'audio') {
+      onUseAudio?.(it.insertUrl, it.label, sig);
+      return;
+    }
+    if (onInsertClip) onInsertClip({ type: it.kind as 'image' | 'video', url: it.insertUrl, label: it.label, dims: dimsOf(it), ...(sig ? { sig } : {}) });
     else onInsert({ type: it.kind as 'image' | 'video', url: it.insertUrl }, it.label, dimsOf(it));
   };
 
   const gridCard = (it: LibraryItem) => (
-    <AssetCard
+    <LibraryAssetCard
       key={it.id}
       item={it}
       playing={it.kind === 'audio' && audioPlaying === it.insertUrl}
@@ -543,8 +514,6 @@ export function CloudAssetsPanel({
             )}
           </div>
         ) : (
-          // Shared responsive grid (same as Official/Generation): compact 88px floor that
-          // stretches to fill the panel; thumbnails letterbox non-16:9 media centered.
           <div className={RESPONSIVE_ASSET_CARD_GRID}>{shown.map(gridCard)}</div>
         )}
         {!loading && Object.keys(more).length > 0 && (
@@ -560,7 +529,6 @@ export function CloudAssetsPanel({
         )}
       </div>
 
-      {/* Preview lightbox: click an asset to see it large; insert still goes through the card's "Insert" button (this one is a handy shortcut) */}
       {preview && (
         <AssetLightbox
           item={preview}
@@ -581,7 +549,7 @@ export function CloudAssetsPanel({
           }
         }}
       >
-        <DialogContent className="bg-panel border-line w-[min(420px,calc(100vw-2rem))] gap-3 p-4">
+        <DialogContent className="bg-panel border-popup-line w-[min(420px,calc(100vw-2rem))] gap-3 p-4">
           <DialogHeader className="pr-7">
             <DialogTitle className="text-ink text-[14px]">{t('panels.renameAsset')}</DialogTitle>
           </DialogHeader>

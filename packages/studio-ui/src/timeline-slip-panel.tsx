@@ -1,19 +1,10 @@
 'use client';
 
-/**
- * The slip panel: a shot's whole source as one strip, with the part the shot plays as a box on it.
- * Dragging the box slides the shot's window along its source (the shot stays where it is on the
- * timeline and keeps its length); the box's edges trim it; a press elsewhere on the strip centres
- * the window there. The strip zooms like the timeline (ctrl/⌘ + wheel, or pinch) and a plain wheel
- * pans it. Nothing is committed until a drag is let go; while it lasts the timeline is told, so
- * the card and the preview can follow.
- */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FilmstripFrame } from '@pireel/studio-ui/media';
 import { t } from './i18n';
 import { stripTiles } from './timeline-utils';
 
-/** What a drag in the panel would do if let go now. */
 export type SlipPanelLive = { kind: 'slip'; deltaSec: number } | { kind: 'trim'; edge: 'left' | 'right'; atSec: number };
 
 const PANEL_H = 100;
@@ -22,20 +13,16 @@ const MAX_ZOOM = 16;
 
 export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, strip, pps, host, onLive, onSlip, onTrim, onClose, keepOpen }: {
   shot: { id: string; srcStart: number; srcEnd: number };
-  /** Where the shot sits on the timeline. */
   startSec: number;
   endSec: number;
   sourceDurationSec: number;
   strip: readonly FilmstripFrame[];
   pps: number;
-  /** The timeline's scroll area: the panel floats above it, centred. */
   host: HTMLElement;
   onLive: (live: SlipPanelLive | null) => void;
   onSlip: (deltaSec: number) => void;
-  /** Absent: the window's edges cannot be moved here. */
   onTrim?: (edge: 'left' | 'right', atSec: number) => void;
   onClose: () => void;
-  /** A press outside the panel that must not close it (the button that opened it toggles it itself). */
   keepOpen?: (event: PointerEvent) => boolean;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -43,11 +30,10 @@ export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, s
   const [live, setLiveState] = useState<SlipPanelLive | null>(null);
   const liveRef = useRef<SlipPanelLive | null>(null);
   const setLive = (next: SlipPanelLive | null) => { liveRef.current = next; setLiveState(next); onLive(next); };
-  /** Null: the panel shows the source at the timeline's own scale, centred on the window. */
   const [view, setView] = useState<{ zoom: number; startSec: number } | null>(null);
 
   const dur = sourceDurationSec;
-  const rate = (shot.srcEnd - shot.srcStart) / Math.max(0.001, endSec - startSec); // source seconds per timeline second
+  const rate = (shot.srcEnd - shot.srcStart) / Math.max(0.001, endSec - startSec);
   const minSpan = Math.max(0.05, 0.2 * rate);
   const length = shot.srcEnd - shot.srcStart;
   let winStart = shot.srcStart + (live?.kind === 'slip' ? live.deltaSec : 0);
@@ -62,7 +48,6 @@ export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, s
   const zoom = view ? Math.min(MAX_ZOOM, Math.max(1, view.zoom)) : Math.min(MAX_ZOOM, Math.max(1, (dur * pps) / W));
   const viewLen = dur / zoom;
   const viewStart = Math.min(Math.max(view ? view.startSec : (winStart + winEnd) / 2 - viewLen / 2, 0), Math.max(0, dur - viewLen));
-  // Drags and the wheel read the view as it is now: zooming and following shift it mid-gesture.
   const geometry = useRef({ dur, W, zoom, viewStart, viewLen });
   useLayoutEffect(() => { geometry.current = { dur, W, zoom, viewStart, viewLen }; });
   const secAt = (clientX: number, box: DOMRect) => geometry.current.viewStart + ((clientX - box.left) / W) * geometry.current.viewLen;
@@ -73,7 +58,6 @@ export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, s
     const len = dur / z;
     setView({ zoom: z, startSec: Math.min(Math.max((winStart + winEnd) / 2 - len / 2, 0), Math.max(0, dur - len)) });
   };
-  /** A zoomed view keeps the window in sight while it is dragged. */
   const follow = (from: number, to: number) => {
     const now = geometry.current;
     if (now.zoom <= 1) return;
@@ -94,7 +78,6 @@ export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, s
     window.addEventListener('pointercancel', end);
   };
 
-  // The panel takes every wheel event over it: the timeline underneath would scroll or zoom along.
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
@@ -112,7 +95,7 @@ export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, s
       event.stopPropagation();
       if (event.ctrlKey || event.metaKey) { zoomAt(event.clientX, event.deltaY < 0 ? 1.1 : 0.9); return; }
       const now = geometry.current;
-      if (now.zoom <= 1 + 1e-4) return; // the whole source is in view: nothing to pan
+      if (now.zoom <= 1 + 1e-4) return;
       const by = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
       setView({ zoom: now.zoom, startSec: Math.min(Math.max(now.viewStart + (by / now.W) * now.viewLen, 0), Math.max(0, now.dur - now.viewLen)) });
     };
@@ -147,7 +130,6 @@ export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, s
     };
   }, []);
 
-  // A press anywhere else, or Escape, closes it.
   const closeRef = useRef({ onClose, keepOpen });
   closeRef.current = { onClose, keepOpen };
   useEffect(() => {
@@ -167,7 +149,6 @@ export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, s
   const startSlip = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const box = event.currentTarget.getBoundingClientRect();
-    // A press inside the window drags it from where it was taken; one outside brings its centre there.
     const pressed = secAt(event.clientX, box);
     const windowStart = shot.srcStart + (liveRef.current?.kind === 'slip' ? liveRef.current.deltaSec : 0);
     const grab = pressed >= windowStart && pressed <= windowStart + length ? pressed - windowStart : length / 2;
@@ -235,8 +216,6 @@ export function TimelineSlipPanel({ shot, startSec, endSec, sourceDurationSec, s
           <div className="pointer-events-none absolute inset-y-0 right-0 bg-black/50" style={{ width: Math.min(W, Math.max(0, W - pxOf(winEnd))) }} />
           <div className="ring-accent absolute inset-y-0 cursor-grab rounded ring-2 active:cursor-grabbing" style={{ left: pxOf(winStart), width: Math.max(6, pxOf(winEnd) - pxOf(winStart)) }} />
         </div>
-        {/* The handles sit outside the strip's clipping, so a window at the edge of the view keeps
-            them in reach; an end scrolled out of a zoomed view has none. */}
         {onTrim && handle('left', pxOf(winStart))}
         {onTrim && handle('right', pxOf(winEnd))}
       </div>

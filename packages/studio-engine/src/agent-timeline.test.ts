@@ -4,7 +4,9 @@ import { compositionToEditorDocument, projectDocumentToComposition } from '@pire
 import { emptyComposition } from '@pireel/studio-engine/composition-core';
 import { applyCaptionDocumentEdit } from '@pireel/studio-engine/caption-document-edit';
 import { audioClipDefaults } from '@pireel/studio-engine/audio-tracks';
-import { emptyEditorDocumentV2, parseEditorDocumentV2, projectV2ToLegacyComposition } from '@pireel/studio-engine/editor-document';
+import { emptyEditorDocumentV2, parseEditorDocumentV2, projectV2ToLegacyComposition, type NarrativeTimelineClip } from '@pireel/studio-engine/editor-document';
+import { fittedPlacement, placementAt } from '@pireel/studio-engine/placement';
+import { cutawayLayout } from '@pireel/studio-engine/pip-layout';
 import { resizeNarrativeTimelineClip, resizeVisualTimelineClip, runAgentTimelineTool, slipNarrativeTimelineClip } from '@pireel/studio-engine/agent-timeline';
 import { transcriptTargets } from '@pireel/studio-engine/agent-timeline-v3';
 import { playingTranscript } from '@pireel/studio-engine/editor-document/transcript-address';
@@ -110,9 +112,26 @@ describe('shared agent timeline atoms', () => {
     ] });
     expect(placed.ok).toBe(true);
     expect(placed.document!.timeline.tracks.find((track) => track.role === 'narration')?.clips[0]).toMatchObject({ properties: { volumeDb: 4 } });
-    // An explicit level is honoured, not clamped to the role default.
     expect(placed.document!.timeline.tracks.find((track) => track.role === 'music')?.clips[0]).toMatchObject({ properties: { volumeDb: -14 } });
     expect(placed.data).not.toHaveProperty('autoMix');
+  });
+
+  it('writes music fades that fit when music is placed, and keeps fades it is given', () => {
+    let document = emptyEditorDocumentV2({ fps: 30 });
+    document = runAgentTimelineTool(document, 'register_media', { assets: [
+      { id: 'music', kind: 'audio', url: 'https://cdn.example/music.mp3', durationSec: 30 },
+      { id: 'voice', kind: 'audio', url: 'https://cdn.example/voice.mp3', durationSec: 12 },
+    ] }).document!;
+    const placed = runAgentTimelineTool(document, 'add_clips', { clips: [
+      { id: 'short', assetId: 'music', role: 'music', startFrame: 0, durationFrames: 30 },
+      { id: 'given', assetId: 'music', role: 'music', startFrame: 60, durationFrames: 300, fades: { in: 0 } },
+      { id: 'vo', assetId: 'voice', role: 'narration', startFrame: 0, durationFrames: 90 },
+    ] });
+    expect(placed.ok, JSON.stringify(placed)).toBe(true);
+    const clip = (id: string) => placed.document!.timeline.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === id) as { properties: Record<string, unknown> };
+    expect(clip('short').properties).toMatchObject({ fadeInSec: 0.8, fadeOutSec: 0.2 });
+    expect(clip('given').properties).toMatchObject({ fadeInSec: 0, fadeOutSec: 1.5 });
+    expect(clip('vo').properties).not.toHaveProperty('fadeInSec');
   });
 
   it('reports the music it ducks under new narration and a clip that runs past the picture', () => {
@@ -126,7 +145,7 @@ describe('shared agent timeline atoms', () => {
       { id: 'cam-clip', assetId: 'cam', startFrame: 0, durationFrames: 300 },
       { id: 'bed', assetId: 'music', role: 'music', startFrame: 0, durationFrames: 300 },
     ] }).document!;
-    expect(document.timeline.tracks.find((track) => track.role === 'music')?.clips[0]).toMatchObject({ properties: { volumeDb: -24 } });
+    expect(document.timeline.tracks.find((track) => track.role === 'music')?.clips[0]).toMatchObject({ properties: { volumeDb: -24, fadeInSec: 0.8, fadeOutSec: 1.5 } });
     document = runAgentTimelineTool(document, 'set_clip_properties', { items: [{ clipId: 'bed', volumeDb: -18 }] }).document!;
     const placed = runAgentTimelineTool(document, 'add_clips', { clips: [{ id: 'vo', assetId: 'voice', role: 'narration', startFrame: 0, durationFrames: 360 }] });
     expect(placed.ok, JSON.stringify(placed)).toBe(true);
@@ -197,7 +216,6 @@ describe('shared agent timeline atoms', () => {
     const titles = second.document!.timeline.tracks.flatMap((track) => track.clips)
       .filter((clip) => clip.kind === 'graphic');
     expect(titles).toHaveLength(1);
-    // Same text at a NON-overlapping time (a deliberate structural echo) still lands.
     const echo = runAgentTimelineTool(second.document!, 'set_texts', { items: [{
       id: 'line-echo', text: '普通的人生，依然值得被爱', startFrame: 2700, durationFrames: 90,
     }] });
@@ -247,14 +265,12 @@ describe('shared agent timeline atoms', () => {
     const graphics = placed.document!.timeline.tracks.filter((track) => track.type === 'graphics');
     expect(graphics.map((track) => track.id)).toContain('track_graphics');
     const requested = graphics.find((track) => track.id === 'track_graphics')!;
-    // The three texts that fit share the requested lane; the one overlapping t3 in time goes elsewhere intact.
     expect(requested.clips.map((clip) => clip.id)).toEqual(['t1', 't2', 't3']);
     expect(graphics).toHaveLength(2);
     expect(graphics.find((track) => track.id !== 'track_graphics')!.clips.map((clip) => clip.id)).toEqual(['t4']);
     const data = placed.data as { relocatedClipIds?: string[]; note?: string };
     expect(data.relocatedClipIds).toEqual(['t4']);
     expect(data.note).toContain('Nothing was overwritten');
-    // A later call naming the same track lands on it, no new lane.
     const later = runAgentTimelineTool(placed.document!, 'set_texts', { items: [
       { id: 't5', text: '依然值得被爱', startFrame: 900, durationFrames: 60, trackId: 'track_graphics' },
     ] });
@@ -274,7 +290,6 @@ describe('shared agent timeline atoms', () => {
     const lowBox = first.document!.timeline.tracks.flatMap((track) => track.clips)
       .find((clip) => clip.id === 'title-low')!;
     const lowRect = (lowBox as { block: { box: { y: number; h: number } } }).block.box;
-    // Requested bottom edge 86% sat inside the caption band (bottom 84%); lifted above it.
     expect(lowRect.y + lowRect.h).toBeLessThanOrEqual(0.84 - 0.14);
 
     const second = runAgentTimelineTool(first.document!, 'set_texts', { items: [{
@@ -284,7 +299,6 @@ describe('shared agent timeline atoms', () => {
     expect(second.ok).toBe(true);
     const peerRect = (second.document!.timeline.tracks.flatMap((track) => track.clips)
       .find((clip) => clip.id === 'title-peer') as { block: { box: { y: number; h: number } } }).block.box;
-    // Same time window + intersecting box: the later title stacks above the earlier one.
     expect(peerRect.y + peerRect.h).toBeLessThanOrEqual(lowRect.y);
 
     const later = runAgentTimelineTool(second.document!, 'set_texts', { items: [{
@@ -294,7 +308,6 @@ describe('shared agent timeline atoms', () => {
     expect(later.ok).toBe(true);
     const laterRect = (later.document!.timeline.tracks.flatMap((track) => track.clips)
       .find((clip) => clip.id === 'title-later') as { block: { box: { y: number } } }).block.box;
-    // No temporal overlap: the requested placement stands.
     expect(Math.round(laterRect.y * 100)).toBe(Math.round(lowRect.y * 100));
   });
 
@@ -510,6 +523,73 @@ describe('shared agent timeline atoms', () => {
     expect(placed).toMatchObject({ ok: false, error: expect.stringContaining('primary narrative lane accepts video') });
   });
 
+  it('places a muted B-roll batch that mixes pictures and videos, and names the clip whose sound settings are out of range', () => {
+    let document = emptyEditorDocumentV2({ fps: 30 });
+    document = runAgentTimelineTool(document, 'register_media', {
+      assets: [
+        { id: 'clip-a', kind: 'video', url: 'https://cdn.example/a.mp4', durationSec: 30 },
+        { id: 'page', kind: 'image', url: 'https://cdn.example/page.png' },
+        { id: 'clip-b', kind: 'video', url: 'https://cdn.example/b.mp4', durationSec: 30 },
+      ],
+    }).document!;
+    const placed = runAgentTimelineTool(document, 'add_clips', { clips: [
+      { id: 'b1', assetId: 'clip-a', role: 'broll', startFrame: 0, durationFrames: 60, mute: true },
+      { id: 'b2', assetId: 'page', role: 'broll', startFrame: 60, durationFrames: 60, mute: true },
+      { id: 'b3', assetId: 'clip-b', role: 'broll', startFrame: 120, durationFrames: 60, mute: true },
+    ] });
+    expect(placed.ok).toBe(true);
+    const clips = placed.document!.timeline.tracks.flatMap((track) => track.clips);
+    expect(clips.map((clip) => clip.id)).toEqual(['b1', 'b2', 'b3']);
+    expect(clips.find((clip) => clip.id === 'b2')).not.toHaveProperty('video');
+    expect(clips.find((clip) => clip.id === 'b3')).toMatchObject({ video: { audioMuted: true } });
+
+    const loud = runAgentTimelineTool(document, 'add_clips', { clips: [
+      { id: 'fine', assetId: 'clip-a', role: 'broll', startFrame: 0, durationFrames: 60 },
+      { id: 'long-fade', assetId: 'clip-b', role: 'broll', startFrame: 60, durationFrames: 60, fades: { in: 400 } },
+    ] });
+    expect(loud).toMatchObject({ ok: false, error: 'clips[1] (long-fade): Clip volume must be within -60..20 dB and audio fades within 0..10 s.' });
+  });
+
+  it('keeps the speaker in a corner window under B-roll laid over the talk, unless the row asks for the picture full frame', () => {
+    let document = emptyEditorDocumentV2({ fps: 30 });
+    document = runAgentTimelineTool(document, 'register_media', {
+      assets: [
+        { id: 'talk', kind: 'video', url: 'https://cdn.example/talk.mp4', durationSec: 20, width: 1920, height: 1080 },
+        { id: 'page', kind: 'image', url: 'https://cdn.example/page.png', width: 1920, height: 1080 },
+        { id: 'street', kind: 'video', url: 'https://cdn.example/street.mp4', durationSec: 10, width: 1920, height: 1080 },
+      ],
+    }).document!;
+    document = runAgentTimelineTool(document, 'add_clips', { clips: [
+      { id: 'talk-a', assetId: 'talk', role: 'primary', startFrame: 0, source: [0, 4] },
+      { id: 'talk-b', assetId: 'talk', role: 'primary', startFrame: 120, source: [5, 9] },
+    ] }).document!;
+    const placed = runAgentTimelineTool(document, 'add_clips', { clips: [
+      { id: 'across', assetId: 'page', role: 'broll', startFrame: 90, durationFrames: 60 },
+      { id: 'full', assetId: 'street', role: 'broll', startFrame: 180, durationFrames: 30, mute: true, pip: { layout: 'none' } },
+      { id: 'side', assetId: 'street', role: 'broll', startFrame: 210, durationFrames: 30, mute: true, pip: { layout: 'split' } },
+    ] });
+    expect(placed.ok).toBe(true);
+    expect(placed.data).toMatchObject({ layouts: [{ clipId: 'across', layout: 'presenter' }, { clipId: 'side', layout: 'split' }] });
+    expect(placed.data).not.toHaveProperty('rowClipIds');
+    const spine = placed.document!.timeline.tracks.find((track) => track.id === placed.document!.semantics.primaryNarrativeTrackId)!.clips;
+    const windowed = spine.filter((clip) => clip.kind === 'narrative' && clip.box);
+    expect(windowed.map((clip) => [clip.startFrame, clip.durationFrames])).toEqual([[90, 30], [120, 30], [210, 30]]);
+    expect(['across', 'full', 'side'].map((id) => cutawayLayout(placed.document!, id)?.layout ?? null)).toEqual(['presenter', null, 'split']);
+    expect(spine.find((clip) => clip.startFrame <= 180 && clip.startFrame + clip.durationFrames > 180)).not.toHaveProperty('box');
+    const spineOrder = placed.document!.timeline.tracks.find((track) => track.id === placed.document!.semantics.primaryNarrativeTrackId)!.stackOrder;
+    const laneOf = (doc: typeof document, clipId: string) => doc.timeline.tracks.find((track) => track.clips.some((clip) => clip.id === clipId))!;
+    expect(laneOf(placed.document!, 'across').stackOrder).toBeLessThan(spineOrder);
+    for (const id of ['full', 'side']) expect(laneOf(placed.document!, id).stackOrder).toBeGreaterThan(spineOrder);
+    const later = runAgentTimelineTool(placed.document!, 'add_clips', { clips: [{ id: 'later', assetId: 'street', role: 'broll', startFrame: 100, durationFrames: 20, mute: true, pip: { layout: 'none' } }] });
+    expect(later.ok, JSON.stringify(later)).toBe(true);
+    expect(laneOf(later.document!, 'later').stackOrder).toBeGreaterThan(spineOrder);
+
+    const both = runAgentTimelineTool(document, 'add_clips', { clips: [{ assetId: 'page', role: 'broll', startFrame: 0, durationFrames: 30, box: { x: 0, y: 0, w: .5, h: .5 }, pip: { layout: 'inset' } }] });
+    expect(both).toMatchObject({ ok: false, error: 'conflicting_fields' });
+    const boxed = runAgentTimelineTool(document, 'add_clips', { clips: [{ id: 'card', assetId: 'page', role: 'broll', startFrame: 0, durationFrames: 30, box: { x: .6, y: .1, w: .3, h: .3 } }] });
+    expect(boxed.data).not.toHaveProperty('layouts');
+  });
+
   it('uses five seconds as an editable default when video duration is unknown', () => {
     let document = emptyEditorDocumentV2({ fps: 30 });
     document = runAgentTimelineTool(document, 'register_media', {
@@ -576,7 +656,6 @@ describe('shared agent timeline atoms', () => {
     });
     expect(first.ok).toBe(true);
 
-    // A re-placement of the same span (the classic "place it again" loop) is refused, nothing changes.
     const again = runAgentTimelineTool(first.document!, 'add_clips', {
       clips: [{ assetId: 'news', startFrame: 144, source: [9.6, 12.1] }],
     });
@@ -586,7 +665,6 @@ describe('shared agent timeline atoms', () => {
     expect(again.data).toMatchObject({ reason: 'broll_overlap', overlaps: [{ clipId: 'news-clip', trackId: 'track_broll', frames: [144, 219] }] });
     expect(again.document).toBeUndefined();
 
-    // A batch that overlaps itself fails on the offending row instead of opening a second lane.
     const selfOverlap = runAgentTimelineTool(first.document!, 'add_clips', {
       clips: [
         { assetId: 'peach', startFrame: 795, source: [2, 4.7] },
@@ -596,7 +674,6 @@ describe('shared agent timeline atoms', () => {
     expect(selfOverlap.ok).toBe(false);
     expect(selfOverlap.error).toContain('clip_peach');
 
-    // Boxed inserts and images keep their parallel lane over the B-roll.
     const boxed = runAgentTimelineTool(first.document!, 'add_clips', {
       clips: [
         { assetId: 'peach', startFrame: 150, durationFrames: 60, box: { x: 0.6, y: 0.6, w: 0.35, h: 0.35 } },
@@ -604,11 +681,9 @@ describe('shared agent timeline atoms', () => {
       ],
     });
     expect(boxed.ok).toBe(true);
-    // Each parallel insert lands on its own free lane (pre-existing behaviour); the full-frame clip stays.
     expect(boxed.document!.timeline.tracks.filter((track) => track.role === 'broll')).toHaveLength(3);
     expect(boxed.document!.timeline.tracks[1]!.clips.map((clip) => clip.id)).toEqual(['news-clip']);
 
-    // An explicit trackId is still the deliberate overwrite path.
     const overwrite = runAgentTimelineTool(first.document!, 'add_clips', {
       clips: [{ assetId: 'peach', trackId: 'track_broll', startFrame: 144, source: [2, 4.5] }],
     });
@@ -700,7 +775,7 @@ describe('shared agent timeline atoms', () => {
     expect(extendedTail.ok).toBe(true);
     expect(extendedTail.document!.timeline.tracks.find((track) => track.id === primary.id)?.clips).toMatchObject([
       { id: 'first', startFrame: 0, durationFrames: 180, sourceInSec: 0, sourceOutSec: 6 },
-      { id: 'second', startFrame: 180, durationFrames: 150, properties: { treatment: 'full' } },
+      { id: 'second', startFrame: 180, durationFrames: 150, properties: {} },
     ]);
     expect((extendedTail.document!.timeline.tracks.find((track) => track.id === primary.id)?.clips[1] as { properties: object }).properties)
       .not.toHaveProperty('transIn');
@@ -765,17 +840,14 @@ describe('shared agent timeline atoms', () => {
       { id: 'after', startFrame: 120, durationFrames: 60, sourceInSec: 12, sourceOutSec: 14 },
     ]);
 
-    // Tail clamp: asset is 20s, window 8–12 → at most +8 despite asking for +50.
     const tail = slipNarrativeTimelineClip(slid.document!, 'held', 50);
     expect(tail.document!.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === 'held')).toMatchObject({
       sourceInSec: 16, sourceOutSec: 20, startFrame: 0, durationFrames: 120,
     });
-    // Head clamp: at most back to source zero, span preserved exactly.
     const head = slipNarrativeTimelineClip(tail.document!, 'held', -999);
     expect(head.document!.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === 'held')).toMatchObject({
       sourceInSec: 0, sourceOutSec: 4, startFrame: 0, durationFrames: 120,
     });
-    // No-op delta returns the same document without a fake mutation.
     const still = slipNarrativeTimelineClip(head.document!, 'held', 0);
     expect(still.ok).toBe(true);
     expect(still.document).toBe(head.document);
@@ -811,16 +883,16 @@ describe('shared agent timeline atoms', () => {
       clips: [{ id: 'image-clip', assetId: 'image', startFrame: 0, durationFrames: 120, box: { x: 0, y: 0, w: 0.5, h: 1 }, opacity: 0.5 }],
     }).document!;
     const animated = runAgentTimelineTool(document, 'set_keyframes', {
-      clipId: 'image-clip', property: 'box', keyframes: [
-        { atSec: 0, x: 0, y: 0, w: 0.5, h: 1 },
-        { atSec: 2, x: 0.5, y: 0, w: 0.5, h: 1 },
+      clipId: 'image-clip', property: 'placement', keyframes: [
+        { atSec: 0, box: { x: 0, y: 0, w: 0.5, h: 1 } },
+        { atSec: 2, box: { x: 0.5, y: 0, w: 0.5, h: 1 } },
       ],
     });
     expect(animated.ok).toBe(true);
     const clip = animated.document!.timeline.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === 'image-clip');
     expect(clip).toMatchObject({
       kind: 'media', box: { x: 0, y: 0, w: 0.5, h: 1 }, opacity: 0.5,
-      keyframes: { box: [{ frame: 0, x: 0, y: 0, w: 0.5, h: 1 }, { frame: 60, x: 0.5, y: 0, w: 0.5, h: 1 }] },
+      keyframes: { placement: [{ frame: 0, box: { x: 0, y: 0, w: 0.5, h: 1 } }, { frame: 60, box: { x: 0.5, y: 0, w: 0.5, h: 1 } }] },
     });
   });
 
@@ -829,7 +901,7 @@ describe('shared agent timeline atoms', () => {
     document.assets.main = { id: 'main', kind: 'video', locator: { remoteUrl: 'https://cdn.example/main.mp4' }, metadata: { durationSec: 3 } };
     document.timeline.tracks[0]!.clips = [{
       id: 'shot', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 90,
-      sourceInSec: 0, sourceOutSec: 3, properties: { treatment: 'punch-in' }, enabled: true,
+      sourceInSec: 0, sourceOutSec: 3, crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }, properties: {}, enabled: true,
     }];
     const placed = runAgentTimelineTool(document, 'set_clip_properties', {
       items: [{ clipId: 'shot', box: { x: 0.15, y: 0.1, w: 0.7, h: 0.7 } }],
@@ -837,7 +909,7 @@ describe('shared agent timeline atoms', () => {
     expect(placed.ok).toBe(true);
     expect(placed.document!.timeline.tracks[0]!.clips[0]).toMatchObject({
       kind: 'narrative', box: { x: 0.15, y: 0.1, w: 0.7, h: 0.7 },
-      properties: { treatment: 'punch-in' },
+      crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 },
     });
   });
 
@@ -845,8 +917,8 @@ describe('shared agent timeline atoms', () => {
     const document = emptyEditorDocumentV2({ fps: 30 });
     document.assets.main = { id: 'main', kind: 'video', locator: { remoteUrl: 'https://cdn.example/main.mp4' }, metadata: { durationSec: 10 } };
     document.timeline.tracks[0]!.clips = [
-      { id: 'shot-1', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 150, sourceInSec: 0, sourceOutSec: 5, properties: { treatment: 'full' }, enabled: true },
-      { id: 'shot-2', kind: 'narrative', assetId: 'main', startFrame: 150, durationFrames: 150, sourceInSec: 5, sourceOutSec: 10, properties: { treatment: 'full' }, enabled: true },
+      { id: 'shot-1', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 150, sourceInSec: 0, sourceOutSec: 5, properties: {}, enabled: true },
+      { id: 'shot-2', kind: 'narrative', assetId: 'main', startFrame: 150, durationFrames: 150, sourceInSec: 5, sourceOutSec: 10, properties: {}, enabled: true },
     ];
 
     const retrimmed = runAgentTimelineTool(document, 'set_clip_properties', {
@@ -868,11 +940,11 @@ describe('shared agent timeline atoms', () => {
     document.timeline.tracks[0]!.clips = [
       {
         id: 'shot-1', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 120,
-        sourceInSec: 0, sourceOutSec: 4, properties: { treatment: 'full' }, enabled: true,
+        sourceInSec: 0, sourceOutSec: 4, properties: {}, enabled: true,
       },
       {
         id: 'shot-2', kind: 'narrative', assetId: 'main', startFrame: 120, durationFrames: 60,
-        sourceInSec: 4, sourceOutSec: 6, properties: { treatment: 'full' }, enabled: true,
+        sourceInSec: 4, sourceOutSec: 6, properties: {}, enabled: true,
       },
     ];
 
@@ -889,7 +961,7 @@ describe('shared agent timeline atoms', () => {
   it('places primary footage at natural speed with a full-frame cover anchor', () => {
     let document = emptyEditorDocumentV2({ fps: 30 });
     document = runAgentTimelineTool(document, 'register_media', {
-      assets: [{ id: 'portrait', kind: 'video', url: 'https://cdn.example/portrait.mp4', durationSec: 12 }],
+      assets: [{ id: 'portrait', kind: 'video', url: 'https://cdn.example/portrait.mp4', durationSec: 12, width: 1080, height: 1920 }],
     }).document!;
 
     const placed = runAgentTimelineTool(document, 'add_clips', { clips: [{
@@ -900,13 +972,13 @@ describe('shared agent timeline atoms', () => {
     expect(placed.ok).toBe(true);
     expect(placed.document!.timeline.tracks[0]!.clips[0]).toMatchObject({
       id: 'hero', durationFrames: 96, sourceInSec: 2, sourceOutSec: 5.2,
-      properties: {
-        treatment: 'full',
-        preciseFraming: {
-          scale: 1, anchorX: 0.5, anchorY: 0.62, coordinateSpace: 'source-normalized',
-        },
-      },
+      crop: fittedPlacement({ width: 1080, height: 1920 }, { width: 1920, height: 1080 }, { fit: 'cover', anchorY: 0.62 }).crop,
+      properties: {},
     });
+    const crop = (placed.document!.timeline.tracks[0]!.clips[0] as NarrativeTimelineClip).crop!;
+    expect(crop.w).toBe(1);
+    expect(crop.y + crop.h / 2).toBeCloseTo(0.62, 3);
+    expect(placed.document!.timeline.tracks[0]!.clips[0]).not.toHaveProperty('box');
     const hero = placed.document!.timeline.tracks[0]!.clips[0]! as { sourceInSec: number; sourceOutSec: number; durationFrames: number };
     expect((hero.sourceOutSec - hero.sourceInSec) / (hero.durationFrames / 30)).toBeCloseTo(1, 8);
   });
@@ -974,8 +1046,6 @@ describe('shared agent timeline atoms', () => {
       { id: 'voice-clip', assetId: 'voice', role: 'narration', durationFrames: 150 },
     ] }).document!;
 
-    // Protecting an assembled cut from agent self-demolition is the harness picture lock's job;
-    // the engine executes the removal (recoverable via undo) instead of vetoing editing intent.
     const removed = runAgentTimelineTool(document, 'remove_clips', {
       clipIds: ['picture-clip'],
       includeLinked: false,
@@ -1020,7 +1090,6 @@ describe('shared agent timeline atoms', () => {
       { id: 'camera-clip', assetId: 'camera', startFrame: 0, durationFrames: 1200 },
       { id: 'hit-clip', assetId: 'hit', startFrame: 690, durationFrames: 60 },
     ] }).document!;
-    // The hit's transient sits 0.5 s into its clip; it must land on the impact at 24 s → clip starts at 705.
     const synced = runAgentTimelineTool(document, 'manage_clip_links', {
       action: 'sync', referenceClipId: 'camera-clip', referenceMarkerSec: 24,
       targets: [{ clipId: 'hit-clip', markerSec: 0.5 }],
@@ -1048,6 +1117,35 @@ describe('shared agent timeline atoms', () => {
       { index: 5, sourceSec: 2.5, timelineSec: 3.25, timelineFrame: 98 },
       { index: 6, sourceSec: 3, timelineSec: 3.5, timelineFrame: 105 },
     ]);
+  });
+
+  it('uses beats detected from the sound when the asset has no BPM, marking downbeats', () => {
+    let document = emptyEditorDocumentV2({ fps: 30 });
+    document = runAgentTimelineTool(document, 'register_media', { assets: [
+      { id: 'song', kind: 'audio', url: 'https://cdn.example/song.wav', durationSec: 20 },
+    ] }).document!;
+    const detectedBeats = { durationSec: 20, analysedSec: 20, bpm: 120, beatsPerBar: 4, beats: [0.5, 1, 1.5, 2, 2.5, 3, 3.6, 4.2], downbeats: [0.5, 2.5], tempo: [] };
+    const grid = runAgentTimelineTool(document, 'get_beat_grid', { assetId: 'song', detectedBeats });
+    expect(grid.ok).toBe(true);
+    const data = grid.data as { source: string; bpm: number; beatsPerBar: number; beats: Array<{ sourceSec: number; downbeat?: boolean; beatInBar?: number }>; note: string };
+    expect(data).toMatchObject({ source: 'detected', bpm: 120, beatsPerBar: 4 });
+    expect(data.note).toMatch(/detected from its sound/);
+    expect(data.beats.slice(0, 5)).toEqual([
+      { index: 0, sourceSec: 0.5, downbeat: true, beatInBar: 1 },
+      { index: 1, sourceSec: 1, beatInBar: 2 },
+      { index: 2, sourceSec: 1.5, beatInBar: 3 },
+      { index: 3, sourceSec: 2, beatInBar: 4 },
+      { index: 4, sourceSec: 2.5, downbeat: true, beatInBar: 1 },
+    ]);
+    const eighths = runAgentTimelineTool(document, 'get_beat_grid', { assetId: 'song', detectedBeats, subdivision: 2, startSec: 3, endSec: 4 });
+    expect((eighths.data as { beats: Array<{ sourceSec: number }> }).beats.map((beat) => beat.sourceSec)).toEqual([3, 3.3, 3.6, 3.9]);
+    const downs = runAgentTimelineTool(document, 'get_beat_grid', { assetId: 'song', detectedBeats, downbeatsOnly: true });
+    expect((downs.data as { beats: Array<{ sourceSec: number }> }).beats.map((beat) => beat.sourceSec)).toEqual([0.5, 2.5]);
+    const fixed = runAgentTimelineTool(document, 'get_beat_grid', { assetId: 'song', detectedBeats, bpm: 60, endSec: 2 });
+    expect(fixed.data).toMatchObject({ source: 'bpm', bpm: 60 });
+    const none = runAgentTimelineTool(document, 'get_beat_grid', { assetId: 'song' });
+    expect(none.ok).toBe(false);
+    expect(none.ok ? '' : none.error).toMatch(/no BPM set/);
   });
 });
 
@@ -1142,7 +1240,6 @@ describe('remove_clips and swap_clip_media (v3)', () => {
       { start: 0, end: 2, text: '第一句话说完了' },
       { start: 3, end: 6, text: '第二句话要长一些才说完' },
     ] } } };
-    // The picture repeats a source: captions must not repeat with it.
     document = runAgentTimelineTool(document, 'swap_clip_media', { clipId: 's3', assetId: 'v' }).document!;
     const out = runAgentTimelineTool(document, 'set_captions', { on: true, script: '第一句话说完了\n第二句话\n要长一些才说完' });
     expect(out.ok, JSON.stringify(out)).toBe(true);
@@ -1160,7 +1257,6 @@ describe('remove_clips and swap_clip_media (v3)', () => {
   it('a words window in frames finds the words playing there, after cuts and reordering', () => {
     let document = emptyEditorDocumentV2({ fps: 30 });
     document = runAgentTimelineTool(document, 'register_media', { assets: [{ id: 'v', kind: 'video', url: 'https://cdn.example/v.mp4', durationSec: 30 }] }).document!;
-    // The timeline plays source 10–12s first, then 0–2s; source 2–10s is cut.
     document = runAgentTimelineTool(document, 'add_clips', { clips: [
       { id: 'late', role: 'primary', assetId: 'v', startFrame: 0, source: [10, 12] },
       { id: 'early', role: 'primary', assetId: 'v', startFrame: 60, source: [0, 2] },
@@ -1177,10 +1273,8 @@ describe('remove_clips and swap_clip_media (v3)', () => {
     };
     expect(read({ fromFrame: 60, toFrame: 120 }).map((word) => word.text)).toEqual(['alpha', 'beta']);
     expect(read({ fromFrame: 0, toFrame: 60 }).map((word) => word.text)).toEqual(['gamma']);
-    // A window over the whole timeline lists the words in the order they play.
     expect(read({ fromFrame: 0, toFrame: 120 }).map((word) => [word.text, word.startFrame])).toEqual([['gamma', 9], ['alpha', 66], ['beta', 84]]);
 
-    // A segments read of named rows returns those rows, under their own numbers, not the transcript.
     const whole = runAgentTimelineTool(document, 'get_transcript', {});
     expect(whole.summary).toBe('Read 3 transcript segments');
     const some = runAgentTimelineTool(document, 'get_transcript', { granularity: 'segments', segmentIndexes: [2, 0] });
@@ -1191,19 +1285,16 @@ describe('remove_clips and swap_clip_media (v3)', () => {
     expect(text).toMatch(/\n {2}2\. .*gamma/);
     expect(text).not.toContain('gone');
     expect(text.length).toBeLessThan((whole.data as { transcript: string }).transcript.length);
-    // A plain library asset's transcript is narrowed the same way.
     const library = { ...document, timeline: { ...document.timeline, tracks: document.timeline.tracks.map((track) => ({ ...track, clips: [] })) } } as typeof document;
     const listed = (runAgentTimelineTool(library, 'get_transcript', { assetId: 'v', segmentIndexes: [1] }).data as { transcript: string }).transcript;
     expect(listed).toContain('gone');
     expect(listed).not.toContain('alpha');
-    // Rows that do not exist are refused with the range that does.
     expect(runAgentTimelineTool(document, 'get_transcript', { segmentIndexes: [9] })).toMatchObject({ ok: false, error: 'invalid_value', data: { path: 'segmentIndexes' } });
   });
 
   it('the playing transcript holds only what the timeline still plays, by stored row', () => {
     let document = emptyEditorDocumentV2({ fps: 30 });
     document = runAgentTimelineTool(document, 'register_media', { assets: [{ id: 'v', kind: 'video', url: 'https://cdn.example/v.mp4', durationSec: 30 }] }).document!;
-    // Row 0 (first take) is cut; row 1 plays whole; row 2 plays its first two words only.
     document = runAgentTimelineTool(document, 'add_clips', { clips: [
       { id: 'b', role: 'primary', assetId: 'v', startFrame: 0, source: [3, 6] },
       { id: 'c', role: 'primary', assetId: 'v', startFrame: 90, source: [7, 8.1] },
@@ -1226,22 +1317,18 @@ describe('remove_clips and swap_clip_media (v3)', () => {
       { id: 's1', role: 'primary', assetId: 'v', startFrame: 0, source: [5, 15] },
       { id: 's2', role: 'primary', assetId: 'v', startFrame: 300, source: [20, 30] },
     ] }).document!;
-    // Over the head (30–120), inside the clip on its words (150–210), and on the next clip (400–460).
     document = runAgentTimelineTool(document, 'set_texts', { items: [
       { id: 'head', text: '开头', startFrame: 30, durationFrames: 90 },
       { id: 'inside', text: '中间', startFrame: 150, durationFrames: 60 },
       { id: 'after', text: '后面', startFrame: 400, durationFrames: 60 },
     ] }).document!;
     const at = (doc: typeof document) => Object.fromEntries(doc.timeline.tracks.flatMap((track) => track.clips.map((clip) => [clip.id, [clip.startFrame, clip.startFrame + clip.durationFrames]])));
-    // Trim 2 s off the head: frames 0–60 leave every sync-locked lane.
     const trimmed = runAgentTimelineTool(document, 'set_clip_properties', { items: [{ clipId: 's1', source: [7, 15] }] });
     expect(trimmed.ok, JSON.stringify(trimmed)).toBe(true);
     expect(at(trimmed.document!)).toMatchObject({ s1: [0, 240], s2: [240, 540], head: [0, 60], inside: [90, 150], after: [340, 400] });
-    // Give the head 1 s more: 30 frames open at the clip start.
     const opened = runAgentTimelineTool(document, 'set_clip_properties', { items: [{ clipId: 's1', source: [4, 15] }] });
     expect(opened.ok, JSON.stringify(opened)).toBe(true);
     expect(at(opened.document!)).toMatchObject({ s1: [0, 330], s2: [330, 630], head: [60, 150], inside: [180, 240], after: [430, 490] });
-    // A new out-point still changes time at the end only.
     const tail = runAgentTimelineTool(document, 'set_clip_properties', { items: [{ clipId: 's1', source: [5, 13] }] });
     expect(at(tail.document!)).toMatchObject({ s1: [0, 240], head: [30, 120], inside: [150, 210], after: [340, 400] });
   });
@@ -1253,10 +1340,17 @@ describe('remove_clips and swap_clip_media (v3)', () => {
     document = runAgentTimelineTool(document, 'set_clip_framing', { items: [{ clipId: 's1', zoom: { preset: 'slow-push', atFrame: 30, durationFrames: 240 } }] }).document!;
     const split = runAgentTimelineTool(document, 'split_clips', { items: [{ clipId: 's1', atFrame: 150 }] });
     expect(split.ok, JSON.stringify(split)).toBe(true);
-    const zooms = split.document!.timeline.tracks[0]!.clips.map((clip) => (clip as { properties: { zoom?: Record<string, number> } }).properties.zoom);
-    expect(zooms[0]).toMatchObject({ atSec: 1, durationSec: 8 });
-    expect(zooms[1]).toMatchObject({ atSec: 0, durationSec: 4 });
-    expect(zooms[1]!.fromScale).toBeCloseTo(1 + 0.15 * 0.5, 4);
+    const whole = document.timeline.tracks[0]!.clips[0] as NarrativeTimelineClip;
+    const [left, right] = split.document!.timeline.tracks[0]!.clips as NarrativeTimelineClip[];
+    expect(left!.keyframes!.placement!.map((key) => key.frame)).toEqual([30, 150]);
+    expect(right!.keyframes!.placement!.map((key) => key.frame)).toEqual([0, 120]);
+    const same = (part: NarrativeTimelineClip, local: number, frame: number) => {
+      const shown = placementAt(part, local).crop!;
+      const original = placementAt(whole, frame).crop!;
+      for (const key of ['x', 'y', 'w', 'h'] as const) expect(shown[key]).toBeCloseTo(original[key], 3);
+    };
+    for (const frame of [0, 60, 149]) same(left!, frame, frame);
+    for (const frame of [150, 200, 260, 299]) same(right!, frame - 150, frame);
   });
 
   it('script captions say when their position was moved into the safe area', () => {
@@ -1277,7 +1371,6 @@ describe('remove_clips and swap_clip_media (v3)', () => {
     expect(placed.ok, JSON.stringify(placed)).toBe(true);
     const clip = placed.document!.timeline.tracks.flatMap((track) => track.clips).find((entry) => entry.id === 't1') as { sourceInSec: number; sourceOutSec: number };
     expect(clip.sourceOutSec).toBeLessThanOrEqual(0.093);
-    // A level change on it (alone or in a batch) is not refused for its length.
     const louder = runAgentTimelineTool(placed.document!, 'set_clip_properties', { items: [{ clipId: 't1', volumeDb: -6 }, { clipId: 'n1', volumeDb: 2 }] });
     expect(louder.ok, JSON.stringify(louder)).toBe(true);
   });
@@ -1307,7 +1400,6 @@ describe('manage_tracks create (agent-created lanes)', () => {
     expect(trackId).toMatch(/^track_audio/);
     const committed = normalizeCommittedDocument(created.document!);
     expect(committed.timeline.tracks.find((track) => track.id === trackId)).toMatchObject({ type: 'audio', role: 'narration', clips: [] });
-    // Removing it is still an explicit act.
     const removed = runAgentTimelineTool(committed, 'manage_tracks', { action: 'remove', trackId });
     expect(removed.ok).toBe(true);
     expect((removed.data as { trackId: string }).trackId).toBe(trackId);
@@ -1320,7 +1412,7 @@ describe('add_clips duplicate (graphics lane selection)', () => {
     const composition = {
       ...emptyComposition(),
       video: { url: 'blob:main', durationSec: 20 },
-      shots: [{ id: 'main', srcStart: 0, srcEnd: 20, treatment: 'full' as const }],
+      shots: [{ id: 'main', srcStart: 0, srcEnd: 20 }],
       blocks: [{ id: 'card', templateId: 'custom', slots: { innerHtml: '<div>1</div>', timelineBody: '' }, startSec: 1, durationSec: 3, trackIndex: 2 }],
     };
     let document = compositionToEditorDocument({ projectId: 'dup', composition, videoSig: 'sig' }).document;
@@ -1421,7 +1513,6 @@ describe('speech edits reach narration placed as audio', () => {
     const clips = cut.document!.timeline.tracks.flatMap((track) => track.clips);
     const narration = clips.filter((clip) => 'assetId' in clip && clip.assetId === 'voice');
     expect(narration.reduce((frames, clip) => frames + clip.durationFrames, 0)).toBe(60);
-    // The picture under the removed passage went with it: 300 → 240 frames of spine.
     expect(clips.filter((clip) => 'assetId' in clip && clip.assetId === 'cam').reduce((frames, clip) => frames + clip.durationFrames, 0)).toBe(240);
   });
 

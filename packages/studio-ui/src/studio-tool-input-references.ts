@@ -13,7 +13,6 @@ const stripAt = (value: string) => value.startsWith('@') ? value.slice(1) : valu
 export const localAssetReference = (entry: Pick<LocalAssetIndexEntry, 'assetId'>): string =>
   `local:${entry.assetId}`;
 
-/** An entry is addressable only through its logical id; content signatures never travel through tool inputs. */
 const addressableLocalAsset = (entry: LocalAssetIndexEntry): boolean => !!entry.assetId && !!entry.contentSig;
 
 const sharedPrefixLength = (left: string, right: string): number => {
@@ -22,14 +21,8 @@ const sharedPrefixLength = (left: string, right: string): number => {
   return index;
 };
 
-// A model retyping an id from memory most often garbles the uuid TAIL (dropped segment, merged
-// groups) — far beyond any edit-distance cap. An intact prefix covering at least the full first
-// uuid group still identifies the asset when exactly one registered id shares it.
 const UNIQUE_PREFIX_MIN = 'local_'.length + 8;
 
-/** Resolve a project asset id (bare, `local:`-prefixed, `@`-prefixed), its mention token, or — for the
- * fields that are declared as signatures (localSig / sig on import registrations) — an exact content
- * signature while it names one entry. Mention tokens derived from a signature are no longer accepted. */
 export function resolveLocalAssetReference(
   value: string,
   localAssets: readonly LocalAssetIndexEntry[],
@@ -90,8 +83,6 @@ function normalizeValue(
   );
 }
 
-/** One normalization boundary for every chat/MCP tool call. Tools receive canonical project ids;
- * legacy local signatures are resolved here and never need their own @-pill compatibility branch. */
 export function normalizeStudioToolInputReferences(
   toolId: string,
   input: Record<string, unknown>,

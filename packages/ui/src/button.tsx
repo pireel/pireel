@@ -8,14 +8,11 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        // Use primary/accent for the one principal action in a panel.
-        // Navigation, filters and utility actions use default/secondary/ghost.
         default: 'border border-line-2 bg-panel text-ink shadow-sm hover:border-line-2 hover:bg-panel-2',
         primary: 'border border-primary bg-primary text-primary-foreground shadow-sm hover:opacity-90',
         accent: 'border border-accent bg-accent text-accent-foreground shadow-sm hover:brightness-95',
         lime: 'border border-lime bg-lime text-[#1F2A00] hover:brightness-95',
         ghost: 'bg-transparent hover:bg-panel-2 text-ink',
-        // shadcn compat
         destructive: 'border border-rose bg-rose text-white hover:brightness-95',
         outline: 'border border-line-2 bg-transparent hover:bg-panel-2 text-ink',
         secondary: 'border border-line bg-panel-2 text-ink hover:border-line-2 hover:bg-panel',

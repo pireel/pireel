@@ -1,30 +1,17 @@
 import { normalizeProjectOutputs, type StudioProjectOutputs } from './project-outputs';
 
-/** Increment only for destructive editor-context migrations that require stale tabs to reload. */
 export const STUDIO_PROJECT_CONTEXT_SCHEMA_VERSION = 3;
 
-/** Index record of one project asset. Bytes live in the cloud rendezvous (cloudKey) with the device
- * OPFS as a cache; syncing this record lets every deliverable, browser and offline agent see the
- * same project media library. */
 export interface LocalAssetIndexEntry {
-  /** Stable logical identity inside the project. Chat/timeline references use this, never a path. */
   assetId: string;
-  /** Content identity used for byte validation, cache reuse and cloud deduplication. */
   contentSig: string;
-  /** Cloud byte-rendezvous key (content-addressed R2 object). Present once the bytes were uploaded;
-   * any device can then retrieve the asset without the original file. */
   cloudKey?: string;
-  /** Video only: bare storage key of a small first-frame poster, extracted once so cards show an
-   * image instead of decoding the video. Absent = not extracted yet (filled in the background). */
   posterKey?: string;
-  /** @deprecated Compatibility mirror for schema-v3 clients deployed before assetId existed. */
   sig: string;
   label: string;
-  /** Absent on legacy entries = video. */
   kind?: 'video' | 'image' | 'audio';
   w?: number | null;
   h?: number | null;
-  /** Probed at import so offline placement and validation never need the bytes. */
   durationSec?: number | null;
   size?: number | null;
   mime?: string | null;
@@ -36,17 +23,12 @@ export interface LocalAssetIndexEntry {
   createdAt: number;
 }
 
-/** Project-level state that is intentionally outside any one V2 timeline. */
 export interface StudioProjectContext {
   schemaVersion: typeof STUDIO_PROJECT_CONTEXT_SCHEMA_VERSION;
   outputs?: StudioProjectOutputs;
-  /** Shared media-library directory. A deliverable document only keeps assets it actually uses. */
   localAssets?: LocalAssetIndexEntry[];
 }
 
-/** Directory entries carry their logical id and content signature explicitly. Entries that predate
- * either (sig-only drafts from before 2026-09) were reconciled once by scripts/migrate-studio-asset-ids.ts
- * and are dropped here rather than re-derived at read time. */
 function sanitizeLocalAssets(value: unknown): LocalAssetIndexEntry[] {
   if (!Array.isArray(value)) return [];
   const out: LocalAssetIndexEntry[] = [];

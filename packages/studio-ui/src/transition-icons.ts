@@ -1,7 +1,6 @@
 import { Aperture, ArrowLeftRight, Blend, Blinds, BookOpen, Box, ChevronsRight, Clock, Contrast, DoorOpen, Droplet, Eye, FastForward, Flame, Focus, Grid2x2, Heart, LayoutGrid, Maximize2, MonitorOff, Moon, MoveRight, PanelRightOpen, RefreshCw, RotateCw, Sparkles, SquareSplitHorizontal, SquareStack, Sun, Tornado, Tv, Vibrate, WavesHorizontal, Zap, ZoomIn, type LucideIcon } from 'lucide-react';
 import type { CutTransitionEffect } from '@pireel/studio-engine/composition';
 
-/** One glyph per cut transition, read at a glance on the timeline's transition lane. */
 const ICONS: Record<CutTransitionEffect, LucideIcon> = {
   fade: Blend,
   fadeblack: Moon,

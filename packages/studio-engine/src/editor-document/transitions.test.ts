@@ -9,7 +9,7 @@ function spine(transIn?: NarrativeTimelineClip['properties']['transIn']): Editor
   document.assets.video = { id: 'video', kind: 'video', locator: { localSig: 'sig' }, metadata: { durationSec: 20 } };
   const clip = (id: string, startFrame: number, extra: Partial<NarrativeTimelineClip['properties']> = {}): NarrativeTimelineClip => ({
     id, kind: 'narrative', assetId: 'video', startFrame, durationFrames: 90, enabled: true,
-    sourceInSec: startFrame / 30, sourceOutSec: startFrame / 30 + 3, properties: { treatment: 'full', ...extra },
+    sourceInSec: startFrame / 30, sourceOutSec: startFrame / 30 + 3, properties: { ...extra },
   });
   const primary = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId)!;
   primary.clips = [clip('a', 0), clip('b', 90, transIn ? { transIn } : {})];

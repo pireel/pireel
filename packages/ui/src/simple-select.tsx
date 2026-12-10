@@ -9,12 +9,10 @@ interface Option {
   disabled?: boolean;
 }
 
-/** A select item cannot carry an empty value, so an empty option travels under this stand-in. */
 const EMPTY = '\u0000empty';
 const encode = (value: string) => (value === '' ? EMPTY : value);
 const decode = (value: string) => (value === EMPTY ? '' : value);
 
-/** `Select` from a list of options, for forms and filters that need nothing more. */
 export function SimpleSelect({
   value,
   onValueChange,
@@ -24,7 +22,6 @@ export function SimpleSelect({
   ariaLabel,
   className,
 }: {
-  /** Controlled value. null means unselected (shows placeholder). */
   value: string | null;
   onValueChange?: (v: string) => void;
   options: readonly Option[];

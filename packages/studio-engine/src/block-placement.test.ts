@@ -30,8 +30,8 @@ describe('applyBlockPlacement', () => {
 
   it('xPct/yPct:绝对定位,越界收进画布', () => {
     const r = applyBlockPlacement(blk({ x: 0.1, y: 0.1, w: 0.3, h: 0.2 }), { xPct: 90, yPct: 95 })!;
-    expect(r.box!.x).toBeCloseTo(0.7); // clamp 到 1-w
-    expect(r.box!.y).toBeCloseTo(0.8); // clamp 到 1-h
+    expect(r.box!.x).toBeCloseTo(0.7);
+    expect(r.box!.y).toBeCloseTo(0.8);
   });
 
   it('dxPct/dyPct:相对推移', () => {

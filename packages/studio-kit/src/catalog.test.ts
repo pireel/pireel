@@ -1,7 +1,3 @@
-/**
- * The catalogue is what a model reads; the schema is what the parser enforces. These pin the
- * two together, so a component or a field can never exist in one and not the other.
- */
 
 import { describe, expect, it } from 'vitest';
 import { catalogText, surfaceText } from './catalog';
@@ -28,7 +24,6 @@ describe('catalogue', () => {
   });
 
   it('describes surface props once, not per component', () => {
-    // The count is what matters: eight components must not repeat five surface lines each.
     expect(text).not.toContain('surfaceColor');
     expect(surfaceText()).toContain('surfaceColor');
   });
@@ -40,7 +35,7 @@ describe('catalogue', () => {
 
   it('carries length caps, so the model knows what will fit', () => {
     expect(text).toContain('value: text ≤16 (required)');
-    expect(text).toContain('title: text ≤24 (required)'); // lowerThird
+    expect(text).toContain('title: text ≤24 (required)');
   });
 
   it('describes row props inline with their fields', () => {
@@ -54,7 +49,6 @@ describe('catalogue', () => {
   });
 
   it('every enum member named in the catalogue actually parses', () => {
-    // The catalogue promising a variant the parser rejects is the exact drift this guards.
     for (const [id, def] of Object.entries(components)) {
       const props = (def.jsonSchema as { properties: Record<string, { enum?: string[] }> }).properties;
       for (const [name, s] of Object.entries(props)) {

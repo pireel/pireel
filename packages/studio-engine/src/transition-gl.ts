@@ -1,24 +1,9 @@
-/**
- * gl-transitions mixing layer (single source, shared by all three ends):
- *  - GLSL shader bodies taken verbatim from gl-transitions (gl-transitions.com,
- *    MIT), params baked to constants, keeping only direction as a uniform (for
- *    push/wipe);
- *  - GL_MIXER_SRC = pure-ES5 WebGL renderer as a **function source string** — the
- *    preview shim (inline iframe script, can't import) concatenates it directly,
- *    while the export end/panel use createGlMixer (new Function over the same
- *    source) — one mixer implementation, no "change one place, forget another".
- *  - Texture upload with UNPACK_FLIP_Y (gl-transitions uv origin is bottom-left);
- *    from/to are any TexImageSource (ImageBitmap / Canvas / OffscreenCanvas).
- */
 
 import type { CutTransitionEffect } from './composition-core';
 import { GALLERY_GLSL } from './transition-gl-gallery';
 
-/** The first ten, hand-tuned from the gallery (edge softness tightened for real footage). */
 const TUNED_GLSL = {
-  // fade (gre)
   fade: `vec4 transition(vec2 uv){ return mix(getFromColor(uv), getToColor(uv), progress); }`,
-  // fadecolor (gre) — baked to black
   fadeblack: `
 const vec3 fcolor = vec3(0.0);
 const float colorPhase = 0.4;
@@ -28,7 +13,6 @@ vec4 transition(vec2 uv){
     mix(vec4(fcolor,1.0), getToColor(uv), smoothstep(colorPhase, 1.0, progress)),
     progress);
 }`,
-  // directional (Gaëtan Renaudeau)
   directional: `
 vec4 transition(vec2 uv){
   vec2 p = uv + progress * sign(direction);
@@ -38,7 +22,6 @@ vec4 transition(vec2 uv){
     getFromColor(f),
     step(0.0, p.y) * step(p.y, 1.0) * step(0.0, p.x) * step(p.x, 1.0));
 }`,
-  // directionalwipe (gre) — smoothness=0.5
   directionalwipe: `
 const vec2 wcenter = vec2(0.5, 0.5);
 const float wsmoothness = 0.1; // upstream default 0.5 = half-screen feather, reads as a dissolve on real footage — tighten it to feel like a wipe
@@ -51,7 +34,6 @@ vec4 transition(vec2 uv){
     (1.0 - smoothstep(-wsmoothness, 0.0, v.x * uv.x + v.y * uv.y - (d - 0.5 + progress * (1.0 + wsmoothness))));
   return mix(getFromColor(uv), getToColor(uv), m);
 }`,
-  // circleopen (gre) — smoothness=0.3, opening=true
   circleopen: `
 const float csmoothness = 0.08; // tighten the circle edge (upstream default 0.3 too soft)
 const vec2 ccenter = vec2(0.5, 0.5);
@@ -61,7 +43,6 @@ vec4 transition(vec2 uv){
   float m = smoothstep(-csmoothness, 0.0, SQRT_2 * distance(ccenter, uv) - x * (1.0 + csmoothness));
   return mix(getFromColor(uv), getToColor(uv), 1.0 - m);
 }`,
-  // windowslice (gre) — count=10, smoothness=0.5
   windowslice: `
 const float wscount = 10.0;
 const float wssmoothness = 0.5; // upstream default: a wide ramp is what makes multiple blinds open/close at once; tightening degrades it to a hard-edge wipe
@@ -70,7 +51,6 @@ vec4 transition(vec2 p){
   float s = step(pr, fract(wscount * p.x));
   return mix(getFromColor(p), getToColor(p), s);
 }`,
-  // CrossZoom (rectalogic, adapted from TWGL sample) —— strength=0.4
   crosszoom: `
 const float czstrength = 0.4;
 const float PI = 3.141592653589793;
@@ -104,7 +84,6 @@ vec4 transition(vec2 uv){
   }
   return vec4(color / total, 1.0);
 }`,
-  // rotate_scale_fade (Fernando Kuteken) —— center=0.5, rotations=1, scale=8
   rotatescale: `
 const vec2 rcenter = vec2(0.5, 0.5);
 const float rotations = 1.0;
@@ -124,7 +103,6 @@ vec4 transition(vec2 uv){
   if (rotatedUv.x < 0.0 || rotatedUv.x > 1.0 || rotatedUv.y < 0.0 || rotatedUv.y > 1.0) return backColor;
   return mix(getFromColor(rotatedUv), getToColor(rotatedUv), progress);
 }`,
-  // GlitchMemories (Gunnar Roth)
   glitch: `
 vec4 transition(vec2 p){
   vec2 block = floor(p.xy / vec2(16));
@@ -140,7 +118,6 @@ vec4 transition(vec2 p){
     mix(getFromColor(blue), getToColor(blue), progress).b,
     1.0);
 }`,
-  // Dreamy (mikolalysenko)
   dreamy: `
 vec2 doffset(float progress, float x, float theta){
   float phase = progress * progress + progress + theta;
@@ -152,17 +129,8 @@ vec4 transition(vec2 p){
 }`,
 };
 
-/** effect id → transition GLSL (gl-transitions spec: implement vec4 transition(vec2 uv),
- *  with getFromColor/getToColor/progress/ratio/direction available). */
 export const TRANSITION_GLSL: Record<CutTransitionEffect, string> = { ...TUNED_GLSL, ...GALLERY_GLSL };
 
-/**
- * WebGL mixer (ES5 function source, single source): (W, H, defs) => { canvas, render } | null.
- * render(fromSrc, toSrc, effectId, progress, dirX, dirY) draws the result onto its
- * own canvas; returns false = that effect failed to compile / GL unavailable
- * (caller degrades). Uploads with FLIP_Y (gl-transitions bottom-left uv origin);
- * programs are lazily compiled and cached per effect.
- */
 export const GL_MIXER_SRC = `function (W, H, defs) {
   var cv = typeof OffscreenCanvas !== 'undefined' && typeof document === 'undefined' ? new OffscreenCanvas(W, H) : (function(){ var c = document.createElement('canvas'); c.width = W; c.height = H; return c; })();
   var gl = cv.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true, antialias: false });
@@ -192,15 +160,21 @@ export const GL_MIXER_SRC = `function (W, H, defs) {
       var sh = gl.createShader(type);
       gl.shaderSource(sh, code);
       gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { try { console.warn('[hf] transition shader', id, gl.getShaderInfoLog(sh)); } catch (e) {} return null; }
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { try { console.warn('[hf] transition shader', id, gl.getShaderInfoLog(sh)); } catch (e) {} gl.deleteShader(sh); return null; }
       return sh;
     };
     var vsh = mk(gl.VERTEX_SHADER, VS);
     var fsh = mk(gl.FRAGMENT_SHADER, HEAD + src + TAIL);
-    if (!vsh || !fsh) { progs[id] = null; return null; }
+    if (!vsh || !fsh) {
+      if (vsh) gl.deleteShader(vsh);
+      if (fsh) gl.deleteShader(fsh);
+      progs[id] = null;
+      return null;
+    }
     var pr = gl.createProgram();
     gl.attachShader(pr, vsh); gl.attachShader(pr, fsh); gl.linkProgram(pr);
-    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { progs[id] = null; return null; }
+    gl.deleteShader(vsh); gl.deleteShader(fsh);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { gl.deleteProgram(pr); progs[id] = null; return null; }
     progs[id] = {
       p: pr,
       a: gl.getAttribLocation(pr, 'a'),
@@ -212,25 +186,46 @@ export const GL_MIXER_SRC = `function (W, H, defs) {
     };
     return progs[id];
   };
-  var keyA = null, keyB = null; // texture content version: same key skips texImage2D (full-res upload is the bulk of per-tick recompositing)
-  var upload = function (unit, tex, srcImg, key, cur) {
-    if (key != null && key === cur) return cur;
+  var stateA = { key: null, w: 0, h: 0 }, stateB = { key: null, w: 0, h: 0 };
+  var dimOf = function (srcImg) {
+    var sw = srcImg.videoWidth || srcImg.naturalWidth || srcImg.displayWidth || srcImg.width || 0;
+    var sh = srcImg.videoHeight || srcImg.naturalHeight || srcImg.displayHeight || srcImg.height || 0;
+    return typeof sw === 'number' && typeof sh === 'number' && sw > 0 && sh > 0 ? [sw, sh] : [0, 0];
+  };
+  var upload = function (unit, tex, srcImg, key, state) {
+    if (key != null && key === state.key) return;
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, srcImg);
-    return key == null ? null : key;
+    var dims = dimOf(srcImg);
+    try {
+      if (dims[0] > 0 && dims[0] === state.w && dims[1] === state.h) {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, srcImg);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, srcImg);
+        state.w = dims[0];
+        state.h = dims[1];
+      }
+      state.key = key == null ? null : key;
+    } catch (e) {
+      state.key = null;
+      state.w = 0;
+      state.h = 0;
+      throw e;
+    }
   };
+  var disposed = false;
   return {
     canvas: cv,
     render: function (fromSrc, toSrc, id, p, dx, dy, fromKey, toKey) {
+      if (disposed || gl.isContextLost()) return false;
       var pr = compile(id);
       if (!pr) return false;
       try {
         gl.viewport(0, 0, W, H);
         gl.useProgram(pr.p);
-        keyA = upload(0, texA, fromSrc, fromKey, keyA);
-        keyB = upload(1, texB, toSrc, toKey, keyB);
+        upload(0, texA, fromSrc, fromKey, stateA);
+        upload(1, texB, toSrc, toKey, stateB);
         gl.uniform1i(pr.from, 0);
         gl.uniform1i(pr.to, 1);
         gl.uniform1f(pr.progress, p);
@@ -243,15 +238,36 @@ export const GL_MIXER_SRC = `function (W, H, defs) {
         return true;
       } catch (e) { return false; }
     },
+    dispose: function () {
+      if (disposed) return;
+      disposed = true;
+      try {
+        if (!gl.isContextLost()) {
+          if (texA) gl.deleteTexture(texA);
+          if (texB) gl.deleteTexture(texB);
+          if (buf) gl.deleteBuffer(buf);
+          for (var k in progs) {
+            if (Object.prototype.hasOwnProperty.call(progs, k) && progs[k]) gl.deleteProgram(progs[k].p);
+          }
+          var ext = gl.getExtension('WEBGL_lose_context');
+          if (ext) ext.loseContext();
+        }
+      } catch (e) {}
+      progs = {};
+      stateA.key = null; stateA.w = 0; stateA.h = 0;
+      stateB.key = null; stateB.w = 0; stateB.h = 0;
+      cv.width = 0;
+      cv.height = 0;
+    },
   };
 }`;
 
 export interface GlMixer {
   canvas: HTMLCanvasElement | OffscreenCanvas;
   render: (fromSrc: TexImageSource, toSrc: TexImageSource, id: string, p: number, dx?: number, dy?: number, fromKey?: string, toKey?: string) => boolean;
+  dispose: () => void;
 }
 
-/** For export end/panel: instantiate the same GL_MIXER_SRC (byte-for-byte identical to the shim's mixer). */
 export function createGlMixer(W: number, H: number): GlMixer | null {
   try {
     const factory = new Function(`return (${GL_MIXER_SRC})`)() as (w: number, h: number, defs: Record<string, string>) => GlMixer | null;
@@ -261,7 +277,6 @@ export function createGlMixer(W: number, H: number): GlMixer | null {
   }
 }
 
-/** Our direction semantics (B's travel direction) → gl-transitions' direction uniform (y-axis up). */
 export function glDirection(dir: 'up' | 'down' | 'left' | 'right'): [number, number] {
   switch (dir) {
     case 'left':

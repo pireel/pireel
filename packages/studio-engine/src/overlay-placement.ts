@@ -1,11 +1,3 @@
-/**
- * Transport-independent placement contract for generated overlay Components.
- *
- * Agents describe intent in canvas percentages. The editor converts that intent once, before
- * generation, and every execution surface reuses the same normalized box for prompt context and
- * timeline insertion. This prevents the internal chat, browser MCP bridge and offline MCP runner
- * from generating for one shape and committing into another.
- */
 
 export interface EditableBlockBox {
   x: number;
@@ -21,9 +13,6 @@ export interface PlacementPercentInput {
   heightPct: number;
 }
 
-/** Initial overlay landing area. Portrait social video reserves extra room for platform chrome and
- * captions; landscape and square canvases use a lighter inset. Users can still move elements out of
- * this area manually after insertion. */
 export function editableOverlaySafeArea(canvasW: number, canvasH: number): EditableBlockBox {
   const portraitSocial = Number.isFinite(canvasW) && Number.isFinite(canvasH) && canvasW > 0 && canvasH / canvasW >= 1.45;
   return portraitSocial
@@ -31,8 +20,6 @@ export function editableOverlaySafeArea(canvasW: number, canvasH: number): Edita
     : { x: 0.05, y: 0.07, w: 0.9, h: 0.86 };
 }
 
-/** Scale down and clamp an automatically placed overlay into the delivery-safe landing area.
- * Intentional full-canvas layers remain full bleed. */
 export function fitEditableBoxIntoSafeArea(
   box: EditableBlockBox,
   canvasW: number,

@@ -15,11 +15,6 @@ export interface CaptionDocumentState {
   firstCaptionStartSec: number | null;
 }
 
-/**
- * Read caption prerequisites and output from canonical V2 track/asset identity.
- * The legacy Composition video field is only a runtime projection and may be null while a
- * multi-source primary lane is fully populated, so it must never gate caption activation.
- */
 export function inspectCaptionDocument(document: EditorDocumentV2): CaptionDocumentState {
   const primary = document.timeline.tracks.find(
     (track) => track.id === document.semantics.primaryNarrativeTrackId,

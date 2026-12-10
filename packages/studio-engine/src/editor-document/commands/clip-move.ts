@@ -12,7 +12,6 @@ export interface MoveEditorClipOptions {
   includeLinked?: boolean;
 }
 
-/** Move one clip, and by default every linked partner, as one timeline transaction. */
 export function moveEditorClip(document: EditorDocumentV2, options: MoveEditorClipOptions): EditorCommandResult {
   const issue = validateEditorDocumentV2(document).find((candidate) => candidate.severity === 'error');
   if (issue) return commandFailure(document, 'invalid-document', issue.message, { path: issue.path });

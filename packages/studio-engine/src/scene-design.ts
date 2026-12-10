@@ -5,24 +5,12 @@ export const SCENE_DESIGNS_ARTIFACT_KEY = 'sceneDesigns';
 export const SCENE_DESIGNS_ARTIFACT_KIND = 'pireel.scene-designs';
 export const SCENE_DESIGNS_MEDIA_TYPE = 'text/markdown';
 
-/**
- * A Scene's authored spatial-temporal idea.
- *
- * Every field remains prose on purpose. This is a persistent design artifact, not a menu of
- * layouts, Components or transitions. It gives later atomic timeline operations one shared
- * picture of the complete Scene rather than asking each operation to invent a local treatment.
- */
 export interface SceneDesign {
   sceneId: string;
-  /** The single visual argument and memorable payoff of the Scene. */
   designIntent: string;
-  /** Whole-canvas hierarchy and simultaneous relationships between source, media, type and graphics. */
   composition: string;
-  /** How the complete composition establishes, develops, emphasizes, holds and clears over time. */
   choreography: string;
-  /** How visual/audio state arrives from the previous Scene and hands material into the next. */
   continuity: string;
-  /** Observable conditions that must be true in the rendered result. */
   successCriteria: string;
 }
 
@@ -106,28 +94,6 @@ export function validateSceneDesignCollection(
   return issues;
 }
 
-export function sceneDesignCollectionFromInput(
-  value: unknown,
-  plan: DirectorPlan,
-): { designs?: SceneDesignCollection; issues: SceneDesignIssue[] } {
-  const issues = validateSceneDesignCollection(value, plan);
-  if (issues.length) return { issues };
-  const raw = value as { scenes: Array<Record<string, unknown>> };
-  return {
-    designs: {
-      scenes: raw.scenes.map((scene) => ({
-        sceneId: String(scene.sceneId).trim(),
-        designIntent: String(scene.designIntent).trim(),
-        composition: String(scene.composition).trim(),
-        choreography: String(scene.choreography).trim(),
-        continuity: String(scene.continuity).trim(),
-        successCriteria: String(scene.successCriteria).trim(),
-      })),
-    },
-    issues: [],
-  };
-}
-
 export function sceneDesignsToMarkdown(collection: SceneDesignCollection): string {
   const scenes = collection.scenes.map((scene) => [
     `## Scene: ${escapeBody(scene.sceneId)}`,
@@ -164,16 +130,10 @@ export function sceneDesignsFromDocument(document: EditorDocumentV2): SceneDesig
   return isSceneDesignMarkdownArtifact(value) ? sceneDesignsFromMarkdown(value.content) : null;
 }
 
-export function sceneDesignsMarkdownFromDocument(document: EditorDocumentV2): string | null {
-  const value = artifactRecord(document.semantics.artifacts)[SCENE_DESIGNS_ARTIFACT_KEY];
-  return isSceneDesignMarkdownArtifact(value) ? value.content : null;
-}
-
 export function sceneDesignForDocument(document: EditorDocumentV2, sceneId: string): SceneDesign | undefined {
   return sceneDesignsFromDocument(document)?.scenes.find((scene) => scene.sceneId === sceneId);
 }
 
-/** Merge progressive Scene passes while keeping untouched Scene designs stable. */
 export function withSceneDesignsInSemantics(
   semantics: EditorSemanticState,
   incoming: SceneDesignCollection,

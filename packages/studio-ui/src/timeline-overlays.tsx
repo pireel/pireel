@@ -1,14 +1,11 @@
 'use client';
 
-/** Playhead-store-subscribed timeline overlays: only these small components re-render at 60fps during playback. */
 
 import { usePlayheadT } from './playhead';
 import { useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 
 const PLAYHEAD_HIT_RADIUS_PX = 8;
 
-/** The hovered timeline second, kept outside React state so following the pointer re-renders only
- *  the guide line, never the whole timeline. */
 export interface TimelineHover {
   get(): number | null;
   set(second: number | null): void;
@@ -32,14 +29,12 @@ export function createTimelineHover(): TimelineHover {
   };
 }
 
-/** The hover guide, or the frame-pick cursor while Chat is asking for a frame. */
 export function TimelineHoverLine({ hover, pps, framePick }: { hover: TimelineHover; pps: number; framePick: boolean }) {
   const second = useSyncExternalStore(hover.subscribe, hover.get, () => null);
   if (second == null) return null;
   return framePick ? <FramePickCursor second={second} pps={pps} /> : <HoverCursor second={second} pps={pps} />;
 }
 
-/** Hover guide yields inside the playhead's full-height drag target. */
 export function HoverCursor({ second, pps }: { second: number; pps: number }) {
   const playheadSecond = usePlayheadT();
   if (Math.abs(second - playheadSecond) * pps <= PLAYHEAD_HIT_RADIUS_PX) return null;
@@ -51,7 +46,6 @@ export function HoverCursor({ second, pps }: { second: number; pps: number }) {
   );
 }
 
-/** Inspector-style guide shown while Chat is asking the user to pick an exact frame. */
 export function FramePickCursor({ second, pps }: { second: number; pps: number }) {
   return (
     <div
@@ -66,11 +60,6 @@ export function FramePickCursor({ second, pps }: { second: number; pps: number }
   );
 }
 
-/** Playhead cursor: subscribes to the playhead store — at 60fps during playback only this small
- *  component re-renders, not the whole timeline.
- *  Horizontal move must use transform: changing left triggers layout + layout-shift every frame,
- *  fights the engine's rAF for the main thread, and causes visible stutter inside transition
- *  windows (confirmed via the user's Performance panel). */
 export function PlayheadCursor({
   pps,
   onPointerDown,
@@ -80,17 +69,13 @@ export function PlayheadCursor({
 }) {
   const t = usePlayheadT();
   return (
-    // above the sticky ruler (z-45), so the line still reads across it — but under the sticky gutter (z-50)
     <div className="pointer-events-none absolute top-0 bottom-0 left-0 z-[46] will-change-transform" style={{ transform: `translateX(${t * pps}px)` }}>
-      {/* The full-height transparent hit target makes every part of the playhead draggable without
-          making the visible cursor visually heavy. */}
       <div
         data-playhead-drag
         className="pointer-events-auto absolute top-0 bottom-0 -left-2 w-4 cursor-ew-resize touch-none"
         onPointerDown={onPointerDown}
       />
       <div className="absolute top-0 bottom-0 -left-px w-0.5 bg-rose" />
-      {/* Head marker: down-pointing arrow (border triangle, 8px base aligned with the line) */}
       <div className="absolute top-0 -left-[4px] h-0 w-0 border-x-4 border-t-[6px] border-x-transparent border-t-rose drop-shadow" />
     </div>
   );

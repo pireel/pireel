@@ -34,10 +34,22 @@ const hasDefaultLayerScale = (box: MediaBox) => (
   Math.abs(box.w - 1) <= 0.0001 && Math.abs(box.h - 1) <= 0.0001
 );
 
-/** Match mainstream-editor ratio changes: width is the stable normalized scale axis, height
- * compensates for the new canvas aspect, and the clip remains around the same relative centre. */
 function reflowCustomMediaBox(box: MediaBox, canvasAspectScale: number): MediaBox {
   return resizeAroundRelativeCentre(box, box.w, box.h * canvasAspectScale);
+}
+
+function insideCanvas(box: MediaBox): MediaBox {
+  const k = Math.min(1, 1 / box.w, 1 / box.h);
+  const w = r4(box.w * k);
+  const h = r4(box.h * k);
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  return {
+    x: r4(Math.min(1 - w, Math.max(0, cx - w / 2))),
+    y: r4(Math.min(1 - h, Math.max(0, cy - h / 2))),
+    w,
+    h,
+  };
 }
 
 function reflowMediaClip(
@@ -54,27 +66,20 @@ function reflowMediaClip(
 
   const current = clip.box ?? FULL_MEDIA_BOX;
   const canvasAspectScale = (to.width / to.height) / (from.width / from.height);
-  const boxKeyframes = clip.kind === 'media' ? clip.keyframes?.box : undefined;
-  const hasScaleAnimation = !!boxKeyframes?.length;
-  // The compositor already owns default contain/cover fitting inside the full media layer. Keeping
-  // that wrapper intact is our equivalent of a professional NLE's new-canvas fitTransform; materializing the
-  // visible fit here would apply the same fit twice and break source-aware framing treatments.
+  const keys = clip.keyframes?.placement;
+  const hasScaleAnimation = !!keys?.some((key) => key.box);
   if (!hasScaleAnimation && hasDefaultLayerScale(current)) return clip;
-  const box = reflowCustomMediaBox(current, canvasAspectScale);
-  if (clip.kind === 'narrative') return { ...clip, box };
-  const nextBoxKeyframes = boxKeyframes?.map((keyframe) => ({
-    ...keyframe,
-    ...reflowCustomMediaBox(keyframe, canvasAspectScale),
-  }));
+  const box = insideCanvas(reflowCustomMediaBox(current, canvasAspectScale));
+  const placement = hasScaleAnimation
+    ? keys!.map((key) => (key.box ? { ...key, box: { ...key.box, ...reflowCustomMediaBox(key.box, canvasAspectScale) } } : key))
+    : undefined;
   return {
     ...clip,
     box,
-    ...(nextBoxKeyframes ? { keyframes: { ...clip.keyframes, box: nextBoxKeyframes } } : {}),
-  };
+    ...(placement ? { keyframes: { ...clip.keyframes, placement } } : {}),
+  } as TimelineClip;
 }
 
-/** Patch deliberate output dimensions. Aspect changes uniformly rebase native media transforms;
- * default-fit clips are re-fitted while custom clips keep their relative centre and width scale. */
 export function patchEditorCanvas(document: EditorDocumentV2, patch: CanvasPatch): EditorCommandResult {
   const issue = validateEditorDocumentV2(document).find((candidate) => candidate.severity === 'error');
   if (issue) return commandFailure(document, 'invalid-document', issue.message, { path: issue.path });

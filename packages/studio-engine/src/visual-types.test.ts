@@ -120,7 +120,7 @@ describe('visualTimelineForAgent', () => {
         },
       ],
     };
-    const main: VideoShot[] = [{ id: 's1', srcStart: 0, srcEnd: 10, treatment: 'full' }];
+    const main: VideoShot[] = [{ id: 's1', srcStart: 0, srcEnd: 10 }];
     expect(rejectStableFramingSplits(main, timeline, [0.5, 5, 9.5])).toEqual([
       { atSec: 5, sourceSec: 5, stableSourceRange: [0, 10], suggestedAtSecs: [] },
     ]);

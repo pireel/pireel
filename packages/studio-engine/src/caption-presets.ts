@@ -1,16 +1,5 @@
-/**
- * Shared global subtitle presets: classic appearances, whole-caption entrances,
- * speech-timed reveal, and bundled spoken-word emphasis. The renderer and tools
- * use this same catalog. Presets do not change font size or weight; those remain
- * user controls. Older presets retain their existing static / emphasis behavior.
- */
 
-/** Global caption font-size base (canvas px at scale=1) — every preset renders at this size; user
- *  scaling multiplies it. 64 is 6% of a 1080-wide portrait canvas: between the 4% a mainstream
- *  web editor defaults to and the ~8% a desktop NLE lands on for portrait (it sizes by height).
- *  Layout math (line split budget / size dropdown / selection box) all anchor here. */
 export const BASE_CAPTION_FONT_PX = 64;
-/** Default (non-bold) caption weight — medium 500 reads cleanly on video; the bold toggle jumps to 800 (sub line 700). */
 export const CAPTION_WEIGHT_REGULAR = 500;
 export const CAPTION_WEIGHT_BOLD = 800;
 
@@ -18,19 +7,13 @@ export type CaptionMode = 'emphasis' | 'line';
 
 export interface CaptionPreset {
   id: string;
-  /** Display name shown on the panel. */
   name: string;
   mode: CaptionMode;
-  /** Body text color. */
   text: string;
-  /** Emphasized-word color (emphasis mode; absent = no color change, relies on deco). */
   emphasis?: string;
-  /** Full-line backing color (rounded bar, CSS color may carry alpha); absent = bare text. */
   bg?: string;
-  /** Per-word emphasis decoration: underline sliding under the current word / highlight box popping behind it. */
   deco?: 'underline' | 'highlight';
   decoColor?: string;
-  /** Font: default theme sans; serif = Noto Serif SC, mono = --font-num. */
   font?: 'serif' | 'mono';
   italic?: boolean;
   weight?: number;
@@ -38,43 +21,26 @@ export interface CaptionPreset {
   shadow?: string;
   plateRadiusEm?: number;
   plateBorder?: string;
-  /** Whole-caption entrance or speech-timed reveal, selected globally by preset. */
   motion?: 'fade' | 'rise' | 'pop' | 'slide' | 'blur' | 'typewriter';
-  /** Spoken-word emphasis is bundled with the global preset. */
   wordMotion?: 'pulse' | 'bounce' | 'glow';
-  /** Latin text renders (and is measured) in capitals. */
   upper?: boolean;
-  /** Letter spacing in em. */
   trackingEm?: number;
-  /** Whole caption rotation in degrees (negative = counter-clockwise). */
   tiltDeg?: number;
-  /** Artistic layout: each caption breaks into short stacked rows with their own size / color /
-   *  plate. Cue derivation and rendering share one row plan (captionStackRows), so a cue always
-   *  holds exactly what fits in maxRows rows. */
   stack?: CaptionStack;
 }
 
 export interface CaptionStack {
-  /** Row width budget in em of the base caption size (a row at scale s holds rowEm / s em). */
   rowEm: number;
-  /** At most 2 — captions never take more than two rows. */
   maxRows: 1 | 2;
-  /** Per-row size multipliers, cycled. */
   scales?: number[];
-  /** Per-row text colors, cycled (overrides the preset text color). */
   colors?: string[];
-  /** Per-row plates, cycled; replaces the single stack plate. */
   plates?: string[];
-  /** Alternate rows shift left / right by this many em. */
   staggerEm?: number;
   align?: 'center' | 'start';
 }
 
-/** Simple looks for the translation line: no stacking, no motion. */
 export const SUB_CAPTION_PRESET_IDS = ['ln-clean', 'ln-black', 'style-glass', 'ln-yellow', 'ln-mint', 'ln-navy'] as const;
 
-/** Artistic main-caption looks: single-line looks that run across the caption width (a smaller size fits
- *  more on a line), then short stacked rows (size contrast, tilt, per-row color and plates). */
 export const CAPTION_ART_PRESETS: CaptionPreset[] = [
   { id: 'art-beast-line', name: 'engine.artBeastLine', mode: 'emphasis', text: '#ffffff', emphasis: '#ffe600', weight: 900, upper: true, tiltDeg: -2, stroke: { color: '#000000', widthEm: 0.18 }, shadow: '0 0.09em 0 #000000' },
   { id: 'art-comic-line', name: 'engine.artComicLine', mode: 'line', text: '#ffe600', weight: 900, tiltDeg: 2, stroke: { color: '#000000', widthEm: 0.2 }, shadow: '0.06em 0.09em 0 #000000' },
@@ -119,7 +85,6 @@ export const CAPTION_STYLE_PRESETS: CaptionPreset[] = [
   { id: 'style-glass', name: 'engine.styleGlass', mode: 'line', text: '#ffffff', weight: 500, bg: 'rgba(16,22,29,0.58)', plateRadiusEm: 0.65, plateBorder: '0.025em solid rgba(255,255,255,0.5)', shadow: 'none' },
 ];
 
-/** One-line descriptions of the current looks, for agents choosing a preset (English, model-facing). */
 export const CAPTION_LOOK_HINTS: Record<string, string> = {
   'art-beast': 'bold caps, thick black outline, tilted, second row yellow',
   'art-keyline': 'small row then a big yellow key row',
@@ -152,8 +117,6 @@ export const CAPTION_LOOK_HINTS: Record<string, string> = {
 export const CAPTION_PRESETS: CaptionPreset[] = [
   ...CAPTION_ART_PRESETS,
   ...CAPTION_STYLE_PRESETS,
-  // —— Legacy looks (existing projects and pinned skills keep working) ——
-  // —— Word emphasis ——
   { id: 'em-yellow', name: 'engine.yellowPop', mode: 'emphasis', text: '#ffffff', emphasis: '#ffe34f' },
   { id: 'kw-yellow', name: 'engine.keyPhrases', mode: 'emphasis', text: '#ffffff', emphasis: '#ffe34f' },
   { id: 'em-green', name: 'engine.neonGreen', mode: 'emphasis', text: '#ffffff', emphasis: '#5affb6' },
@@ -165,7 +128,6 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
   { id: 'em-box-blue', name: 'engine.blueBlocks', mode: 'emphasis', text: '#ffffff', bg: 'rgba(0,89,255,0.85)', deco: 'highlight', decoColor: '#000000' },
   { id: 'em-pink', name: 'engine.pinkPop', mode: 'emphasis', text: '#fccfcf', emphasis: '#ffffff', bg: 'rgba(236,137,134,0.85)' },
   { id: 'em-gold-serif', name: 'engine.goldCream', mode: 'emphasis', text: '#b89d4c', emphasis: '#7f6000', bg: 'rgba(248,233,192,0.85)', font: 'serif' },
-  // —— Line by line ——
   { id: 'ln-clean', name: 'engine.cleanWhite', mode: 'line', text: '#ffffff' },
   { id: 'ln-black', name: 'engine.blackTape', mode: 'line', text: '#ffffff', bg: 'rgba(0,0,0,0.85)' },
   { id: 'ln-navy', name: 'engine.navySerif', mode: 'line', text: '#ffffff', bg: 'rgba(70,80,109,0.85)', font: 'serif' },
@@ -177,12 +139,10 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
 ];
 
 export const DEFAULT_CAPTION_PRESET = 'em-yellow';
-/** Translation line's own default (independent of the main line — it no longer follows the main preset). */
 export const DEFAULT_SUB_CAPTION_PRESET = 'ln-clean';
 
 const BY_ID = new Map(CAPTION_PRESETS.map((p) => [p.id, p]));
 
-/** Get a preset; unknown id falls back to the default (don't let a bad id render empty). */
 export function getCaptionPreset(id: string | undefined): CaptionPreset {
   return (id && BY_ID.get(id)) || BY_ID.get(DEFAULT_CAPTION_PRESET)!;
 }

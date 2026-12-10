@@ -7,7 +7,6 @@ const still = (overrides: Partial<MontageFrameSignal> = {}): MontageFrameSignal 
   shake: 0, pan: 0, people: 1, face: true, front: true, faceH: 0.15, mouth: 0.05, sharp: 0, bright: 0.47, cut: false, ...overrides,
 });
 
-/** Deterministic pseudo-random numbers, so a failing case can be replayed. */
 function rng(seed: number) {
   let state = seed >>> 0;
   return () => {
@@ -33,7 +32,6 @@ describe('fitMontage', () => {
     for (let seed = 1; seed <= 300; seed += 1) {
       const random = rng(seed);
       const count = 2 + Math.floor(random() * 10);
-      // Beats of 1–4s separated by pauses of 0–0.4s.
       const cuts: { from: number; to: number }[] = [];
       let at = 0;
       const lengths: number[] = [];
@@ -67,7 +65,6 @@ describe('fitMontage', () => {
       });
       result.cuts.forEach((cut, index) => {
         const slot = cuts[index]!;
-        // On a frame inside the pause; a pause shorter than a frame pins the cut to its nearest frame.
         expect(cut).toBeGreaterThanOrEqual(Math.min(slot.from, Math.round(((slot.from + slot.to) / 2) * fps) / fps) - 1e-9);
         expect(cut).toBeLessThanOrEqual(Math.max(slot.to, Math.round(((slot.from + slot.to) / 2) * fps) / fps) + 1e-9);
       });

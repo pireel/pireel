@@ -3,8 +3,6 @@ export interface DeliveryCanvas {
   height?: number;
 }
 
-/** Conservative feed-safe field for a 9:16 canvas. Platform chrome varies, so this protects
- * essential content globally while still allowing backgrounds and decorative texture to bleed. */
 export const NINE_SIXTEEN_SAFE_AREA = {
   leftPct: 8,
   rightPct: 20,

@@ -15,7 +15,6 @@ const ERROR_KEYS: Record<EditorCommandErrorCode, string> = {
   'stale-base': 'editorError.staleBase',
 };
 
-/** Convert engine diagnostics into locale-safe UI copy. Raw engine messages remain available for logs. */
 export function editorErrorMessage(error: EditorCommandError): string {
   return t(ERROR_KEYS[error.code]);
 }

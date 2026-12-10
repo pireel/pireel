@@ -24,7 +24,7 @@ describe('local asset runtime recovery', () => {
       muted: false, hidden: false, locked: false, syncLocked: true,
       clips: ['first', 'slow'].map((id, index) => ({
         id: `clip-${id}`, kind: 'narrative', assetId: id, startFrame: index * 60,
-        durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' },
+        durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: {},
       })),
     }];
     document.semantics.primaryNarrativeTrackId = 'primary';

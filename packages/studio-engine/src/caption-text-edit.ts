@@ -1,17 +1,12 @@
-/** Pure caption-copy writer shared by the panel and live/offline agent tools. */
 
 import type { AsrSegment, TranscriptWord } from './build-blocks';
 import { joinWords, wordsFromText } from './caption-fx';
 
 export interface CaptionTextEditItem {
-  /** Sentence row from get_transcript / the source transcript. */
   index: number;
   text: string;
-  /** Stable source-word range of the existing display cue. Agent sentence edits are expanded to
-   *  these ranges before they reach this writer. */
   w0?: number;
   w1?: number;
-  /** Snapshot this range as an explicit layout lock even when its copy still equals the ASR text. */
   lock?: boolean;
 }
 
@@ -43,11 +38,6 @@ function overlaps(range: WordRange, start: number, end: number): boolean {
   return range.start <= end && range.end >= start;
 }
 
-/**
- * Remove display cues. The words stay in the transcript (the audio is untouched and script cuts
- * still see them); the cue renders nothing. Stored as an empty copy override on a locked range so a
- * re-layout keeps the hole where the user made it. Undo restores it like any other edit.
- */
 export function removeCaptionCues(segments: readonly AsrSegment[], items: readonly CaptionCueRange[]): AsrSegment[] {
   if (!items.length) return segments as AsrSegment[];
   let next = segments as AsrSegment[];
@@ -78,19 +68,16 @@ export function removeCaptionCues(segments: readonly AsrSegment[], items: readon
   return next;
 }
 
-/** A display cue addressed by its source sentence and word range. */
 export interface CaptionCueRange {
   index: number;
   w0?: number;
   w1?: number;
 }
 
-/** True when this cue was removed by the user (renders nothing; the words are still spoken). */
 export function isRemovedCaptionCue(segment: AsrSegment | undefined, w0: number, w1: number): boolean {
   return segment?.cueTexts?.[`${w0}:${w1}`] === '';
 }
 
-/** Rebuild the audience-facing sentence while leaving the ASR transcript and word timing untouched. */
 export function captionTextFromCueOverrides(segment: AsrSegment, cueTexts = segment.cueTexts): string {
   const words = wordsFor(segment);
   const byStart = new Map(parsedRanges(cueTexts, words.length).map((range) => [range.start, range] as const));
@@ -129,12 +116,6 @@ function layoutWithoutOverlaps(values: readonly string[] | undefined, start: num
   return next;
 }
 
-/**
- * Apply manual caption-copy corrections without changing transcript words, word indexes or timing.
- * Copy overrides and cue boundaries are persisted independently. Each edited source-word range
- * becomes a locked display cue. Empty text is intentionally rejected:
- * removing a caption is a separate timeline operation, not an accidental text-field side effect.
- */
 export function applyCaptionTextEdits(segments: readonly AsrSegment[], items: readonly CaptionTextEditItem[]): AsrSegment[] {
   if (!items.length) return segments as AsrSegment[];
   let next = segments as AsrSegment[];

@@ -18,7 +18,6 @@ function sceneSemantics(scene: DirectorScenePlan, current?: SemanticScene): Sema
   };
 }
 
-/** Keep the persisted plan and SemanticScene metadata as one canonical scene set. */
 export function withAdjustedDirectorPlan(
   semantics: EditorSemanticState,
   plan: DirectorPlan | undefined,
@@ -37,7 +36,6 @@ const pointAfterRemoval = (frame: number, startFrame: number, endFrameExclusive:
   return startFrame;
 };
 
-/** Apply one native ripple removal to scene intervals. Fully removed scenes disappear. */
 export function directorPlanAfterRippleRemoval(
   plan: DirectorPlan,
   startFrame: number,
@@ -56,11 +54,6 @@ export type DirectorPlanInsertionResult =
   | { ok: true; plan: DirectorPlan; sceneId?: string }
   | { ok: false; error: string };
 
-/**
- * Apply a native ripple insertion. When it belongs to a scene, that scene expands to own the
- * inserted interval while later scenes move right. At a shared boundary, explicit sceneId decides
- * whether the insert closes the previous scene or opens the next one.
- */
 export function directorPlanAfterRippleInsertion(
   plan: DirectorPlan,
   atFrame: number,

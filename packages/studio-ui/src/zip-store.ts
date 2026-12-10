@@ -1,8 +1,3 @@
-/**
- * A store-only ZIP archive (no compression: the media inside is already compressed), built as a
- * list of Blob parts so a package of large videos never needs one contiguous buffer. UTF-8 names
- * (general-purpose flag bit 11). Archives and entries are limited to 4 GB (no ZIP64).
- */
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -24,7 +19,6 @@ const LIMIT = 0xffffffff;
 const enc = new TextEncoder();
 
 export interface ZipEntry {
-  /** Forward-slash path inside the archive. */
   path: string;
   data: Blob | Uint8Array<ArrayBuffer> | string;
 }
@@ -39,7 +33,6 @@ async function crcOf(blob: Blob): Promise<number> {
   }
 }
 
-/** DOS date/time for the entries (local time, 2-second resolution). */
 function dosStamp(date: Date): { time: number; day: number } {
   return {
     time: (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2),
@@ -60,9 +53,9 @@ export async function zipStore(entries: readonly ZipEntry[], now = new Date()): 
     const name = enc.encode(entry.path);
     const local = new DataView(new ArrayBuffer(30));
     local.setUint32(0, 0x04034b50, true);
-    local.setUint16(4, 20, true); // version needed
-    local.setUint16(6, 0x0800, true); // UTF-8 names
-    local.setUint16(8, 0, true); // stored
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true);
+    local.setUint16(8, 0, true);
     local.setUint16(10, time, true);
     local.setUint16(12, day, true);
     local.setUint32(14, crc, true);
@@ -74,7 +67,7 @@ export async function zipStore(entries: readonly ZipEntry[], now = new Date()): 
 
     const record = new DataView(new ArrayBuffer(46));
     record.setUint32(0, 0x02014b50, true);
-    record.setUint16(4, 20, true); // version made by
+    record.setUint16(4, 20, true);
     record.setUint16(6, 20, true);
     record.setUint16(8, 0x0800, true);
     record.setUint16(10, 0, true);

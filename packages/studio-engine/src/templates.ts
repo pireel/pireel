@@ -1,11 +1,4 @@
 import { DEFAULT_HIGHLIGHT, animatedCaptionPreset } from './caption-animations';
-/**
- * Built-in template render impls + registration (importing this file registers them;
- * the side effect is triggered via the './composition' barrel). Selectors are always
- * scoped by #blockId; text nodes get data-edit for in-place editing in the preview.
- * Add a template = add a render + registerTemplate here, and the UI (template panel /
- * component library / inspector enums) grows automatically.
- */
 
 import './kit-templates';
 import {
@@ -27,6 +20,7 @@ import { DEFAULT_CAPTION_WIDTH_PCT } from './composition-core';
 import { BASE_CAPTION_FONT_PX, CAPTION_WEIGHT_BOLD, CAPTION_WEIGHT_REGULAR } from './caption-presets';
 import { latinJoin, wordsFromText } from './caption-fx';
 import { captionFontCss as presetFontCss, captionLineSegments, captionStackRows, captionStackScale } from './caption-layout-metrics';
+import { captionTemplateContext, captionTemplateHost } from './caption-template';
 import {
   displayTextFontCss,
   displayTextPreset,
@@ -35,7 +29,6 @@ import {
   type DisplayTextPresetId,
 } from './display-text-presets';
 
-/* ============================ template render impls ============================ */
 
 function displayTextUnits(text: string): string {
   const units = /\s/u.test(text) ? text.split(/(\s+)/u) : Array.from(text);
@@ -65,16 +58,17 @@ function displayTextLook(preset: DisplayTextPresetId): string {
   }
 }
 
-function renderTitle(slots: Slots, id: string, _startSec = 0, durationSec = 3): Rendered {
-  const text = str(slots.text);
-  const sub = str(slots.sub);
-  const nativeDisplayText = isDisplayTextPresetId(slots.preset)
+export function isNativeDisplayText(slots: Slots): boolean {
+  return isDisplayTextPresetId(slots.preset)
     || isDisplayTextAnimationId(slots.animation)
     || slots.fontSize != null || slots.fontWeight != null || slots.fontFamily != null
     || slots.color != null || slots.accentColor != null;
-  // Legacy/manual title cards keep their established underline treatment. Agent-created display
-  // text opts into the declarative preset channel below.
-  if (!nativeDisplayText) {
+}
+
+function renderTitle(slots: Slots, id: string, _startSec = 0, durationSec = 3): Rendered {
+  const text = str(slots.text);
+  const sub = str(slots.sub);
+  if (!isNativeDisplayText(slots)) {
     const innerHtml = `
 <div class="t-root">
   <h1 data-edit="text">${escapeHtml(text)}</h1>
@@ -138,7 +132,7 @@ function renderTitle(slots: Slots, id: string, _startSec = 0, durationSec = 3): 
     highlightBlock: `tl.from('${selector}',{autoAlpha:0,scaleX:.18,transformOrigin:'left center',duration:${n(entrance)},ease:'power3.out'},0);`,
   };
   const timelineBody = timelineByAnimation[animation]
-    + (sub ? `\ntl.from('#${id} .sub',{autoAlpha:0,y:18,duration:.35},.18);` : '');
+    + (sub && animation !== 'none' ? `\ntl.from('#${id} .sub',{autoAlpha:0,y:18,duration:.35},.18);` : '');
   return { innerHtml, timelineBody };
 }
 
@@ -185,7 +179,26 @@ function renderList(slots: Slots, id: string): Rendered {
   return { innerHtml, timelineBody: lines.join('\n') };
 }
 
-function renderCaption(slots: Slots, id: string): Rendered {
+function renderTemplateCaption(words: FxWord[], slots: Slots, id: string, durationSec: number, box: { xPct: number; yPct: number; wPct: number; scale: number }, canvasW: number): Rendered {
+  const spec = slots.captionTemplate as { props?: unknown; layout?: unknown; index?: unknown; count?: unknown; canvasH?: unknown };
+  const layout = spec.layout === 'frame' ? 'frame' : 'anchor';
+  const canvasH = typeof spec.canvasH === 'number' && spec.canvasH > 0 ? spec.canvasH : 1920;
+  const fontSize = Math.max(10, Math.round(BASE_CAPTION_FONT_PX * box.scale));
+  const preset = animatedCaptionPreset(getCaptionPreset(str(slots.preset) || undefined), undefined);
+  const lines = captionLineSegments(words, preset, box.wPct, box.scale, canvasW, { ...(typeof slots.font === 'string' ? { font: slots.font } : {}) });
+  const ctx = captionTemplateContext({
+    words, lines, durationSec, canvas: { width: canvasW, height: canvasH }, box, layout, fontSize,
+    ...(str(slots.sub) ? { sub: str(slots.sub) } : {}),
+    index: typeof spec.index === 'number' ? spec.index : 0,
+    count: typeof spec.count === 'number' ? spec.count : 1,
+  });
+  return {
+    innerHtml: captionTemplateHost(layout, box, fontSize),
+    timelineBody: `if (window.__captionTemplate && window.__captionTemplate.run) window.__captionTemplate.run(${JSON.stringify(spec.props ?? {})}, document.querySelector('#${id} .caption-template'), tl, ${JSON.stringify(ctx)});`,
+  };
+}
+
+function renderCaption(slots: Slots, id: string, _startSec = 0, durationSec?: number): Rendered {
   const words = wordsOf(slots.words);
   const yPct = typeof slots.yPct === 'number' ? (slots.yPct as number) : 88;
   const xPct = typeof slots.xPct === 'number' ? (slots.xPct as number) : 50;
@@ -193,9 +206,12 @@ function renderCaption(slots: Slots, id: string): Rendered {
   const scale = typeof slots.scale === 'number' && slots.scale > 0 ? (slots.scale as number) : 1;
   const hPct = typeof slots.hPct === 'number' && slots.hPct > 0 ? (slots.hPct as number) : 0;
   if (words.length === 0) return { innerHtml: '<div></div>', timelineBody: '' };
-  // Captions vs blocks: effect='kinetic-slam' is a keyword-slam BLOCK (has its own box, positioned independently);
-  // everything else is a sentence caption → preset channel (slots.preset is the block's initial form; global captionStyle overrides it at assemble time).
   if (str(slots.effect) === 'kinetic-slam') return renderSlam(words, id, scale);
+  if (slots.captionTemplate && typeof slots.captionTemplate === 'object') {
+    const canvasWidth = typeof slots.canvasW === 'number' && (slots.canvasW as number) > 0 ? (slots.canvasW as number) : 1080;
+    const span = Math.max(0.04, words[words.length - 1]!.end - words[0]!.start);
+    return renderTemplateCaption(words, slots, id, durationSec && durationSec > 0 ? durationSec : span, { xPct, yPct, wPct, scale }, canvasWidth);
+  }
   const subStyle = {
     ...(typeof slots.subYPct === 'number' ? { yPct: slots.subYPct as number } : {}),
     ...(typeof slots.subXPct === 'number' ? { xPct: slots.subXPct as number } : {}),
@@ -204,8 +220,6 @@ function renderCaption(slots: Slots, id: string): Rendered {
     ...(typeof slots.subHPct === 'number' && (slots.subHPct as number) > 0 ? { hPct: slots.subHPct as number } : {}),
   };
   const canvasW = typeof slots.canvasW === 'number' && (slots.canvasW as number) > 0 ? (slots.canvasW as number) : 1080;
-  // Per-line visual overrides (global captionStyle baked into slots at assemble time): color = text color,
-  // bg = plate color (null forces no plate); subPreset/subColor/subBg = the translation line's own look.
   const ov = {
     ...(typeof slots.color === 'string' ? { color: slots.color as string } : {}),
     ...(slots.bg === null || typeof slots.bg === 'string' ? { bg: slots.bg as string | null } : {}),
@@ -227,33 +241,9 @@ function renderCaption(slots: Slots, id: string): Rendered {
   return renderPresetCaption(words, animatedCaptionPreset(getCaptionPreset(str(slots.preset) || undefined), typeof slots.animation === 'string' ? slots.animation : undefined), yPct, xPct, wPct, scale, id, hPct, str(slots.sub) || undefined, subStyle, canvasW, ov, subOv, slots.cue === true);
 }
 
-/**
- * Preset captions: emphasis = highlight each word as it's spoken (color change / underline
- * slide-in / color-block pop); line = whole sentence fades in as a clean caption, no per-word
- * animation. Visuals (colors / background plate / decoration) all come from the preset table.
- * Long lines are split into segments at render time (chunkWordsByWidth): each segment is one
- * .cap-line, cycled by word time — short single lines don't blur the screen; splitting isn't
- * persisted, blocks stay one-sentence-per-block (old blocks/drafts work automatically).
- */
-/**
- * Caption line segmentation (a SINGLE spec shared by render and edit modes — workbench
- * selection highlight must locate the same segments). Split budget (in px, item-for-item
- * from the render CSS, all accounted at the ROUNDED real value; lines are nowrap, so even if
- * underestimated it's only symmetric micro-overflow, never a visual wrap):
- *   box width = wPct% × the current editable canvas width (canvasW from comp.width; always passed
- *     as a param, never hardcoded)
- *   − plate left/right padding: exactly the CSS formula round(fs×0.42)×2 (only when there's a plate)
- *   − 0.15em safety margin (subpixel diff between canvas and the layout engine / font-not-ready fallback)
- *   inter-word flex gap = round(fs×0.18), n−1 for n words: accounted precisely as "one per word, one added back from budget".
- *   word width = canvas measureText actual (pretext-style, italic/weight/size/font-stack match
- *     render; the measuring document must load the same fonts, see STUDIO_FONTS_HREF); node/test
- *     env has no canvas → deterministic glyph-class estimate table fallback.
- */
 
-/** Timeline-owned motion stays deterministic when seeking and during export. */
 function captionEntrance(selector: string, motion: CaptionPreset['motion'], at: number, duration: number, plate?: string): string | null {
   if (!motion || motion === 'typewriter') return null;
-  // Travel is in canvas px (1080-wide reference); a few percent of the frame reads on a phone.
   const from = motion === 'rise' ? { opacity: 0, y: 36 }
     : motion === 'pop' ? { opacity: 0, scale: 0.82 }
     : motion === 'slide' ? { opacity: 0, x: -72 }
@@ -263,8 +253,6 @@ function captionEntrance(selector: string, motion: CaptionPreset['motion'], at: 
     duration: Math.max(0.02, Math.min(0.24, duration * 0.4)), ease: motion === 'pop' ? 'back.out(1.5)' : 'power2.out', immediateRender: false };
   const tween = (target: string, a: object, b: object) => `tl.fromTo('${target}', ${JSON.stringify(a)}, ${JSON.stringify(b)}, ${n(at)});`;
   if (!plate) return tween(selector, from, to);
-  // The plate is drawn by a container around the lines: it fades in with them. Fading only the lines
-  // left the plate fully drawn while the words were still transparent — an empty bubble at every cue change.
   const { opacity: _from, ...move } = from;
   const { opacity: _to, ...moveTo } = to;
   const fade = tween(plate, { opacity: 0 }, { opacity: 1, duration: to.duration, ease: to.ease, immediateRender: false });
@@ -272,28 +260,16 @@ function captionEntrance(selector: string, motion: CaptionPreset['motion'], at: 
 }
 
 function renderPresetCaption(words: FxWord[], p: CaptionPreset, yPct: number, xPct: number, wPct: number, scale: number, id: string, hPct = 0, sub?: string, subStyle?: { yPct?: number; xPct?: number; wPct?: number; scale?: number; hPct?: number }, canvasW = 1080, ov: { color?: string; bg?: string | null; bold?: boolean; font?: string; emphasis?: string; accentColor?: string; strokeColor?: string; strokeWidth?: number } = {}, subOv: { animation?: string; preset?: string; color?: string; bg?: string | null; bold?: boolean; font?: string } = {}, cue = false): Rendered {
-  // Effective preset = preset + user overrides (text color / plate). Reassigning p keeps every existing
-  // use (segmentation budget, pill, css, karaoke revert color) consistent with the overridden look.
   if (ov.color != null || ov.bg !== undefined) p = { ...p, ...(ov.color != null ? { text: ov.color } : {}), ...(ov.bg !== undefined ? { bg: ov.bg ?? undefined } : {}) };
   if (ov.accentColor) p = { ...p, emphasis: ov.accentColor, decoColor: ov.accentColor };
-  // Highlight override recolors whatever the animation emphasizes with (word color or its marker/underline).
   if (ov.emphasis && p.mode === 'emphasis') p = { ...p, ...(p.emphasis || !p.deco ? { emphasis: ov.emphasis } : {}), ...(p.deco ? { decoColor: ov.emphasis } : {}) };
-  // Key words without a chosen color take the style's highlight color (manual color > style > animation).
   const styleHighlight = ov.emphasis ?? p.emphasis ?? p.decoColor ?? DEFAULT_HIGHLIGHT;
   const { start } = span2(words);
-  // scale = FONT-SIZE coefficient (user-set: scaling adjusts font size, not a region transform) —
-  // size/plate padding/decoration all lay out from the scaled font size, text truly reflows, not a bitmap-style scale of the whole block
   const fs = Math.max(10, Math.round(BASE_CAPTION_FONT_PX * scale));
-  // Regular by default — bold ONLY via the user's toggle (presets carry no weight)
   const mainWeight = ov.bold === true ? CAPTION_WEIGHT_BOLD : ov.bold === false ? CAPTION_WEIGHT_REGULAR : p.weight ?? CAPTION_WEIGHT_REGULAR;
   const deco = p.mode === 'emphasis' && p.deco ? `<span class="deco"></span>` : '';
-  // Both modes split into visual lines at the CURRENT font size (same px-accurate budget). The
-  // difference is presentation: derived cue blocks STACK their lines (all visible, one plate per
-  // line — standard subtitle look; at scale 1 a cue fits one line so the stack is a single line);
-  // legacy sentence blocks keep the old one-line-at-a-time rotation.
   const segs = captionLineSegments(words, p, wPct, scale, canvasW, { bold: ov.bold, font: ov.font });
   const stack = p.stack;
-  // Resting color per word (karaoke reverts to it): a stacked row may carry its own color.
   const restColor: string[] = [];
   let rowCount = 0;
   let wIdx = 0;
@@ -319,15 +295,6 @@ function renderPresetCaption(words: FxWord[], p: CaptionPreset, yPct: number, xP
     })
     .join('');
   const pill = p.bg && !stack?.plates?.length ? `font-size:${fs}px; background:${p.bg}; padding:${Math.round(fs * 0.22)}px ${Math.round(fs * 0.42)}px; border-radius:${Math.round(fs * (p.plateRadiusEm ?? 0.28))}px;${p.plateBorder ? ` border:${p.plateBorder};` : ''}` : '';
-  // Bilingual sub-line: full-sentence translation sits directly under the main line (main line
-  // bottom anchored at yPct, sub-line top anchored at the same line), visuals follow the preset
-  // (same font/plate/shadow, 0.6× size), no per-word animation — the sub-line has no word times.
-  // The translation line is a "second caption line" on the same spec as the main line: word-split
-  // reflow via the same captionLineSegments budget (box width × font size, live), anchored to the
-  // main line (line bottom=yPct, center=xPct, box width wPct, box height hPct → min-height), plate/
-  // shadow/font all follow the preset. Default (subStyle.yPct unset) = follow directly under the main line.
-  // Translation line's visual base: its OWN preset (independent of the main line; ln-clean by default),
-  // sub color/bg overrides apply on top.
   let subP = animatedCaptionPreset(getCaptionPreset(subOv.preset ?? DEFAULT_SUB_CAPTION_PRESET), subOv.animation);
   if (subOv.color != null || subOv.bg !== undefined) subP = { ...subP, ...(subOv.color != null ? { text: subOv.color } : {}), ...(subOv.bg !== undefined ? { bg: subOv.bg ?? undefined } : {}) };
   const subScale = subStyle?.scale ?? scale * 0.7;
@@ -339,10 +306,6 @@ function renderPresetCaption(words: FxWord[], p: CaptionPreset, yPct: number, xP
     ? `<div class="cap-sub" id="${id}-sub">${subSegs.map((g) => `<div class="cap-sub-line">${g.map((w, k) => `<span${k < g.length - 1 && latinJoin(w.text, g[k + 1]!.text) ? ' class="sp"' : ''}>${escapeHtml(w.text)}</span>`).join('')}</div>`).join('')}</div>`
     : '';
   const subAnchor = subStyle?.yPct != null ? `bottom:${n(100 - subStyle.yPct)}%;` : `top:calc(${n(yPct)}% + ${Math.round(fs * 0.2)}px);`;
-  // Cue mode: lines live in a bottom-anchored column (.cap-stack) — the stack owns the position
-  // anchor/box width/min-height; each line hugs its own text with its own plate.
-  // ONE plate around the whole stack (multi-line = a single rounded backdrop, not one strip per line);
-  // the stack hugs its widest line (width:auto), so a single-line cue looks exactly like before.
   const tilt = p.tiltDeg ? ` rotate(${n(p.tiltDeg)}deg)` : '';
   const stackCss = cue
     ? `\n#${id} .cap-stack { position:absolute; left:${n(xPct)}%; bottom:${n(100 - yPct)}%; transform:translateX(-50%)${tilt}; width:auto; max-width:${n(wPct)}%; display:flex; flex-direction:column; align-items:${stack?.align === 'start' ? 'flex-start' : 'center'}; justify-content:center; row-gap:${Math.round(fs * 0.12)}px; pointer-events:auto; ${hPct > 0 ? `min-height:${n(hPct)}%; ` : ''}${pill} }`
@@ -370,10 +333,6 @@ function renderPresetCaption(words: FxWord[], p: CaptionPreset, yPct: number, xP
       : p.deco === 'underline'
         ? `#${id} .w .deco { position:absolute; left:2px; right:2px; bottom:${-fs * 0.14}px; height:${Math.max(3, Math.round(fs * 0.08))}px; background:${p.decoColor}; border-radius:3px; transform:scaleX(0); transform-origin:left center; }`
         : '';
-  // top:-0.04em on .w/.cap-sub-line span = CJK optical vertical centering: Noto Sans SC's ascent/descent
-  // (1.16/0.29em) far exceed line-height, the negative half-leading pushes the baseline down, and CJK
-  // ink doesn't use the descent zone → text sits ~0.07em low in the plate (measured with pixel probe
-  // cap-center-probe.mjs; after the fix top/bottom whitespace is level at 15/16px).
   const css = `
 #${id} .cap-root { position:absolute; inset:0; }
 ${stackCss}
@@ -383,10 +342,6 @@ ${decoCss}
 ${rowCss}
 #${id} .w .t { position:relative; display:inline-block; z-index:1; ${ov.strokeWidth ? `-webkit-text-stroke:${n(ov.strokeWidth * scale)}px ${ov.strokeColor ?? '#000000'};paint-order:stroke fill;` : ''} }\n#${id} .w.sp { margin-right:${Math.round(fs * 0.3)}px; }\n#${id} .w.word-color .t { color:var(--word-highlight); }\n#${id} .w.word-underline .t { text-decoration:underline; text-decoration-color:var(--word-highlight); text-decoration-thickness:0.09em; text-underline-offset:0.16em; }${subCss}`.trim();
 
-  // Legacy segment cycling: all hidden first; each segment enters at its first word's time, and goes
-  // dark when the next enters (last segment stays with the block to the end). Enter/exit are hard cuts
-  // (set): the fade-in + rise version had a 0.22s semi-transparent gap between sentences that felt like flicker in playback (user-reported).
-  // Cue mode has NO cycling — all stacked lines are simply visible; the block window gates on/off.
   const lines: string[] = cue ? [] : [`gsap.set('#${id} .cap-line', { autoAlpha: 0 });`];
   words.forEach((word, index) => {
     const at = Math.max(0, word.start - start);
@@ -419,7 +374,6 @@ ${rowCss}
       if (entrance) lines.push(entrance);
     });
   }
-  // Translations have no aligned word timings; only their whole-line entrance applies.
   if (sub) {
     const entrance = captionEntrance(`#${id} .cap-sub-line`, subP.motion === 'typewriter' ? 'fade' : subP.motion, 0, captionDuration);
     if (entrance) lines.push(entrance);
@@ -437,7 +391,6 @@ ${rowCss}
         return;
       }
       if (p.emphasis && w.decoration?.highlight !== 'color') {
-        // Current word color change (karaoke-style: lights up when spoken, reverts after)
         lines.push(`tl.set('#${id}-w${i} .t', { color:'${p.emphasis}' }, ${n(ws)});`);
         lines.push(`tl.set('#${id}-w${i} .t', { color:'${restColor[i] ?? p.text}' }, ${n(we)});`);
       }
@@ -494,42 +447,31 @@ export function renderTransition(slots: Slots, id: string): Rendered {
     };
   }
   if (effect === 'fade') {
-    // fade: dip to black then back out, the cut happens at the darkest moment
     return {
       innerHtml: `<div class="tr"></div>\n<style>#${id} .tr{position:absolute;inset:0;background:#000;opacity:0;}</style>`,
       timelineBody: `tl.to('#${id} .tr',{opacity:1,duration:0.25,ease:'power1.in'},0);\ntl.to('#${id} .tr',{opacity:0,duration:0.25,ease:'power1.out'},0.25);`,
     };
   }
   if (effect === 'slide') {
-    // slide: dark panel pushes up to fill then continues out the top, the cut happens at full cover
     return {
       innerHtml: `<div class="tr"></div>\n<style>#${id} .tr{position:absolute;inset:0;background:var(--bg,#0a0a0a);transform:translateY(110%);}</style>`,
       timelineBody: `tl.fromTo('#${id} .tr',{yPercent:110},{yPercent:0,duration:0.24,ease:'power2.in'},0);\ntl.to('#${id} .tr',{yPercent:-110,duration:0.26,ease:'power2.out'},0.24);`,
     };
   }
-  // wipe (default): accent panel sweeps in from the left to fill then sweeps out, the cut happens at full cover
   return {
     innerHtml: `<div class="tr"></div>\n<style>#${id} .tr{position:absolute;inset:0;background:var(--accent);box-shadow:var(--glow);transform:translateX(-110%);}</style>`,
     timelineBody: `tl.fromTo('#${id} .tr',{xPercent:-110},{xPercent:0,duration:0.22,ease:'power2.in'},0);\ntl.to('#${id} .tr',{xPercent:110,duration:0.24,ease:'power2.out'},0.22);`,
   };
 }
 
-/** Media slot: placeholder when empty (visible only in edit mode); when filled with image/video it
- *  fills the block region (box comes from the framing's empty area). Video embeds a
- *  <video data-start=block-start muted>; the preview runtime drives all <video> so it auto-follows
- *  the timeline; data-start uses the block's edited start so it plays from its own 0 (B-roll plays
- *  within that range). Export-side secondary-video sync relies on Hyperframes CLI behavior (unverified),
- *  so muted to prevent audio tracks clashing. */
-/** Media slot enter/exit presets (aligned with Google Vids Animation panel's Object Enter/Exit:
- *  Fade/Slide/Rise/Scale). Enter from left/bottom/small, exit mirrored to right/top/small; 'none' emits no tween. */
 export type MediaAnim = { enter?: string; exit?: string; dur?: number };
-const MEDIA_ENTER: Record<string, string> = {
+export const MEDIA_ENTER: Record<string, string> = {
   fade: '{ autoAlpha: 0 }',
   slide: '{ autoAlpha: 0, x: -60 }',
   rise: '{ autoAlpha: 0, y: 60 }',
   scale: '{ autoAlpha: 0, scale: 0.8 }',
 };
-const MEDIA_EXIT: Record<string, string> = {
+export const MEDIA_EXIT: Record<string, string> = {
   fade: '{ autoAlpha: 0 }',
   slide: '{ autoAlpha: 0, x: 60 }',
   rise: '{ autoAlpha: 0, y: -60 }',
@@ -539,7 +481,6 @@ const MEDIA_EXIT: Record<string, string> = {
 function renderMedia(slots: Slots, id: string, startSec = 0, durationSec?: number): Rendered {
   const m = (slots.media ?? null) as { type?: string; url?: string } | null;
   if (m && m.url && (m.type === 'image' || m.type === 'video')) {
-    // Rounding is left to the outermost container (overflow:hidden clips it), img sets none itself — otherwise its own corner radius is tighter than the container's and caps it even when the container widens
     const css = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;';
     const inner =
       m.type === 'image'
@@ -552,35 +493,22 @@ function renderMedia(slots: Slots, id: string, startSec = 0, durationSec?: numbe
       const enter = anim.enter && MEDIA_ENTER[anim.enter];
       const exit = anim.exit && MEDIA_EXIT[anim.exit];
       if (enter) lines.push(`tl.from('#${id} .hf-media', Object.assign({ duration: ${n(d)}, ease: 'power2.out' }, ${enter}), 0);`);
-      // Exit pinned d seconds before the block end; if the block is too short it crowds into the second half
       if (exit && durationSec) {
         const at = Math.max(enter ? d : 0, durationSec - d);
         lines.push(`tl.to('#${id} .hf-media', Object.assign({ duration: ${n(d)}, ease: 'power2.in' }, ${exit}), ${n(at)});`);
       }
-    } else {
-      lines.push(`tl.from('#${id} .hf-media', { opacity: 0, scale: 0.96, duration: 0.4, ease: 'power2.out' }, 0);`);
     }
     return { innerHtml: inner, timelineBody: lines.join('\n') };
   }
-  // empty → placeholder (.hf-ph is display:none by default, shown only under body.hf-editor; styles in assembleHtml head)
   return {
     innerHtml: `<div class="hf-ph"><div class="hf-ph-plus">+</div><div class="hf-ph-tip">${t('engine.mediaPlaceholderTip')}</div></div>`,
     timelineBody: '',
   };
 }
 
-/* ============================ register built-in templates ============================ */
 
 let builtInTemplatesRegistered = false;
 
-/**
- * Force-load anchor: all templates register via this module's TOP-LEVEL registerTemplate side
- * effects. Under sideEffects:false, if nobody imports a named export of this module the bundler
- * tree-shakes the whole thing away (REGISTRY empty → getTemplate returns undefined → blockKind
- * crashes). The MCP worker path (server-tools' blockKind/renderBlock) is exactly this case.
- * Registration lives inside this function rather than relying on module side effects: Rollup can
- * legally erase an empty anchor plus its module even when a package marks the source as side-effectful.
- */
 export function ensureTemplatesRegistered(): void {
   if (builtInTemplatesRegistered) return;
   builtInTemplatesRegistered = true;
@@ -630,7 +558,7 @@ export function ensureTemplatesRegistered(): void {
     id: 'transition',
     name: 'tools.add_transition.label',
     kind: 'transition',
-    defaultTrackIndex: 3, // topmost, covers the cut beneath
+    defaultTrackIndex: 3,
     slots: { effect: { type: 'enum', label: 'engine.effect', options: ['wipe', 'flash', 'fade', 'slide'] } },
     render: renderTransition,
   });

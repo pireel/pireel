@@ -8,16 +8,10 @@ import { InlineLayoutPositionPicker } from './layout-strategy-picker';
 import { SceneSelect, sceneChoiceClass } from './scene-form-controls';
 
 type Dimensions = { width: number; height: number };
-/** The footage shape a layout is previewed with when the picture's own shape is unknown. */
 export const PIP_SAMPLE_FOOTAGE: Dimensions = { width: 1920, height: 1080 };
 
-/**
- * A layout's thumbnail: the geometry the canvas and footage will get, drawn with one quiet palette,
- * showing only what stays visible.
- */
 export function PipTemplateDiagram({ template, options, canvas = { width: 1080, height: 1920 }, asset = PIP_SAMPLE_FOOTAGE }: { template: PipTemplate; options?: PipOptions; canvas?: Dimensions; asset?: Dimensions }) {
   const ratio = { aspectRatio: `${canvas.width} / ${canvas.height}` };
-  // Smart fit mixes layouts shot by shot, so its card shows several.
   if (template === 'smart') return <div aria-hidden="true" className="bg-line relative grid w-full grid-cols-2 content-center gap-px overflow-hidden" style={ratio}>
     {(['presenter', 'split', 'inset', 'dim'] as const).map(layout => <PipTemplateDiagram key={layout} template={layout} options={options} canvas={canvas} asset={asset}/>)}
     <Sparkles className="text-ink-2 absolute right-0.5 top-0.5 size-3"/>
@@ -25,7 +19,6 @@ export function PipTemplateDiagram({ template, options, canvas = { width: 1080, 
   const geometry = options ? resolvePipGeometry({ ...options, template }, canvas, asset) : pipGeometry(template, canvas, asset);
   const rect = (box: { x: number; y: number; w: number; h: number }) => ({ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` });
   const media = geometry.media; const speaker = geometry.speaker;
-  // The full-frame presenter is visible unless footage covers the whole frame.
   const presenterBehind = !(media.w >= .99 && media.h >= .99) && !speaker;
   return <div aria-hidden="true" className="bg-panel-2 relative w-full overflow-hidden" style={ratio}>
     {presenterBehind && <UserRound className="text-ink-4 absolute bottom-0 left-[18%] h-[58%] w-[64%]" strokeWidth={1.25}/>}
@@ -35,7 +28,6 @@ export function PipTemplateDiagram({ template, options, canvas = { width: 1080, 
   </div>;
 }
 
-/** A layout's name; split layouts say where the footage sits, side by side on a landscape canvas. */
 export function pipTemplateLabel(id: PipTemplate, portrait: boolean) {
   const key = pipTemplateKey(id);
   return t((id === 'split' || id === 'split-bottom') && !portrait ? `${key}Side` : key);
@@ -49,14 +41,9 @@ const CORNERS: { id: PipCorner; label: string }[] = [
 ];
 const SIZES: PipSize[] = ['small', 'medium', 'large'];
 
-/**
- * The layouts one picture over the speaker can take, the same ones the picture-in-picture scene
- * offers: full frame, a window, the speaker in a window, a split, or a dimmed backdrop.
- */
 export function PipLayoutPanel({ value, canvas, asset, onChange }: {
   value: ClipPipLayout | null;
   canvas: Dimensions;
-  /** The picture's own shape, so windows keep it. */
   asset?: Dimensions;
   onChange: (layout: ClipPipLayout | null) => void;
 }) {

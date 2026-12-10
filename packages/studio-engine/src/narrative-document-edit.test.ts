@@ -15,13 +15,27 @@ function emptyDocument() {
 }
 
 describe('native narrative structure edits', () => {
+  it('keeps a small source\'s own size on its asset while the canvas takes the standard size of its shape', () => {
+    const placed = addNarrativeDocumentClip({
+      document: emptyDocument(),
+      atSec: 0,
+      sourceWidth: 640,
+      sourceHeight: 360,
+      shot: { id: 'small', src: 'blob:small', srcSig: 'small.mp4:10:1', srcStart: 0, srcEnd: 4 },
+    });
+    expect(placed.ok).toBe(true);
+    if (!placed.ok) return;
+    expect(placed.document.canvas).toMatchObject({ width: 1920, height: 1080 });
+    expect(placed.document.assets[placed.assetId!].metadata).toMatchObject({ width: 640, height: 360 });
+  });
+
   it('inserts the first source into an empty primary lane, configures canvas and reuses its durable asset', () => {
     const first = addNarrativeDocumentClip({
       document: emptyDocument(),
       atSec: 0,
       sourceWidth: 1920,
       sourceHeight: 1080,
-      shot: { id: 'first', src: 'blob:first', srcSig: 'first.mp4:10:1', srcStart: 0, srcEnd: 4, treatment: 'full' },
+      shot: { id: 'first', src: 'blob:first', srcSig: 'first.mp4:10:1', srcStart: 0, srcEnd: 4 },
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
@@ -32,7 +46,7 @@ describe('native narrative structure edits', () => {
     const second = addNarrativeDocumentClip({
       document: first.document,
       atSec: 4,
-      shot: { id: 'second', src: 'blob:second-runtime', srcSig: 'first.mp4:10:1', srcStart: 0, srcEnd: 2, treatment: 'full' },
+      shot: { id: 'second', src: 'blob:second-runtime', srcSig: 'first.mp4:10:1', srcStart: 0, srcEnd: 2 },
     });
     expect(second.ok).toBe(true);
     if (!second.ok) return;
@@ -49,8 +63,8 @@ describe('native narrative structure edits', () => {
     document.assets.video = { id: 'video', kind: 'video', locator: { remoteUrl: 'https://cdn.test/v.mp4' }, metadata: { durationSec: 8 } };
     const track = document.timeline.tracks.find((candidate) => candidate.role === 'primaryNarrative')!;
     track.clips = [
-      { id: 'a', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' } },
-      { id: 'b', kind: 'narrative', assetId: 'video', startFrame: 120, durationFrames: 90, enabled: true, sourceInSec: 2, sourceOutSec: 5, properties: { treatment: 'full' } },
+      { id: 'a', kind: 'narrative', assetId: 'video', startFrame: 30, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: {} },
+      { id: 'b', kind: 'narrative', assetId: 'video', startFrame: 120, durationFrames: 90, enabled: true, sourceInSec: 2, sourceOutSec: 5, properties: {} },
     ];
     const result = reorderNarrativeDocumentClips(document, ['b', 'a']);
     expect(result.ok).toBe(true);
@@ -68,8 +82,8 @@ describe('native narrative structure edits', () => {
     };
     const track = document.timeline.tracks.find((candidate) => candidate.role === 'primaryNarrative')!;
     track.clips = [
-      { id: 'talk', transcriptSectionId: 'talk', kind: 'narrative', assetId: 'video', startFrame: 0, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' } },
-      { id: 'talk~split-90', transcriptSectionId: 'talk', kind: 'narrative', assetId: 'video', startFrame: 60, durationFrames: 210, enabled: true, sourceInSec: 3, sourceOutSec: 10, properties: { treatment: 'full' } },
+      { id: 'talk', transcriptSectionId: 'talk', kind: 'narrative', assetId: 'video', startFrame: 0, durationFrames: 60, enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: {} },
+      { id: 'talk~split-90', transcriptSectionId: 'talk', kind: 'narrative', assetId: 'video', startFrame: 60, durationFrames: 210, enabled: true, sourceInSec: 3, sourceOutSec: 10, properties: {} },
     ];
     document.semantics.scenes = [{ id: 'scene', clipIds: ['talk', 'talk~split-90'] }];
     document.timeline.tracks.push({
@@ -88,7 +102,7 @@ describe('native narrative structure edits', () => {
       atSec: 2,
       sourceInSec: 2,
       sourceOutSec: 3,
-      properties: { treatment: 'full' },
+      properties: {},
       coalesceAdjacent: true,
     });
     expect(restored.ok).toBe(true);
@@ -106,13 +120,13 @@ describe('native narrative structure edits', () => {
   it('moves a primary clip to exact time and overwrites only the primary destination', () => {
     const first = addNarrativeDocumentClip({
       document: emptyDocument(), mode: 'overwrite', atSec: 0,
-      shot: { id: 'first', src: 'https://cdn.test/first.mp4', srcStart: 0, srcEnd: 2, treatment: 'full' },
+      shot: { id: 'first', src: 'https://cdn.test/first.mp4', srcStart: 0, srcEnd: 2 },
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
     const second = addNarrativeDocumentClip({
       document: first.document, mode: 'overwrite', atSec: 5,
-      shot: { id: 'second', src: 'https://cdn.test/second.mp4', srcStart: 0, srcEnd: 2, treatment: 'full' },
+      shot: { id: 'second', src: 'https://cdn.test/second.mp4', srcStart: 0, srcEnd: 2 },
     });
     expect(second.ok).toBe(true);
     if (!second.ok) return;
@@ -136,7 +150,7 @@ describe('native narrative structure edits', () => {
   it('promotes a primary clip into a native visual media track without changing its asset identity', () => {
     const inserted = addNarrativeDocumentClip({
       document: emptyDocument(), mode: 'overwrite', atSec: 0,
-      shot: { id: 'primary-clip', src: 'https://cdn.test/primary.mp4', srcStart: 1, srcEnd: 4, treatment: 'full' },
+      shot: { id: 'primary-clip', src: 'https://cdn.test/primary.mp4', srcStart: 1, srcEnd: 4 },
     });
     expect(inserted.ok).toBe(true);
     if (!inserted.ok) return;
@@ -158,7 +172,7 @@ describe('native narrative structure edits', () => {
   it('promotes primary footage into an existing graphics lane because both are visual lanes', () => {
     const inserted = addNarrativeDocumentClip({
       document: emptyDocument(), mode: 'overwrite', atSec: 0,
-      shot: { id: 'primary-clip', src: 'https://cdn.test/primary.mp4', srcStart: 0, srcEnd: 2, treatment: 'full' },
+      shot: { id: 'primary-clip', src: 'https://cdn.test/primary.mp4', srcStart: 0, srcEnd: 2 },
     });
     expect(inserted.ok).toBe(true);
     if (!inserted.ok) return;
@@ -193,7 +207,7 @@ describe('native narrative structure edits', () => {
     const result = addNarrativeDocumentClip({
       document,
       atSec: 0,
-      shot: { id: 'blocked', src: 'https://cdn.test/blocked.mp4', srcStart: 0, srcEnd: 2, treatment: 'full' },
+      shot: { id: 'blocked', src: 'https://cdn.test/blocked.mp4', srcStart: 0, srcEnd: 2 },
     });
     expect(result).toMatchObject({ ok: false, document, error: { code: 'track-locked', trackIds: ['locked-graphics'] } });
     expect(document.assets).toEqual({});

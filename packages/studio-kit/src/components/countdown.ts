@@ -1,13 +1,3 @@
-/**
- * countdown — a number counting down to the moment ("you have 3 seconds…").
- *
- * Variants:
- *  - ring   the digit sits inside a ring that drains as it counts. The default.
- *  - slam   digits alone, each one slamming in large.
- *
- * The count is paced across the block's life when known (last digit lands just before the end),
- * so the host places the block where the speaker counts and the digits follow.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -59,7 +49,6 @@ export function renderCountdown(id: string, raw: unknown, ctx: RenderCtx): Rende
 #${id} .n${count - 1}{color:${tk('--sk-accent')};}
 </style>`;
 
-  // Paced across the block: the last digit lands a beat before the end.
   const life = ctx.durationSec && ctx.durationSec > 1 ? ctx.durationSec : count * 0.9 + 0.8;
   const step = Math.max(0.35, (life - 0.8) / count);
   const at = (i: number) => Math.round((0.3 + i * step) * 100) / 100;
@@ -67,7 +56,6 @@ export function renderCountdown(id: string, raw: unknown, ctx: RenderCtx): Rende
   if (p.label) tl.push(fadeUp(`#${id} .k`, 0, { y: 12 }));
   if (ring) {
     tl.push(`tl.from('#${id} .dial',{autoAlpha:0,scale:0.8,duration:0.35,ease:'${EASE.land}'},0.05);`);
-    // The ring fills as the count runs, so the held last frame is a complete accent ring.
     tl.push(`tl.fromTo('#${id} .fg',{strokeDashoffset:${C.toFixed(1)}},{strokeDashoffset:0,duration:${(step * (count - 1) + 0.16).toFixed(2)},ease:'none'},${at(0)});`);
   }
   digits.forEach((_, i) => {

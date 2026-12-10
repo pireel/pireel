@@ -27,7 +27,7 @@ describe('prune unused editor assets', () => {
     const document = documentWithMainAsset();
     document.timeline.tracks[0]!.clips = [{
       id: 'still-used', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 60,
-      sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' }, enabled: true,
+      sourceInSec: 0, sourceOutSec: 2, properties: {}, enabled: true,
     }];
     const result = pruneUnusedEditorAssets(document, ['main']);
 

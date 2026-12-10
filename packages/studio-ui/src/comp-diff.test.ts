@@ -8,10 +8,9 @@ import {
 import {
   blockPatchableChange,
   canApplyBlockPatchInPlace,
-  nativeMediaBoxOnlyChange,
+  nativePlacementOnlyChange,
   sameExceptCapStyle,
   shotFramingOnlyChange,
-  supplementalMediaFramingOnlyChange,
 } from './comp-diff';
 
 const base = (): Composition => ({
@@ -20,13 +19,13 @@ const base = (): Composition => ({
   theme: 'general',
   video: null,
   blocks: [],
-  shots: [{ id: 's1', srcStart: 0, srcEnd: 3, treatment: 'full' }],
+  shots: [{ id: 's1', srcStart: 0, srcEnd: 3 }],
 });
 
 describe('shotFramingOnlyChange', () => {
-  it('preciseFraming takes the live preview/timeline fast path', () => {
+  it('a crop or corner radius takes the live preview/timeline fast path', () => {
     const a = base();
-    const b = { ...a, shots: [{ ...a.shots![0]!, preciseFraming: { scale: 2, anchorX: 0.3, anchorY: 0.4 } }] };
+    const b = { ...a, shots: [{ ...a.shots![0]!, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.5 }, radius: 0.02 }] };
     expect(shotFramingOnlyChange(a, b)).toBe(true);
   });
 
@@ -43,11 +42,11 @@ describe('sameExceptCapStyle', () => {
   });
 });
 
-describe('nativeMediaBoxOnlyChange', () => {
+describe('nativePlacementOnlyChange', () => {
   it('keeps primary-video move/resize commits off the iframe rebuild path', () => {
     const before = base();
     const after = { ...before, shots: [{ ...before.shots![0]!, box: { x: 0.1, y: 0.2, w: 0.7, h: 0.6 } }] };
-    expect(nativeMediaBoxOnlyChange(
+    expect(nativePlacementOnlyChange(
       before,
       after,
       { videoPlacements: [{ shotId: 's1', startSec: 0, endSec: 3 }], supplementalVisuals: [] },
@@ -59,9 +58,9 @@ describe('nativeMediaBoxOnlyChange', () => {
     const visual = {
       clipId: 'v1', trackId: 'visual-1', stackOrder: 1, kind: 'video' as const,
       source: 'video.mp4', startSec: 0, endSec: 3, sourceInSec: 0, sourceOutSec: 3,
-      fit: 'contain' as const, muted: false,
+      muted: false,
     };
-    expect(nativeMediaBoxOnlyChange(
+    expect(nativePlacementOnlyChange(
       base(),
       base(),
       { videoPlacements: [], supplementalVisuals: [visual] },
@@ -72,7 +71,7 @@ describe('nativeMediaBoxOnlyChange', () => {
   it('rejects structural edits and animated media boxes', () => {
     const before = base();
     const after = { ...before, width: 720 };
-    expect(nativeMediaBoxOnlyChange(
+    expect(nativePlacementOnlyChange(
       before,
       after,
       { videoPlacements: [{ shotId: 's1', startSec: 0, endSec: 3 }], supplementalVisuals: [] },
@@ -82,10 +81,10 @@ describe('nativeMediaBoxOnlyChange', () => {
     const animated = {
       clipId: 'v1', trackId: 'visual-1', stackOrder: 1, kind: 'video' as const,
       source: 'video.mp4', startSec: 0, endSec: 3, sourceInSec: 0, sourceOutSec: 3,
-      fit: 'contain' as const, muted: false,
-      keyframes: { box: [{ atSec: 1, x: 0.1, y: 0.1, w: 0.8, h: 0.8 }] },
+      muted: false,
+      keyframes: { placement: [{ atSec: 1, box: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } }] },
     };
-    expect(nativeMediaBoxOnlyChange(
+    expect(nativePlacementOnlyChange(
       before,
       before,
       { videoPlacements: [], supplementalVisuals: [animated] },
@@ -94,47 +93,63 @@ describe('nativeMediaBoxOnlyChange', () => {
   });
 });
 
-describe('supplementalMediaFramingOnlyChange', () => {
+describe('nativePlacementOnlyChange with crop and radius', () => {
   const visual = {
     clipId: 'v1', trackId: 'visual-1', stackOrder: 1, kind: 'video' as const,
     source: 'video.mp4', startSec: 0, endSec: 3, sourceInSec: 0, sourceOutSec: 3,
-    fit: 'contain' as const, muted: false,
+    muted: false,
   };
 
-  it('keeps an ordinary media transform/crop commit off the iframe rebuild path', () => {
-    const mediaFraming = {
-      transform: { scale: 1.4, offsetX: 0.12, offsetY: -0.08 },
-      crop: { top: 0.1, right: 0.05, bottom: 0, left: 0.05 },
-      rounding: 0.03,
-    };
-    expect(supplementalMediaFramingOnlyChange(
+  it('keeps a B-roll crop and corner radius commit off the iframe rebuild path', () => {
+    expect(nativePlacementOnlyChange(
       base(),
       base(),
       { videoPlacements: [], supplementalVisuals: [visual] },
-      { videoPlacements: [], supplementalVisuals: [{ ...visual, mediaFraming }] },
+      { videoPlacements: [], supplementalVisuals: [{ ...visual, crop: { x: 0.1, y: 0.1, w: 0.6, h: 0.6 }, radius: 0.03 }] },
     )).toBe(true);
   });
 
-  it('rejects a framing update combined with another media or composition edit', () => {
-    const framed = {
-      ...visual,
-      mediaFraming: {
-        transform: { scale: 1.2, offsetX: 0, offsetY: 0 },
-        crop: { top: 0, right: 0, bottom: 0, left: 0 },
-        rounding: 0,
-      },
-    };
-    expect(supplementalMediaFramingOnlyChange(
+  it('rebuilds a B-roll clip with placement keys when its resting framing changes, since the keys are drawn from it', () => {
+    const animated = { ...visual, keyframes: { placement: [{ atSec: 1, box: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } }] } };
+    expect(nativePlacementOnlyChange(
+      base(),
+      base(),
+      { videoPlacements: [], supplementalVisuals: [animated] },
+      { videoPlacements: [], supplementalVisuals: [{ ...animated, crop: { x: 0.2, y: 0.2, w: 0.5, h: 0.5 } }] },
+    )).toBe(false);
+  });
+
+  it('takes a spine crop change that only the shots carry', () => {
+    const before = base();
+    const after = { ...before, shots: [{ ...before.shots![0]!, crop: { x: 0.25, y: 0, w: 0.5, h: 1 } }] };
+    const placements = [{ shotId: 's1', startSec: 0, endSec: 3 }];
+    expect(nativePlacementOnlyChange(
+      before,
+      after,
+      { videoPlacements: placements, supplementalVisuals: [] },
+      { videoPlacements: placements, supplementalVisuals: [] },
+    )).toBe(true);
+  });
+
+  it('rejects a placement update combined with another media or composition edit', () => {
+    const framed = { ...visual, crop: { x: 0.1, y: 0, w: 0.8, h: 1 } };
+    expect(nativePlacementOnlyChange(
       base(),
       base(),
       { videoPlacements: [], supplementalVisuals: [visual] },
       { videoPlacements: [], supplementalVisuals: [{ ...framed, source: 'other.mp4' }] },
     )).toBe(false);
-    expect(supplementalMediaFramingOnlyChange(
+    expect(nativePlacementOnlyChange(
       base(),
       { ...base(), width: 720 },
       { videoPlacements: [], supplementalVisuals: [visual] },
       { videoPlacements: [], supplementalVisuals: [framed] },
+    )).toBe(false);
+    expect(nativePlacementOnlyChange(
+      base(),
+      base(),
+      { videoPlacements: [], supplementalVisuals: [visual] },
+      { videoPlacements: [], supplementalVisuals: [visual] },
     )).toBe(false);
   });
 });
@@ -144,6 +159,14 @@ describe('blockPatchableChange', () => {
     const a = { ...base(), blocks: [{ id: 'b1', templateId: 'custom', slots: { innerHtml: '<b>x</b>' }, startSec: 0, durationSec: 2, trackIndex: 2, box: { x: 0.1, y: 0.1, w: 0.4, h: 0.2 } }] };
     const b = { ...a, blocks: [{ ...a.blocks[0]!, fitScale: 0.92 }] };
     expect(blockPatchableChange(a, b)).toEqual({ pairs: [], removed: [], added: [] });
+  });
+
+  it('resends a held component when its length changes, so its held moment follows', () => {
+    const a = { ...base(), blocks: [{ id: 'b1', templateId: 'custom', slots: { innerHtml: '<b>x</b>' }, startSec: 0, durationSec: 4, trackIndex: 2, motion: { off: true as const } }] };
+    const b = { ...a, blocks: [{ ...a.blocks[0]!, durationSec: 2 }] };
+    expect(blockPatchableChange(a, b)?.pairs[0]).toMatchObject({ timing: true, slots: true });
+    const moving = { ...a, blocks: [{ ...a.blocks[0]!, motion: undefined }] };
+    expect(blockPatchableChange(moving, { ...moving, blocks: [{ ...moving.blocks[0]!, durationSec: 2 }] })?.pairs[0]).toMatchObject({ timing: true, slots: false });
   });
 
   it('recognizes one custom-component update across real V2 projections', () => {
@@ -181,8 +204,6 @@ describe('blockPatchableChange', () => {
     if (!edit.ok) return;
     const after = projectDocumentToComposition(edit.document);
 
-    // The V2 adapter recreates these compatibility objects on every projection. Their values did
-    // not change, so they must not force a full preview-document rebuild.
     expect(after.shots).not.toBe(before.shots);
     const patch = blockPatchableChange(before, after);
     expect(patch).not.toBeNull();
@@ -234,7 +255,6 @@ describe('blockPatchableChange', () => {
     const patch = blockPatchableChange(before, projectDocumentToComposition(propsOnly.document));
     expect(patch?.pairs).toHaveLength(1);
     expect(patch?.pairs[0]).toMatchObject({ props: true, slots: false, kitProps: false });
-    // props AND markup → the node is re-assembled as before
     const both = applyOverlayDocumentEdits({ document, updates: [{ clipId: 'c1', block: { slots: { innerHtml: innerHtml + '<b></b>', timelineBody: '', props: { accent: '#000000' } } } }] });
     expect(both.ok).toBe(true);
     if (!both.ok) return;
@@ -284,7 +304,7 @@ describe('blockPatchableChange', () => {
     };
     const patch = blockPatchableChange(a, b);
     expect(patch).not.toBeNull();
-    expect(canApplyBlockPatchInPlace(patch!, { hasSupplementalVisuals: true, hasPersonMatte: true })).toBe(true);
+    expect(canApplyBlockPatchInPlace(patch!, { hasSupplementalVisuals: true })).toBe(true);
   });
 
   it('keeps layered-canvas additions on the full rebuild path', () => {
@@ -302,8 +322,7 @@ describe('blockPatchableChange', () => {
     };
     const patch = blockPatchableChange(a, b);
     expect(patch).not.toBeNull();
-    expect(canApplyBlockPatchInPlace(patch!, { hasSupplementalVisuals: true, hasPersonMatte: false })).toBe(false);
-    expect(canApplyBlockPatchInPlace(patch!, { hasSupplementalVisuals: false, hasPersonMatte: true })).toBe(false);
-    expect(canApplyBlockPatchInPlace(patch!, { hasSupplementalVisuals: false, hasPersonMatte: false })).toBe(true);
+    expect(canApplyBlockPatchInPlace(patch!, { hasSupplementalVisuals: true })).toBe(false);
+    expect(canApplyBlockPatchInPlace(patch!, { hasSupplementalVisuals: false })).toBe(true);
   });
 });

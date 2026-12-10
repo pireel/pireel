@@ -6,18 +6,13 @@ import type { StudioProjectOutputSnapshot } from '@pireel/studio-engine/project-
 import type { StudioDraft } from '@pireel/studio-ui/use-draft-persist';
 import { outputSwitchVideoPickOptions, type VideoPickOptions } from '@pireel/studio-ui/video-pick-feedback';
 
-/** Reconnects browser-only media when the checked-out deliverable changes. The project-output
- * controller owns persisted snapshots; this hook owns the intentionally separate runtime layer. */
 export function useProjectOutputRuntime(deps: {
   projectId: string;
-  /** Read through the synchronous project-output ref. Chained agent tools can run before React
-   * commits the render that follows manage_project output create/switch. */
   getActiveId: () => string;
   switchTo: (id: string) => StudioProjectOutputSnapshot | null;
   create: (title: string, skill?: string) => StudioProjectOutputSnapshot;
   listOutputIds: () => string[];
   remove: (id: string) => void;
-  /** Checking out another deliverable replaces the whole document; it is a restore, not a hydrate. */
   replaceDocument: (document: EditorDocumentV2) => void;
   getComposition: () => Composition;
   onDocumentActivated?: (document: EditorDocumentV2, composition: Composition) => void;
@@ -27,7 +22,6 @@ export function useProjectOutputRuntime(deps: {
   pendingRestoreRef: MutableRefObject<StudioDraft | null>;
   setVideoFile: (file: File | null) => void;
   pickVideoFile: (file: File, opts?: VideoPickOptions) => Promise<void>;
-  fetchCloudMedia?: (sig: string, cloudKey?: string) => Promise<File | null>;
   prepareAssets: (document: EditorDocumentV2) => Promise<void>;
   resetEditor: () => void;
 }) {

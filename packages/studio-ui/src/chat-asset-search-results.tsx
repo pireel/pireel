@@ -1,8 +1,5 @@
 'use client';
 
-/** Compact visual results for the search_assets receipt. Search metadata is untrusted: media uses
- * browser-native previews, while components resolve only through the audited local kit/template
- * catalogs. Supplied metadata is never rendered as HTML. */
 
 import { useEffect, useState } from 'react';
 import { FileQuestion, ImageIcon, Music2, Shapes, Video } from 'lucide-react';
@@ -19,7 +16,7 @@ import { resolveLocalAssetReference } from '@pireel/studio-ui/studio-tool-input-
 import { t } from '@pireel/studio-ui/i18n';
 
 type AssetKind = 'image' | 'video' | 'audio' | 'element';
-type AssetScope = 'mine' | 'cloud' | 'official';
+type AssetScope = 'mine' | 'official' | 'stock';
 
 export interface AssetSearchCardItem {
   assetId: string;
@@ -27,35 +24,36 @@ export interface AssetSearchCardItem {
   kind: AssetKind;
   scope: AssetScope;
   origin?: string;
-  locator?: { url?: string; thumbUrl?: string; component?: string; templateId?: string; elementId?: string };
+  locator?: { url?: string; thumbUrl?: string; component?: string; templateId?: string };
 }
 
 const kinds = new Set<AssetKind>(['image', 'video', 'audio', 'element']);
-const scopes = new Set<AssetScope>(['mine', 'cloud', 'official']);
+const scopes = new Set<AssetScope>(['mine', 'official', 'stock']);
 
-/** Parse only the display-safe subset of a search receipt. Exported for cheap shape tests. */
 export function assetSearchCardItems(output: unknown): AssetSearchCardItem[] {
-  const data = (output as StudioToolResult | undefined)?.data as { results?: unknown } | undefined;
+  const data = (output as StudioToolResult | undefined)?.data as { results?: unknown; provider?: unknown } | undefined;
   if (!Array.isArray(data?.results)) return [];
+  const stock = typeof data.provider === 'string';
   return data.results.flatMap((value) => {
     if (!value || typeof value !== 'object') return [];
     const row = value as Record<string, unknown>;
-    if (typeof row.assetId !== 'string' || typeof row.label !== 'string' || !kinds.has(row.kind as AssetKind) || !scopes.has(row.scope as AssetScope)) return [];
-    const rawLocator = row.locator && typeof row.locator === 'object' ? (row.locator as Record<string, unknown>) : null;
+    const label = typeof row.label === 'string' ? row.label : stock && typeof row.title === 'string' ? row.title : null;
+    const scope = row.scope ?? (stock ? 'stock' : undefined);
+    if (typeof row.assetId !== 'string' || !label || !kinds.has(row.kind as AssetKind) || !scopes.has(scope as AssetScope)) return [];
+    const rawLocator = row.locator && typeof row.locator === 'object' ? (row.locator as Record<string, unknown>) : stock ? row : null;
     const locator = rawLocator
       ? {
           ...(typeof rawLocator.url === 'string' ? { url: rawLocator.url } : {}),
           ...(typeof rawLocator.thumbUrl === 'string' ? { thumbUrl: rawLocator.thumbUrl } : {}),
           ...(typeof rawLocator.component === 'string' ? { component: rawLocator.component } : {}),
           ...(typeof rawLocator.templateId === 'string' ? { templateId: rawLocator.templateId } : {}),
-          ...(typeof rawLocator.elementId === 'string' ? { elementId: rawLocator.elementId } : {}),
         }
       : undefined;
     return [{
       assetId: row.assetId,
-      label: row.label,
+      label,
       kind: row.kind as AssetKind,
-      scope: row.scope as AssetScope,
+      scope: scope as AssetScope,
       ...(typeof row.origin === 'string' ? { origin: row.origin } : {}),
       ...(locator && Object.keys(locator).length ? { locator } : {}),
     }];
@@ -149,7 +147,7 @@ function ElementPreview({ item }: { item: AssetSearchCardItem }) {
 function AssetPreview({ item, playing, onToggleAudio }: { item: AssetSearchCardItem; playing: boolean; onToggleAudio: (url: string) => void }) {
   if (item.kind === 'image') return <ImagePreview item={item} />;
   if (item.kind === 'video') {
-    if (!item.locator?.url) return <FallbackPreview kind="video" />;
+    if (!item.locator?.url) return item.locator?.thumbUrl ? <ImagePreview item={item} /> : <FallbackPreview kind="video" />;
     return <TileThumb item={mediaLibraryItem(item)} />;
   }
   if (item.kind === 'audio') {
@@ -170,10 +168,6 @@ function AssetPreview({ item, playing, onToggleAudio }: { item: AssetSearchCardI
   return <ElementPreview item={item} />;
 }
 
-/** Device-local (mine) search hits carry no persistent URL — their bytes live in OPFS, not the cloud.
- *  Resolve an object URL per local image/video result so the card shows a real thumbnail instead of a
- *  placeholder, and revoke it on unmount/refresh. Cloud/official/generated hits already carry a locator
- *  and are skipped. */
 function useLocalAssetPreviews(
   items: AssetSearchCardItem[],
   localAssetIndex: readonly LocalAssetIndexEntry[] | undefined,
@@ -212,7 +206,6 @@ function useLocalAssetPreviews(
       cancelled = true;
       created.forEach((u) => URL.revokeObjectURL(u));
     };
-    // wanted is captured by `key`; localAssetIndex/projectId identity changes re-resolve.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, localAssetIndex, projectId]);
   return urls;

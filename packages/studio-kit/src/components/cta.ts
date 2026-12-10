@@ -1,11 +1,3 @@
-/**
- * cta — the ask at the end of a talking-head video.
- *
- * Variants:
- *  - follow  a follow pill: avatar dot + action button that gets "pressed" and flips to its done
- *            state, with an optional teaser line underneath. The default.
- *  - banner  an arrow-led action line ("comment 'guide' to get the checklist") set as a strip.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -56,7 +48,6 @@ export function renderCta(id: string, raw: unknown, ctx: RenderCtx): RenderResul
     return { html: html.trim(), timeline: tl.join('\n') };
   }
 
-  // The pill spans about two thirds of the box: avatar + button ≈ 3.9 button heights wide.
   const btn = Math.round(Math.max(48, Math.min(ctx.box.w * 0.165, ctx.box.h * 0.36)));
   const btnFont = fitDown(Math.round(btn * 0.42), Math.max(p.action.length, p.done.length), cjk, btn * 2.6, Math.min(s.label, 20));
   html = `
@@ -82,7 +73,6 @@ export function renderCta(id: string, raw: unknown, ctx: RenderCtx): RenderResul
   tl.push(heroLand(`#${id} .pill`, 0, { from: 0.82 }));
   tl.push(`tl.set('#${id} .b2',{autoAlpha:0},0);`);
   tl.push(`tl.to('#${id} .btn',{scale:0.92,duration:0.1,yoyo:true,repeat:1,ease:'${EASE.inOut}'},0.9);`);
-  // The pressed state fades a surface in over the accent (colours stay CSS tokens, never tweened).
   tl.push(`tl.to('#${id} .pressed',{opacity:1,duration:0.2},1.0);`);
   tl.push(`tl.to('#${id} .b1',{autoAlpha:0,y:-${Math.round(btn * 0.3)},duration:0.2},1.0);`);
   tl.push(`tl.fromTo('#${id} .b2',{autoAlpha:0,y:${Math.round(btn * 0.3)}},{autoAlpha:1,y:0,duration:0.24,ease:'${EASE.land}'},1.05);`);

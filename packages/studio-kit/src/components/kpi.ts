@@ -1,10 +1,3 @@
-/**
- * kpi — several numbers that belong together (2–4 cells).
- *
- * Variants:
- *  - grid   cells in a hairline-separated grid (2×2 for 4, 1×N otherwise). Default.
- *  - row    one horizontal strip, dividers between cells. Wide boxes.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -47,7 +40,7 @@ export function renderKpi(id: string, raw: unknown, ctx: RenderCtx): RenderResul
 
   const onCard = p.surface === 'card';
   const shadow = onCard ? '' : 'text-shadow:var(--sk-ink-shadow, 0 2px 16px rgb(0 0 0 / 0.35));';
-  const panel = surfaceCss(p, s); // background / outline / corners are the component's own props
+  const panel = surfaceCss(p, s);
 
   const cellHtml = cells
     .map(

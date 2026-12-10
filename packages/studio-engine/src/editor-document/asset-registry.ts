@@ -1,6 +1,5 @@
 import type { AssetId, EditorAssetKind, EditorAssetLocator, EditorMediaAsset } from './types';
 
-/** Small deterministic hash: ids need repeatability across retries, not cryptographic security. */
 function stableHash(value: string): string {
   let hash = 0x811c9dc5;
   for (let index = 0; index < value.length; index++) {

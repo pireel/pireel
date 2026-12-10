@@ -1,11 +1,3 @@
-/**
- * offer — a price drop the viewer should remember.
- *
- * Variants:
- *  - stamp  the old price is struck and sinks, the new price lands huge, the perk is stamped on.
- *           The default.
- *  - strip  one horizontal strip: tag · old price struck · new price, perk beneath.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';

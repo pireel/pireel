@@ -2,6 +2,7 @@ import type { EditorDocumentV2 } from '../types';
 import { validateEditorDocumentV2 } from '../validation';
 import { commandFailure, emptyCommandReceipt, type AppearancePatch, type EditorCommandResult } from './types';
 import { normalizeLook } from '../../look';
+import { structuralEqual } from '../../structural-equal';
 
 function sparseMerge<T extends object>(current: T, patch: Partial<T>): T {
   const next = { ...current, ...patch };
@@ -9,7 +10,6 @@ function sparseMerge<T extends object>(current: T, patch: Partial<T>): T {
   return next;
 }
 
-/** Patch document-level visual language without touching timeline identities. */
 export function patchEditorAppearance(document: EditorDocumentV2, patch: AppearancePatch): EditorCommandResult {
   const issue = validateEditorDocumentV2(document).find((candidate) => candidate.severity === 'error');
   if (issue) return commandFailure(document, 'invalid-document', issue.message, { path: issue.path });
@@ -27,7 +27,7 @@ export function patchEditorAppearance(document: EditorDocumentV2, patch: Appeara
     patch = { ...patch, look: checked.look };
   }
   const appearance = sparseMerge(document.appearance, patch);
-  if (JSON.stringify(appearance) === JSON.stringify(document.appearance)) {
+  if (structuralEqual(appearance, document.appearance)) {
     return { ok: true, document, receipt: emptyCommandReceipt('appearance.patch') };
   }
   return { ok: true, document: { ...document, appearance }, receipt: emptyCommandReceipt('appearance.patch') };

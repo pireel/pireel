@@ -5,7 +5,6 @@ export interface NarrativeSourceRuntime {
   durationSec: number;
 }
 
-/** Narrative sources have one runtime registration path regardless of lane order. */
 export function registerNarrativeSourceRuntime(input: {
   source: NarrativeSourceRuntime;
   clipFiles: Map<string, File>;

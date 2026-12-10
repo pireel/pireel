@@ -25,7 +25,7 @@ function documentWithNarration() {
       enabled: true,
       sourceInSec: 0,
       sourceOutSec: 10,
-      properties: { treatment: 'full' },
+      properties: {},
     },
   });
   if (!inserted.ok) throw new Error(inserted.error.message);
@@ -185,7 +185,7 @@ describe('Director Plan document execution', () => {
       },
       clip: {
         id: 'evidence-clip', kind: 'narrative', assetId: 'evidence-video', durationFrames: 60,
-        enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: { treatment: 'full' },
+        enabled: true, sourceInSec: 0, sourceOutSec: 2, properties: {},
       },
     });
     expect(inserted.ok).toBe(true);
@@ -222,7 +222,7 @@ describe('Director Plan document execution', () => {
       atFrame: 0,
       sceneId: 'proof',
       asset: { id: 'wrong', kind: 'video', locator: { remoteUrl: 'https://cdn.test/wrong.mp4' }, metadata: { durationSec: 1 } },
-      clip: { id: 'wrong-clip', kind: 'narrative', assetId: 'wrong', durationFrames: 30, enabled: true, sourceInSec: 0, sourceOutSec: 1, properties: { treatment: 'full' } },
+      clip: { id: 'wrong-clip', kind: 'narrative', assetId: 'wrong', durationFrames: 30, enabled: true, sourceInSec: 0, sourceOutSec: 1, properties: {} },
     });
     expect(inserted).toMatchObject({ ok: false, document: applied.document, error: { path: 'sceneId' } });
     expect(applied.document.assets.wrong).toBeUndefined();

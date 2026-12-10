@@ -7,13 +7,11 @@ describe('BLOCK_SYSTEM 质量契约(反单调 + 分阶段动效)', () => {
     expect(BLOCK_SYSTEM).toContain('staged choreography');
     expect(BLOCK_SYSTEM).toContain('VARIETY');
     expect(BLOCK_SYSTEM).toContain('DEVICE RECIPES');
-    // 图标/logo 走 get_icons 工具,画面禁 emoji,错图标不如无图标
     expect(BLOCK_SYSTEM).toContain('get_icons');
     expect(BLOCK_SYSTEM).toContain('NO emoji');
     expect(BLOCK_SYSTEM).toContain('worse than none');
     expect(BLOCK_SYSTEM).toContain('36px inherited fallback');
     expect(BLOCK_SYSTEM).toContain('smaller than 24px');
-    // 就地改字句柄:可见文本必须带唯一 data-edit key(编辑面=预览本身的前提)
     expect(BLOCK_SYSTEM).toContain('data-edit');
   });
 });
@@ -28,7 +26,6 @@ describe('buildBlockPrompt neighbors(反单调上下文)', () => {
     expect(p).toContain('OTHER FRAGMENTS');
     expect(p).toContain('«THIS»');
     expect(p).toContain('[pipeline] 三步流程');
-    // 内容匹配第一优先,反单调只是 tiebreaker(用户定的)——措辞必须保留这个层级
     expect(p).toContain('content first');
   });
   it('没有 neighbors 时不出现该段', () => {

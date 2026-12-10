@@ -1,20 +1,7 @@
-/**
- * L2 preset "spoken" — graphics planning for speech-led video.
- * Other scenario skills orchestrate the shared editor tools and may add their own presets.
- *
- * A preset owns two things: the editorial judgment for its domain (L3.1) and which Motion Graphic Components its
- * vocabulary contains (L4). Everything above it (the base contract, the props grammar) and the
- * theme voice below it are preset-independent.
- *
- * L3.1 is shared by both generation paths on purpose. Whether the model writes markup or picks a
- * Motion Graphic Component, "put the spoken figure on screen verbatim" and "say nothing when there is nothing to
- * say" are the same rules; two copies would drift the moment one is tuned.
- */
 
 import { components } from '@pireel/studio-kit';
 import { ON_SCREEN_LANGUAGE } from '@pireel/studio-engine/prompts/l0-editor';
 
-/** L3.1 — how to decide what goes on screen in a talking-head piece. */
 export const SPOKEN_EDITORIAL = `WHAT EARNS A GRAPHIC
 The speaker is the piece; a graphic exists to carry what speech carries badly — a figure, a
 comparison, a list, a name, a verdict. If this moment has no hard content (a connective line, a
@@ -59,11 +46,8 @@ intent: execute the pattern, don't reinterpret it.`;
 
 export interface Preset {
   id: string;
-  /** Human label (UI copy lives in the app; this is for logs and briefs). */
   title: string;
-  /** L3.1 — the domain's editorial judgment. */
   editorial: string;
-  /** L4 — the internal ids for Motion Graphic Components this preset's vocabulary contains. */
   components: string[];
 }
 
@@ -71,7 +55,5 @@ export const SPOKEN_PRESET: Preset = {
   id: 'spoken',
   title: 'Talking-head',
   editorial: SPOKEN_EDITORIAL,
-  // The default preset searches the full Component registry. Adding a Motion Graphic Component therefore grows only the
-  // retrieval index; it does not require a second hand-maintained list or enlarge every prompt.
   components: Object.keys(components),
 };

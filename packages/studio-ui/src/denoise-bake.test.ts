@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The device's media cache, as a map: a stream is kept only once it has been read to its end.
 const cache = new Map<string, File>();
 vi.mock('./local-media', () => ({
   loadLocalVideo: async (key: string) => cache.get(key) ?? null,
@@ -15,8 +14,6 @@ vi.mock('./local-media', () => ({
   },
 }));
 
-// A recording's soundtrack, stood in for by the samples each test file carries, handed over in
-// uneven pieces as a decoder would.
 const soundtracks = new WeakMap<Blob, { sampleRate: number; channels: Float32Array[] } | 'empty'>();
 vi.mock('./audio-decode', async (original) => ({
   ...(await original<typeof import('./audio-decode')>()),
@@ -35,7 +32,6 @@ import { DENOISE_RATE, pcm16, pcm16ToFloat, readWavMono, wavMonoSamples, encodeW
 import { bakeCleanedVoice, cleanedVoiceMixKey, cleanedVoiceWetKey, writeWavMono } from './denoise-bake';
 import { chunkedEnhancer } from './dfn3-denoise';
 
-/** Stands in for the model: halves the sound, through the real long-input schedule. */
 const enhancerCalls: number[] = [];
 const enhancer = (async (total: number, write: (samples: Float32Array) => void | Promise<void>, onProgress?: (fraction: number) => void) => {
   enhancerCalls.push(total);
@@ -50,7 +46,6 @@ function recording(channels: Float32Array[], sampleRate = DENOISE_RATE) {
 }
 const samplesOf = async (file: File) => readWavMono(file, 0, wavMonoSamples(file)!);
 const stored = (pcm: Float32Array) => pcm16ToFloat(pcm16(pcm));
-/** The largest difference between two tracks, sample for sample; a different length is infinitely far. */
 function apart(a: Float32Array, b: Float32Array): number {
   if (a.length !== b.length) return Infinity;
   let worst = 0;
@@ -67,7 +62,6 @@ describe('cleaned voice, baked in pieces', () => {
     const mix = (await bakeCleanedVoice(recording([left, right]), sig, 0.6, { enhancer }))!;
     expect(wavMonoSamples(mix)).toBe(left.length);
     const dry = left.map((value, index) => (value + right[index]!) / 2);
-    // The wet that was stored: the halved voice away from the chunk seams (which crossfade).
     const wet = await samplesOf(cache.get(cleanedVoiceWetKey(sig))!);
     expect(wet).toHaveLength(left.length);
     expect(apart(wet.subarray(0, 48_000 * 20), stored(dry.subarray(0, 48_000 * 20).map((value) => value * 0.5)))).toBeLessThan(1 / 32768);
@@ -82,10 +76,9 @@ describe('cleaned voice, baked in pieces', () => {
     const first = (await bakeCleanedVoice(source, sig, 0.6, { enhancer }))!;
     expect(enhancerCalls).toEqual([dry.length]);
     const second = (await bakeCleanedVoice(source, sig, 0.25, { enhancer }))!;
-    expect(enhancerCalls).toHaveLength(1); // the model did not run again
+    expect(enhancerCalls).toHaveLength(1);
     const wet = await samplesOf(cache.get(cleanedVoiceWetKey(sig))!);
     expect(apart(await samplesOf(second), stored(dry.map((value, index) => value * 0.75 + wet[index]! * 0.25)))).toBe(0);
-    // The same strength again is the file already there: nothing is decoded.
     soundtracks.delete(source);
     expect(await bakeCleanedVoice(source, sig, 0.6, { enhancer })).toBe(first);
   });
@@ -104,7 +97,6 @@ describe('cleaned voice, baked in pieces', () => {
     const mix = (await bakeCleanedVoice(recording([dry], 44_100), 'pireel2:rate:3', 1, { enhancer }))!;
     expect(wavMonoSamples(mix)).toBe(48_000 * 20);
     const got = await samplesOf(mix);
-    // Full strength of a halving model: a 440 Hz tone at half level, in time with the source.
     let worst = 0;
     for (let i = 4800; i < got.length - 4800; i += 7) worst = Math.max(worst, Math.abs(got[i]! - Math.sin((2 * Math.PI * 440 * i) / 48_000) * 0.15));
     expect(worst).toBeLessThan(0.002);
@@ -132,7 +124,7 @@ describe('cleaned voice, baked in pieces', () => {
   });
 
   it('keeps an old-style source key out of the size the cache reads from a key', () => {
-    expect(cleanedVoiceWetKey('pireel2:abc:123')).toBe('dnwet:dfn3:pireel2:abc:123'); // where earlier bakes stored it
+    expect(cleanedVoiceWetKey('pireel2:abc:123')).toBe('dnwet:dfn3:pireel2:abc:123');
     expect(cleanedVoiceWetKey('talk.mov:123:456')).toBe('dnwet:dfn3:talk.mov~123~456');
     expect(cleanedVoiceMixKey('pireel2:abc:123', 0.6)).toBe('dnmix:dfn3:0.6:pireel2:abc:123');
   });

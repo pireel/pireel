@@ -1,9 +1,3 @@
-/**
- * Message catalog contract: zh is the source of truth, en must mirror it exactly.
- * Guards the failure modes of the slug-key scheme — a translation silently missing
- * (renders zh fallback in en UI) or a placeholder drifting between locales
- * (interpolation breaks in one language only).
- */
 import { describe, expect, it } from 'vitest';
 import { UI_ZH } from './zh';
 import { UI_EN } from './en';

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { canonicalEqual, canonicalHash, canonicalJson, hashSection } from './stable-json';
 
-/** The serialization as it was first written: the text every stored hash was made from. */
 function reference(value: unknown): string {
   if (value === undefined) return 'null';
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -11,7 +10,6 @@ function reference(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${reference(object[key])}`).join(',')}}`;
 }
 
-/** A small deterministic generator, so a failure names the same value on every run. */
 function generator(seed: number) {
   let state = seed >>> 0;
   const next = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 2 ** 32; };
@@ -26,7 +24,6 @@ function generator(seed: number) {
     for (let count = Math.floor(next() * 5); count > 0; count -= 1) object[pick(keys)] = value(depth - 1);
     return object;
   };
-  /** The same content again: keys in another order, missing keys spelled `undefined`, shared or copied parts. */
   const again = (source: unknown): unknown => {
     if (source === null || typeof source !== 'object') return source;
     if (next() < 0.3) return source;
@@ -37,7 +34,6 @@ function generator(seed: number) {
     if (next() < 0.3) copy.absent = undefined;
     return copy;
   };
-  /** A copy with one thing different somewhere inside. */
   const changed = (source: unknown): unknown => {
     if (source === null || typeof source !== 'object') return typeof source === 'string' ? `${source}!` : 'changed';
     if (Array.isArray(source)) {

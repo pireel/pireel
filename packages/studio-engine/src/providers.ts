@@ -1,14 +1,3 @@
-/**
- * Provider contracts — the capability seams between the pure engine/editor and
- * whatever supplies LLM, ASR, storage, and persistence.
- *
- * The engine NEVER calls a provider itself (BYO-brain: briefs are assembled here,
- * generation happens in the caller's model). These interfaces exist so an editor
- * shell can be wired to different backends:
- *  - the hosted app injects its own API-backed implementations;
- *  - an OSS/self-hosted shell injects local or bring-your-own-key implementations,
- *    or `unavailableProviders()` to run the editor pure-local (BYO agent only).
- */
 
 import type { BlockEdit, ComposeContext, KitChoice } from '@pireel/studio-engine/compose';
 import type { AsrSegment } from '@pireel/studio-engine/build-blocks';
@@ -16,111 +5,131 @@ import type { ProjectSaveResult, ProjectSaveWire, StudioProjectDto } from '@pire
 import type { EditorDocumentV2 } from '@pireel/studio-engine/editor-document';
 import type { AssetSearchDocument } from '@pireel/studio-engine/asset-search';
 
-/** One block-generation request (the same shape the BYO brief is assembled from). */
-/** A title the hosted service planned for a new video, in frame percentages. */
-export interface PlannedTitle {
-  text: string;
-  startSec: number;
-  durationSec: number;
-  /** Box in percent of the frame. */
-  box: { xPct: number; yPct: number; widthPct: number; heightPct: number };
-  color: string;
-  /** Plate colour behind the text; null = text straight on the picture. */
-  plate: string | null;
-  /** Text height in percent of the frame height. */
-  sizePct: number;
-}
-
 export interface StudioOperationOptions {
   signal?: AbortSignal; onUsage?: (usage: import('@pireel/studio-engine/usage').WorkflowUsage) => void;
-  /** Selective caption coloring; separate from active-word animations and headline graphics. */
   highlightMode?: 'keywords' | 'numbers';
   projectId?: string;
-  /** The fixed-price scene run this call belongs to: the host bills the run, not the call. */
-  sceneRun?: string;
-}
-/** Fixed-price scene generations (captions, dubbing, Auto SFX): charged once when a generation starts; its
- *  paid steps then pass the run id. Resuming an interrupted generation continues its run. */
-export interface SceneRunService {
-  start(input: { id: string; projectId: string }, signal?: AbortSignal): Promise<{ id: string; credits: number; resumed: boolean }>;
-  /** A failed run is refunded (less the service cost it already incurred). */
-  finish(id: string, outcome: 'completed' | 'failed'): Promise<void>;
 }
 export interface ComposeRequest {
-  /** Billing attribution only — which project this generation belongs to. */
   projectId?: string;
   block: BlockEdit;
   instruction: string;
   theme?: string;
   palette?: Record<string, string>;
-  /** The project's brand graphics prose (null: edited without a brand); omitted when the project never set a brand. */
   brandGraphics?: string | null;
-  /** UI language for the human-facing note line. */
   lang?: string;
   context?: ComposeContext;
-  /** 'kit' asks for a component choice ({component, props}); default 'html' writes a markup fragment. */
   mode?: 'kit' | 'html';
-  /** kit mode: the component this block already shows, when editing rather than creating. */
   current?: KitChoice | null;
 }
 
-/** Generates block HTML/animation from a request. Hosted: server LLM. OSS: own key or unavailable (use the BYO agent flow instead). */
 export interface BlockComposer {
-  /** Resolves with the raw model output (note + ```html + ```js fences); onDelta streams partials. */
   composeStream(req: ComposeRequest, onDelta?: (raw: string) => void, options?: StudioOperationOptions): Promise<string>;
 }
 
-/** Speech → timed sentences (source-clock seconds). */
 export interface Transcriber {
-  /** opts.projectId is billing attribution only. */
   transcribe(file: File, opts?: { projectId?: string; onUsage?: (usage: import('@pireel/studio-engine/usage').WorkflowUsage) => void }): Promise<AsrSegment[]>;
 }
 
-/** Cloud byte rendezvous (content-addressed by signature): video, image and audio alike. Null results
- * = degrade to device-local. backup progress is reported in [0,1]; fetch prefers an explicit cloud
- * key when the caller has one (a key survives signature-format changes). */
-export interface MediaVault {
-  /** Persist a finished upload into its original project's existing media references. */
-  confirmUpload?(projectId: string, sig: string, key: string): Promise<boolean>;
-  /** Lightweight, short-lived URL for card thumbnails/preview. Does not download the media body. */
-  previewUrl?(sig: string, options: { cloudKey: string }): Promise<string | null>;
-  backup(file: File, sig: string, options?: { onProgress?: (fraction: number) => void; signal?: AbortSignal }): Promise<{ key: string } | null>;
-  fetch(sig: string, options?: { cloudKey?: string; label?: string }): Promise<File | null>;
+export interface AccountMedia {
+  previewUrl(sig: string, options: { cloudKey: string }): Promise<string | null>;
+  fetch(sig: string, options: { cloudKey: string; label?: string }): Promise<File | null>;
 }
 
-/** A host that can read media bytes from the device itself (a desktop shell serving the user's
- * disk). Consulted by the byte-resolution chain after the OPFS cache and before the cloud. Return
- * a File, or a URL the media runtimes can stream directly; null = not on this device. */
 export interface LocalByteProvider {
-  resolve(contentSig: string): Promise<File | { url: string } | null>;
+  resolve(contentSig: string): Promise<File | { url: string; name?: string } | null>;
+  remember(file: File): void | Promise<void>;
+  keep: KeptMedia;
 }
 
-/** Project persistence beyond the current device. */
+export interface KeptMedia {
+  link(file: File, sig: string): Promise<boolean>;
+  open(meta: { sig: string; name: string; type: string; lastModified: number; expectedSize: number | null; origin?: 'library' | 'generated'; source?: string }): Promise<KeptMediaSink>;
+  has(sig: string): Promise<boolean>;
+  remove(sig: string): Promise<void>;
+}
+
+export interface KeptMediaSink {
+  write(chunk: Uint8Array): Promise<void>;
+  finish(): Promise<boolean>;
+  abort(): Promise<void>;
+}
+
+export interface HostVideo {
+  readonly width: number;
+  readonly height: number;
+  readonly duration: number;
+  readonly startTime: number;
+  readonly fps: number;
+  readonly rotation: number;
+  readonly hardware: boolean;
+  readonly hasAudio: boolean;
+  frameAt(time: number, options?: { near?: boolean }): Promise<HostFrame>;
+  close(): void;
+}
+
+export interface HostSound {
+  readonly sampleRate: number;
+  readonly channels: number;
+  readonly startTime: number;
+  readonly duration: number;
+  read(time: number, seconds: number): Promise<{ data: Float32Array; time: number; frames: number } | null>;
+  close(): void;
+}
+
+export interface DetectedBeats {
+  durationSec: number;
+  analysedSec: number;
+  bpm: number | null;
+  beatsPerBar: number | null;
+  beats: number[];
+  downbeats: number[];
+  tempo: { fromSec: number; toSec: number; bpm: number }[];
+}
+
+export interface PeopleSourceRef { sig: string; label: string; kind: 'video' | 'image'; assetId: string }
+
+export interface PersonSeen { assetId: string; ranges: { from: number; to: number }[] }
+
+export interface PeopleView {
+  people: { id: string; name?: string; seconds: number; face: string | null; assets: number; appearances: PersonSeen[] }[];
+  scanned: number;
+  total: number;
+  scanning: { done: number; total: number; progress: number } | null;
+}
+
+export interface PeopleProvider {
+  list(projectId: string, sources: PeopleSourceRef[]): Promise<PeopleView | null>;
+  scan(projectId: string, sources: PeopleSourceRef[]): Promise<PeopleView | null>;
+  name(projectId: string, personId: string, name: string | null): Promise<boolean>;
+  forget(projectId: string, sources: PeopleSourceRef[]): Promise<boolean>;
+}
+
+export interface HostFrame {
+  frame: VideoFrame;
+  time: number;
+  duration: number;
+}
+
+export interface StudioCacheStore {
+  get(key: string): Promise<unknown>;
+  set(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<void>;
+  keys(): Promise<string[]>;
+}
+
 export interface ProjectStore {
   load(id: string): Promise<StudioProjectDto | null>;
-  /** Transport one save request (transactions + sections). Retries, baselines and the pending
-   *  list live in the sync layer; the store answers 'skip' when unreachable, 'need-full' when the
-   *  section baseline drifted, 'migration-required' when writes are blocked. */
   save(id: string, wire: ProjectSaveWire): Promise<ProjectSaveResult | 'need-full'>;
   remove(id: string): Promise<void>;
-  /** Project-card cover as image BYTES (null clears). Kept out of the JSON save payload:
-   * a base64 cover multiplies every project PUT/GET/list response. Optional — a shell
-   * without object storage simply keeps covers device-local. */
   saveCover?(id: string, cover: Blob | null): Promise<void>;
+  checkpoints(id: string): Promise<EditorDocumentV2[]>;
 }
 
-/** Server-authoritative Studio chat sessions. Browser storage is not part of this contract. */
-export interface ChatThreadStore {
-  list(projectId: string): Promise<unknown[] | null>;
-  save(projectId: string, thread: unknown): Promise<void>;
-}
-
-/** Generic asset upload (panel images, stock uploads …) — returns a public URL + storage key. */
 export interface AssetUploader {
   upload(blob: Blob, opts: { contentType: string; filename?: string }): Promise<{ url: string; key: string }>;
 }
 
-/** One reusable overlay component in a Studio project's library (few-KB HTML + timeline script). */
 export interface StoredElement {
   id: string;
   prompt: string;
@@ -129,11 +138,69 @@ export interface StoredElement {
   element: { seedId: string; innerHtml: string; timelineBody: string; label: string };
 }
 
-/** Project-level component library beyond the current device (localStorage stays as cache). */
 export interface ElementStore {
   list(projectId: string): Promise<StoredElement[] | null>;
   save(projectId: string, e: StoredElement): Promise<void>;
   remove(projectId: string, id: string): Promise<void>;
+}
+
+export interface SavedCaptionTemplate {
+  id: string;
+  label: string;
+  template: import('./caption-template').CaptionTemplate;
+  props: import('./caption-template').CaptionTemplateProps;
+  updatedAt: number;
+}
+
+export interface CaptionTemplateLibrary {
+  list(): Promise<SavedCaptionTemplate[]>;
+  save(entry: { id: string; label: string; template: import('./caption-template').CaptionTemplate; props: import('./caption-template').CaptionTemplateProps }): Promise<SavedCaptionTemplate>;
+  remove(id: string): Promise<void>;
+}
+
+export interface SavedFont {
+  id: string;
+  label: string;
+  family: string;
+  subfamily: string;
+  format: 'ttf' | 'otf' | 'woff' | 'woff2';
+  scripts: import('./google-fonts').FontScript[];
+  weights: number[];
+  italic: boolean;
+  byteSize: number;
+  origin: 'upload' | 'computer';
+  preview?: string;
+  createdAt: number;
+}
+
+export interface FontUpload {
+  bytes: Uint8Array;
+  fileName: string;
+  label?: string;
+  scripts?: import('./google-fonts').FontScript[];
+  preview?: string;
+  origin?: 'upload' | 'computer';
+}
+
+export interface FontLibrary {
+  list(): Promise<SavedFont[]>;
+  upload(file: FontUpload): Promise<SavedFont>;
+  remove(id: string): Promise<void>;
+}
+
+export interface ComputerFont {
+  family: string;
+  localizedFamily?: string;
+  style: string;
+  weight: number;
+  italic: boolean;
+  scripts: import('./google-fonts').FontScript[];
+  token: string;
+}
+
+export interface ComputerFonts {
+  list(): Promise<ComputerFont[]>;
+  read(token: string): Promise<{ bytes: Uint8Array; fileName: string } | null>;
 }
 
 export interface CuratedAssetSemanticResult {
@@ -142,7 +209,93 @@ export interface CuratedAssetSemanticResult {
   results: Array<{ assetId: string; kind?: string; score: number }>;
 }
 
-/** Optional host-owned catalog extension. OSS knows the search contract, never the catalog contents. */
+export type NativeVideoFormat = 'prores' | 'hevc' | 'h264';
+export type NativeAudioFormat = 'wav' | 'm4a' | 'mp3';
+export type NativeExportFormat = NativeVideoFormat | NativeAudioFormat;
+export type ProresProfile = 'proxy' | 'lt' | 'standard' | 'hq' | '4444';
+
+export interface NativeExportDone {
+  path: string;
+  size: number;
+}
+
+export interface NativeExportJob {
+  readonly path: string;
+  audio(samples: Float32Array, sampleRate: number, channels: number): Promise<void>;
+  mix?(plan: import('@pireel/studio-ui/audio-mix-plan').ExportMixPlan, onProgress: (fraction: number) => void): Promise<boolean>;
+  frame(rgba: Uint8Array): Promise<void>;
+  canvasFrame?(canvas: HTMLCanvasElement): Promise<void>;
+  finish(): Promise<NativeExportDone>;
+  abort(): Promise<void>;
+  parts?: NativeExportParts;
+}
+
+export interface NativeExportPartRange {
+  startFrame: number;
+  endFrame: number;
+}
+
+export interface NativeExportPartsRequest {
+  projectId: string;
+  document: import('@pireel/studio-engine/editor-document/types').EditorDocumentV2;
+  render: { res: number; fps: number; format: NativeVideoFormat; cover?: boolean; prores?: ProresProfile; bitrateMbps?: number };
+  parts: NativeExportPartRange[];
+  workers?: number;
+  cover?: Uint8Array;
+}
+
+export interface NativeExportParts {
+  start(request: NativeExportPartsRequest, onProgress: (done: number, total: number) => void): Promise<boolean>;
+  done(): Promise<void>;
+}
+
+export interface NativeExportSpec {
+  suggestedName: string;
+  format: NativeExportFormat;
+  width: number;
+  height: number;
+  fps: number;
+  prores?: ProresProfile;
+  bitrate?: number;
+}
+
+export interface NativeExportWorkersHint {
+  width?: number;
+  height?: number;
+  fps?: number;
+  durationSec?: number;
+  heavy?: boolean;
+}
+
+export interface NativeExportProvider {
+  formats: readonly NativeVideoFormat[];
+  audioFormats?: readonly NativeAudioFormat[];
+  open(spec: NativeExportSpec): Promise<NativeExportJob | null>;
+  workers?(hint?: NativeExportWorkersHint): Promise<number>;
+  pooledParts?: boolean;
+}
+
+export type CutRenderRequest = { action: 'start'; sinkUrl: string } | { action: 'status' } | { action: 'cancel' };
+
+export interface CutRenderState {
+  status: 'idle' | 'running' | 'done' | 'failed' | 'busy';
+  progress?: number;
+  error?: string;
+}
+
+export interface AgentToolCaller {
+  sessionId?: string;
+}
+
+export interface AgentToolEditor {
+  run(name: string, args: Record<string, unknown>, caller?: AgentToolCaller): Promise<import('@pireel/studio-engine/prompts').StudioToolResult>;
+  document(): EditorDocumentV2;
+  media(assetId: string): { kind: 'video' | 'image' | 'audio'; label: string; contentSig?: string } | null;
+  flush(): Promise<void>;
+  renderCut(request: CutRenderRequest): CutRenderState;
+  addLut?(fileName: string, text: string): Promise<{ ref: string; label: string; size: number; file?: string } | { error: string }>;
+}
+
 export interface CuratedAssetProvider {
   listSearchDocuments(): Promise<AssetSearchDocument[]>;
   semanticSearch(args: {
@@ -153,59 +306,193 @@ export interface CuratedAssetProvider {
   }): Promise<CuratedAssetSemanticResult | null>;
 }
 
+export interface MediaGroupsView {
+  groups: string[];
+  assets: Record<string, string>;
+  added?: import('./project-context').LocalAssetIndexEntry[];
+}
+
+export interface MediaGroupPlacement {
+  assetId: string;
+  sig: string;
+  label: string;
+  group: string;
+}
+
+export interface MediaGroupProvider {
+  view(projectId: string): Promise<MediaGroupsView | null>;
+  create(projectId: string, group: string): Promise<MediaGroupsView>;
+  rename(projectId: string, from: string, to: string): Promise<MediaGroupsView>;
+  remove(projectId: string, group: string): Promise<{ view: MediaGroupsView; removed: string[] }>;
+  place(projectId: string, items: MediaGroupPlacement[]): Promise<MediaGroupsView>;
+}
+
+export interface ProjectFolderFile {
+  path: string;
+  name: string;
+  folder: string;
+  kind: 'video' | 'image' | 'audio' | 'lut' | 'doc' | 'file';
+  source: 'link' | 'file' | 'copy' | 'generated' | 'library' | 'render' | null;
+  assetId: string | null;
+  sig: string | null;
+  inIndex: boolean;
+  offline: boolean;
+  size: number;
+  modifiedAt: number;
+  url?: string;
+}
+
+export interface ProjectFolderView {
+  folders: { path: string; count: number }[];
+  files: ProjectFolderFile[];
+  added?: import('./project-context').LocalAssetIndexEntry[];
+  renamed?: Record<string, string>;
+  removed?: string[];
+  replaced?: { from: string; to: string }[];
+  waiting?: boolean;
+  root?: string;
+}
+
+export interface ProjectFolderProvider {
+  view(projectId: string): Promise<ProjectFolderView | null>;
+  watch(projectId: string, onChange: () => void): () => void;
+  createFolder(projectId: string, group: string): Promise<void>;
+  renameFolder(projectId: string, from: string, to: string): Promise<void>;
+  removeFolder(projectId: string, group: string): Promise<string[]>;
+  place(projectId: string, items: MediaGroupPlacement[]): Promise<void>;
+  rename(projectId: string, path: string, name: string): Promise<{ assetId: string | null; path: string; label: string }>;
+  move(projectId: string, paths: string[], folder: string): Promise<ProjectFolderView>;
+  remove(projectId: string, paths: string[], inUse: string[]): Promise<{ view: ProjectFolderView; removed: string[] }>;
+  trash(projectId: string, paths: string[]): Promise<{ view: ProjectFolderView; removed: string[] }>;
+  relink(projectId: string, path: string): Promise<'relinked' | 'different' | 'not-linked' | null>;
+  search(projectId: string, query: string): Promise<{ path: string; at: number; to?: number; text: string }[]>;
+  reveal(projectId: string, path: string): Promise<boolean>;
+  open(projectId: string, path: string): Promise<boolean>;
+  add(projectId: string, files: File[], folder: string): Promise<{ view: ProjectFolderView; added: string[] } | null>;
+  pick?(projectId: string, folder: string, folders?: boolean): Promise<{ files: File[]; linked: number } | null>;
+  foldersApart?: boolean;
+}
+
+export interface ProjectDocument { path: string; text: string; version: string; readOnly: boolean }
+
+export type ProjectDocumentWrite = { ok: true; version: string } | { ok: false; reason: 'changed'; current: ProjectDocument | null } | { ok: false; reason: 'failed' };
+
+export interface ProjectDocumentEntry { path: string; title: string; updatedAt: number; size: number; review: boolean }
+
+export type ProjectDocumentAuthor = 'you' | 'agent' | 'outside';
+
+export interface ProjectDocumentVersion { id: string; at: number; by: ProjectDocumentAuthor; size: number }
+
+export interface ProjectDocumentsProvider {
+  tables?: boolean;
+  list(projectId: string): Promise<ProjectDocumentEntry[]>;
+  read(projectId: string, path: string): Promise<ProjectDocument | null>;
+  write(projectId: string, path: string, text: string, base: string | null): Promise<ProjectDocumentWrite>;
+  create(projectId: string, title?: string, kind?: 'doc' | 'table'): Promise<{ path: string } | null>;
+  rename(projectId: string, path: string, title: string): Promise<{ path: string } | null>;
+  remove(projectId: string, path: string): Promise<boolean>;
+  review(projectId: string, path: string): Promise<{ base: string } | null>;
+  setReview(projectId: string, path: string, base: string | null): Promise<void>;
+  versions(projectId: string, path: string): Promise<ProjectDocumentVersion[]>;
+  version(projectId: string, path: string, id: string): Promise<string | null>;
+  watch(projectId: string, changed: (paths: string[]) => void): () => void;
+}
+
+export type VideoQualityMode = 'denoise' | 'upscale' | 'slow_motion' | 'frame_rate';
+
 export interface StudioProviders {
-  /** HTTP transport supplied by the host; the editor never assumes a Pireel account. */
   request?: typeof fetch;
-  /** Optional external-Agent websocket URL. Omitted means no bridge connection. */
-  bridgeUrl?: string;
+  serveAgentTools?: (projectId: string, editor: AgentToolEditor) => () => void;
+  nativeExport: NativeExportProvider;
+  log: (scope: string, message: string) => void;
+  personMatte?: (frame: ImageBitmap, options?: { still?: boolean; stream?: { id: string; t: number } }) => Promise<ImageBitmap | null>;
+  subjectCutout: (image: ImageBitmap) => Promise<ImageBitmap | null>;
+  objectMatte?: import('./object-matte').ObjectMatteProvider;
+  portrait?: (rgba: Uint8Array, width: number, height: number, face: boolean) => Promise<import('./portrait').PortraitReading | null>;
+  portraitTrack?: import('./portrait').PortraitTrackProvider;
+  denoiseModel?: (erb: Float32Array, spec: Float32Array, frames: number) => Promise<{ mask: Float32Array; coefs: Float32Array } | null>;
+  frameSearch?: boolean;
+  frameSearchModel?: {
+    state(): { status: 'ready' | 'missing' | 'downloading' | 'failed'; bytes: number; received: number };
+    start(): void;
+    subscribe(listener: () => void): () => void;
+  };
+  frameSearchText?: (tokens: Int32Array) => Promise<Float32Array | null>;
+  frameSearchImage?: (pixels: Uint8Array, size: number) => Promise<Float32Array | null>;
+  frameSearchIndex?: (contentSig: string, step: number, maxFrames?: number, signal?: AbortSignal) => Promise<{ times: Float32Array; vectors: Float32Array; dim: number } | null>;
+  soundScan?: (contentSig: string, want: readonly ('peaks' | 'level' | 'loudness' | 'speech')[], signal?: AbortSignal) => Promise<{
+    durationSec: number;
+    peaks?: Float32Array;
+    level?: number | null;
+    loudness?: number | null;
+    speech?: { durationSec: number; frames: { fromSec: number; toSec: number; voiceProbability: number; rms: number }[] };
+  } | null>;
+  measure: {
+    cuts(contentSig: string, signal?: AbortSignal): Promise<number[] | null>;
+    footage(contentSig: string, asset: { id: string; kind: 'video' | 'image'; durationSec: number }, perVideo: number, signal?: AbortSignal): Promise<{ id: string; assetId: string; start: number; end: number; frames: { base64: string; mime: string }[] }[] | null>;
+    speech(contentSig: string, range?: { start: number; end: number }, signal?: AbortSignal): Promise<{ bytes: Uint8Array; offset: number; mime: string } | null>;
+  };
+  frameScans?: {
+    mouths(contentSig: string, times: readonly number[], signal?: AbortSignal): Promise<import('./mouth-state').EditorialFaceObservation[] | null>;
+    people(contentSig: string, times: readonly number[], signal?: AbortSignal): Promise<import('./geometry-math').FacesFrame[] | null>;
+    geometry(contentSig: string, durationSec: number, signal?: AbortSignal): Promise<{ frames: import('./geometry-math').FrameGeom[]; quality: import('./visual-quality').FrameQualityObservation[] } | null>;
+  };
+  faceModels?: {
+    detect(rgba: Uint8Array, width: number, height: number, detector: 'short' | 'full', minScore: number, minSuppression: number): Promise<{ rel: { x: number; y: number; w: number; h: number }; score: number }[] | null>;
+    mesh(rgba: Uint8Array, width: number, height: number): Promise<{ landmarks: Float32Array; blendshapes: Float32Array } | null>;
+    segment(rgba: Uint8Array, width: number, height: number): Promise<Float32Array | null>;
+  };
   mediaProxyUrl?: (url: string) => string;
-  /** Reusable brand presets. Each project explicitly selects its own snapshot; manage opens the library. */
   brands?: { list: () => Promise<import('@pireel/studio-engine/project-brand-metadata').BrandPlaybook[]>; manage?: () => void };
-  workflowEnvironment?: () => Promise<{ scope: string; revision: string }>;
+  agentModels?: {
+    get(): Promise<import('./agent-generation-models').AgentGenerationModels>;
+    set(next: import('./agent-generation-models').AgentGenerationModelsChange): Promise<import('./agent-generation-models').AgentGenerationModels>;
+  };
+  dreamina?: import('./dreamina').DreaminaClient;
+  localSpeech?: import('./local-speech').LocalSpeechClient;
   composer: BlockComposer;
   transcriber: Transcriber;
-  vault: MediaVault;
-  /** Device-native byte source (desktop shells). Absent in the browser: OPFS cache + cloud only. */
-  localBytes?: LocalByteProvider;
-  /** 'always' (default): every import uploads to the rendezvous in the background. 'lazy': a host
-   * whose bytes are durably local (desktop) may defer uploads until another device or an agent
-   * needs them. */
-  uploadPolicy?: 'always' | 'lazy';
+  accountMedia: AccountMedia;
+  localBytes: LocalByteProvider;
+  mediaGroups: MediaGroupProvider;
+  projectFolder: ProjectFolderProvider;
+  cleanVoice(
+    request: { sig: string; strength: number; wetKey: string; mixKey: string },
+    options: { onProgress?: (fraction: number) => void; signal?: AbortSignal },
+  ): Promise<'done' | 'no-sound' | null>;
+  separateVoice?(
+    request: { sig: string; projectId: string; label: string },
+    options: { onProgress?: (fraction: number) => void; signal?: AbortSignal },
+  ): Promise<{ voice: { url: string; sig: string; name: string }; background: { url: string; sig: string; name: string } } | 'no-sound' | null>;
+  separateStems?(
+    request: { sig: string; projectId: string; label: string; keep: string[] },
+    options: { onProgress?: (fraction: number) => void; signal?: AbortSignal },
+  ): Promise<{ url: string; sig: string; name: string } | 'no-sound' | null>;
+  improveVideo?: {
+    modes: readonly VideoQualityMode[];
+    run(
+      request: { sig: string; projectId: string; label: string; mode: VideoQualityMode; from: number; to: number; size?: number; slowdown?: number; fps?: number },
+      options: { onProgress?: (fraction: number) => void; signal?: AbortSignal },
+    ): Promise<{ url: string; sig: string; name: string; width?: number; height?: number; durationSec: number; sound: boolean } | null>;
+  };
+  detectBeats?(sig: string): Promise<DetectedBeats | null>;
+  people?: PeopleProvider;
+  documents?: ProjectDocumentsProvider;
+  hostVideo?: { open(source: string | File): Promise<HostVideo | null> };
+  hostStill(file: File): Promise<File | null>;
+  hostProbe?(contentSig: string): Promise<{ durationSec: number; width: number; height: number; hasVideo: boolean; hasAudio: boolean; fullRange?: boolean } | null>;
+  hostSound?: { open(source: string | File): Promise<{ sound: HostSound | null } | null> };
+  cacheStore: StudioCacheStore;
+  projectLuts: { write(projectId: string, name: string, text: string): Promise<string | null>; read(projectId: string, file: string): Promise<string | null> };
   projects: ProjectStore;
-  /** Built-in chat persistence, independent from project document/version sync. */
-  chats?: ChatThreadStore;
   uploads: AssetUploader;
-  /** Project component library sync (absent = pure-local localStorage library, e.g. the OSS shell). */
   elements?: ElementStore;
-  /** Hosted/curated asset metadata and ranking; absent in the zero-content OSS shell. */
+  captionTemplates?: CaptionTemplateLibrary;
+  fonts?: FontLibrary;
+  computerFonts: ComputerFonts;
   curatedAssets?: CuratedAssetProvider;
-  /** Endpoint for the built-in agent chat (a hosted-LLM feature; OSS shells may omit and rely on external agents via MCP). */
-  chatEndpoint?: string;
-  /** Cloud undo fallback: pop the newest entry off the project's server-side history ring and
-   *  return the restored V2 document (null = ring empty). Absent = in-memory undo only (OSS shell).
-   *  The server marks the restore as consumed — repeated calls walk strictly backward. */
-  historyUndo?: (projectId: string) => Promise<{ document: EditorDocumentV2; version: number } | null>;
-  /** Sentence translator for bilingual captions (hosted-LLM feature; absent = the captions panel hides its translation section — BYO agents translate themselves via set_caption_translations). */
   translate?: (rows: { index: number; text: string }[], targetLanguage: string, options?: StudioOperationOptions) => Promise<{ index: number; text: string }[]>;
-  /** Dubbing script writer (hosted LLM): each turn's phrases with the seconds they hold, back as one
-   *  target-language phrase per source phrase sized to its time. Absent = video dubbing is unavailable. */
-  dubbingScript?: (turns: { text: string; seconds: number }[][], targetLanguage: string, options?: StudioOperationOptions) => Promise<string[][]>;
-  /** Caption auto-highlight picker (hosted-LLM feature; absent = the transcript hides its "Auto highlight" button and the keyword caption style is unavailable — BYO agents highlight via set_captions highlights). Returns exact phrases per row. */
   autoHighlight?: (rows: { index: number; text: string }[], options?: StudioOperationOptions) => Promise<{ index: number; text: string }[]>;
-  /** Cleans up a raw talking-head recording from its whole transcript at once (hosted LLM): the repeats
-   *  to cut (retakes, false starts, crew talk) and the sensitive words to mask, each placed on the source
-   *  clock; `unsure` lists doubtful repeats the caller leaves in. Absent = the first pass leaves them. */
-  speechCleanup?: (segments: { start: number; end: number; text: string; words?: { text: string; start: number; end: number }[] }[], options?: StudioOperationOptions) => Promise<{ cuts: { seg: number; text: string; keep: number; kind: 'retake' | 'false-start' | 'crew-talk'; range: [number, number] }[]; sensitive: { seg: number; text: string; range: [number, number] }[]; unsure: { seg: number; text: string; note: string }[] }>;
-  /** Writes a one-click edit's titles from the brand's layout prompt: words, timing, place and look, for
-   *  this video's lines (hosted LLM). */
-  brandTitles?: (input: { rows: { index: number; text: string; startSec: number }[]; durationSec: number; guide: string; canvas: { width: number; height: number } }, options?: StudioOperationOptions) => Promise<{ titles: PlannedTitle[] }>;
-  /** Plans where a one-click edit places the platform's moves (punch-ins, transitions), following the brand's
-   *  prompt within the platform ceiling (hosted LLM). Picks are phrases of the given rows. */
-  editPlan?: (input: { rows: { index: number; text: string; startSec: number }[]; durationSec: number; guide: string; moves: { kind: 'punch_in' | 'transition'; variants: string[]; max: number }[] }, options?: StudioOperationOptions) => Promise<{ picks: { kind: 'punch_in' | 'transition'; index: number; text: string; variant: string; scale?: number }[] }>;
-  /** Drafts a generation prompt for "add over this transcript selection" (hosted LLM; absent = the add popover offers library picks only). */
-  draftInsertPrompt?: (req: { kind: 'mg' | 'sticker' | 'image' | 'video' | 'sfx'; text: string; before: string; after: string; durationSec: number }) => Promise<string>;
-  /** Fill a component's text slots from the narration around its time window (hosted-LLM feature;
-   *  absent = the toolbar hides its sync button — BYO agents edit blocks themselves). */
   syncFill?: (
     items: { index: number; text: string }[],
     script: string,
@@ -213,27 +500,35 @@ export interface StudioProviders {
   ) => Promise<{ items: { index: number; text: string; at?: number }[]; span?: { from: number; to: number }; timeline?: string; html?: string }>;
 }
 
-/** All capabilities absent, failing with actionable guidance — the pure-local baseline:
- *  editing/preview/export still work; generation goes through the BYO agent flow. */
 export function unavailableProviders(hint = 'no provider configured — connect an agent via MCP (BYO) or inject providers'): StudioProviders {
   const fail = (cap: string) => Promise.reject(new Error(`${cap} unavailable: ${hint}`));
+  const none = <T extends object>(cap: string, members: readonly (keyof T)[]): T => Object.fromEntries(members.map((member) => [member, () => fail(`${cap} ${String(member)}`)])) as T;
   return {
     composer: { composeStream: () => fail('block composer') },
     transcriber: { transcribe: () => fail('transcriber') },
-    vault: { backup: async () => null, fetch: async () => null },
-    projects: { load: async () => null, save: async () => 'skip', remove: async () => {} },
+    accountMedia: { previewUrl: async () => null, fetch: async () => null },
+    localBytes: { resolve: async () => null, remember: () => {}, keep: none<KeptMedia>('kept media', ['link', 'open', 'has', 'remove']) },
+    projects: { load: async () => null, save: async () => 'skip', remove: async () => {}, checkpoints: async () => [] },
     uploads: { upload: () => fail('asset uploader') },
+    nativeExport: { formats: [], audioFormats: [], open: () => fail('native export') },
+    log: () => {},
+    subjectCutout: () => fail('subject cutout'),
+    cleanVoice: () => fail('voice cleaning'),
+    hostStill: () => fail('photo conversion'),
+    computerFonts: none<ComputerFonts>('computer fonts', ['list', 'read']),
+    cacheStore: none<StudioCacheStore>('cache', ['get', 'set', 'delete', 'keys']),
+    measure: none<StudioProviders['measure']>('measure', ['cuts', 'footage', 'speech']),
+    projectLuts: none<StudioProviders['projectLuts']>('project LUTs', ['write', 'read']),
+    mediaGroups: none<MediaGroupProvider>('media groups', ['view', 'create', 'rename', 'remove', 'place']),
+    projectFolder: { ...none<ProjectFolderProvider>('project folder', ['view', 'createFolder', 'renameFolder', 'removeFolder', 'place', 'rename', 'move', 'remove', 'trash', 'relink', 'search', 'reveal', 'open', 'add']), watch: () => () => {} },
   };
 }
 
-/* ---------- Runtime registry (editor packages get capabilities via this; the shell injects impls at startup) ---------- */
 
 let current: StudioProviders = unavailableProviders();
 
-/** The currently active providers (editor code always gets them via this, never imports impls). */
 export const studioProviders = (): StudioProviders => current;
 
-/** The shell injects impls (hosted shell = API backend; OSS shell = local/BYO; tests = stub). */
 export function setStudioProviders(p: StudioProviders): void {
   current = p;
 

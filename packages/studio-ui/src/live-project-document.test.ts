@@ -22,7 +22,7 @@ describe('canonical live project document', () => {
     const withVideo = {
       ...emptyComposition(),
       video: { url: 'blob:runtime-main', durationSec: 4 },
-      shots: [{ id: 'main', srcStart: 0, srcEnd: 4, treatment: 'full' as const }],
+      shots: [{ id: 'main', srcStart: 0, srcEnd: 4 }],
     };
     const session = createLiveProjectDocumentSession('project-1', withVideo, { videoSig: 'main.mp4:42:7' });
     const snapshot = session.state.document;
@@ -91,14 +91,10 @@ describe('canonical live project document', () => {
   });
 
   it('never lets persistence metadata overwrite a transcript the document owns', () => {
-    // An agent's caption translation lands in the document while the browser's runtime transcript
-    // copy still holds the untranslated rows. The persistence fold must not carry that copy: with a
-    // render-time snapshot re-imposing it and the runtime copy then following the document, the two
-    // relays flipped the transcript on every pass (React "Maximum update depth exceeded").
     const withVideo = {
       ...emptyComposition(),
       video: { url: 'blob:runtime-main', durationSec: 4 },
-      shots: [{ id: 'main', srcStart: 0, srcEnd: 4, treatment: 'full' as const }],
+      shots: [{ id: 'main', srcStart: 0, srcEnd: 4 }],
     };
     const session = createLiveProjectDocumentSession('project-1', withVideo, { videoSig: 'main.mp4:42:7' });
     const assetId = firstNarrativeAssetId(session.state.document)!;
@@ -107,7 +103,6 @@ describe('canonical live project document', () => {
       ...session.state.document,
       semantics: { ...session.state.document.semantics, transcripts: { [assetId]: translated } },
     });
-    // The metadata type has no transcript slot, so a runtime copy cannot be folded from here.
     const stale: LiveProjectPersistenceMetadata = {
       videoSig: 'main.mp4:42:7',
       // @ts-expect-error transcripts are owned by the document, never by persistence metadata
@@ -134,7 +129,7 @@ describe('canonical live project document', () => {
     const session = createLiveProjectDocumentSession('project-1', {
       ...emptyComposition(),
       video: { url: 'blob:runtime-main', durationSec: 4 },
-      shots: [{ id: 'main', srcStart: 0, srcEnd: 4, treatment: 'full' as const }],
+      shots: [{ id: 'main', srcStart: 0, srcEnd: 4 }],
     }, { videoSig: 'main.mp4:42:7' });
     const result = applyCommandToLiveProject(session, {
       type: 'track.insert',

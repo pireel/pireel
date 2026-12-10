@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
-  fittedMediaContentBox,
-  framedMediaContentBox,
-  framedMediaPlacementBox,
-  mediaContentBox,
-  mediaPlacementBox,
   moveMediaCanvasBox,
   resolveBufferedMediaSelection,
   resizeMediaCanvasBox,
   scaleMediaCanvasBox,
+  canvasBoxPictureRegion,
+  canvasBoxPlacement,
+  pictureCanvasGeometry,
+  pictureRegionCanvasBox,
+  pictureWindowBox,
 } from './media-box';
 
 describe('media canvas box', () => {
@@ -40,28 +40,29 @@ describe('media canvas box', () => {
     })).toEqual({ selection: null, settled: false });
   });
 
-  it('wraps a landscape source instead of the portrait canvas and round-trips placement', () => {
-    const fitted = fittedMediaContentBox(1920, 1080, 1080, 1920, 'contain');
-    expect(fitted.x).toBe(0);
-    expect(fitted.y).toBeCloseTo(0.3418, 4);
-    expect(fitted.w).toBe(1);
-    expect(fitted.h).toBeCloseTo(0.3164, 4);
-    const content = mediaContentBox({ x: -0.1, y: 0.1, w: 1.2, h: 1.2 }, fitted);
-    expect(mediaPlacementBox(content, fitted)).toEqual({ x: -0.1, y: 0.1, w: 1.2, h: 1.2 });
+  it('selects the box itself, whatever the crop', () => {
+    const geometry = pictureCanvasGeometry(1920, 1080, { width: 1080, height: 1920 }, { box: { x: 0.1, y: 0.2, w: 0.6, h: 0.3 }, crop: { x: 0.2, y: 0, w: 0.5, h: 1 } });
+    expect(pictureWindowBox(geometry)).toEqual({ x: 0.1, y: 0.2, w: 0.6, h: 0.3 });
   });
 
-  it('fits against the independent media layer after a canvas-ratio reflow', () => {
-    const placement = { x: 0.1, y: 0.4051, w: 0.6, h: 0.1898 };
-    const fitted = fittedMediaContentBox(1920, 1080, 1080, 1920, 'contain', placement);
-    expect(fitted.x).toBeCloseTo(0, 3);
-    expect(fitted.y).toBeCloseTo(0, 3);
-    expect(fitted.w).toBeCloseTo(1, 3);
-    expect(fitted.h).toBeCloseTo(1, 3);
-    const content = mediaContentBox(placement, fitted);
-    expect(content.x).toBeCloseTo(placement.x, 3);
-    expect(content.y).toBeCloseTo(placement.y, 3);
-    expect(content.w).toBeCloseTo(placement.w, 3);
-    expect(content.h).toBeCloseTo(placement.h, 3);
+  it('keeps a box inside the canvas as it is', () => {
+    const geometry = pictureCanvasGeometry(1000, 1000, { width: 1000, height: 1000 }, {});
+    expect(canvasBoxPlacement(geometry, {}, { x: 0.2, y: 0.2, w: 0.5, h: 0.5 })).toEqual({ box: { x: 0.2, y: 0.2, w: 0.5, h: 0.5 } });
+  });
+
+  it('turns a box dragged past the edge into the part left on the canvas, picture unmoved', () => {
+    const geometry = pictureCanvasGeometry(1000, 1000, { width: 1000, height: 1000 }, {});
+    const placed = canvasBoxPlacement(geometry, {}, { x: -0.1, y: 0.5, w: 0.4, h: 0.6 });
+    expect(placed.box).toEqual({ x: 0, y: 0.5, w: 0.3, h: 0.5 });
+    expect(placed.crop!.x).toBeCloseTo(1 / 3, 4);
+    expect(placed.crop!.w).toBeCloseTo(0.5, 4);
+    expect(placed.crop!.h).toBeCloseTo(5 / 6, 4);
+    const before = pictureCanvasGeometry(1000, 1000, { width: 1000, height: 1000 }, { box: { x: -0.1, y: 0.5, w: 0.4, h: 0.6 } });
+    const after = pictureCanvasGeometry(1000, 1000, { width: 1000, height: 1000 }, placed);
+    const point = { x: 0.6, y: 0.7, w: 0.1, h: 0.1 };
+    const was = pictureRegionCanvasBox(before, point);
+    const now = pictureRegionCanvasBox(after, point);
+    for (const key of ['x', 'y', 'w', 'h'] as const) expect(now[key]).toBeCloseTo(was[key], 4);
   });
 
   it('allows off-canvas movement without changing size', () => {
@@ -89,11 +90,9 @@ describe('media canvas box', () => {
   });
 
   it('scales continuously when the pointer moves diagonally against the box', () => {
-    // Growing on x while shrinking on y used to flip between the two axis factors mid-drag.
     const box = { x: 0.2, y: 0.3, w: 0.5, h: 0.3 };
     let previous = scaleMediaCanvasBox(box, 0, -0.03, 1, 1, 0.06, 0.06, 9 / 16).w;
     for (let step = 1; step <= 60; step += 1) {
-      // y stays pulled in (shrink) while x grows past it: the old axis pick flipped 0.9 → 1.1 here.
       const next = scaleMediaCanvasBox(box, step * 0.002, -0.03, 1, 1, 0.06, 0.06, 9 / 16);
       expect(Math.abs(next.w - previous)).toBeLessThan(0.01);
       expect(next.w / next.h).toBeCloseTo(box.w / box.h, 2);
@@ -109,46 +108,30 @@ describe('media canvas box', () => {
       x: 0.2, y: 0.3, w: 0.4, h: 0.3,
     });
   });
+});
 
-  it('follows a left-half treatment and round-trips the base placement', () => {
-    const placement = { x: 0, y: 0, w: 1, h: 1 };
-    const fitted = { x: 0, y: 0, w: 1, h: 1 };
-    const framing = {
-      scale: 1,
-      xPercent: -25,
-      yPercent: 0,
-      inset: { t: 0, r: 0.25, b: 0, l: 0.25 },
-    };
-    const content = framedMediaContentBox(placement, fitted, framing);
-    expect(content).toEqual({ x: 0, y: 0, w: 0.5, h: 1 });
-    expect(framedMediaPlacementBox(content, fitted, framing)).toEqual(placement);
+describe('a part of a clip\'s picture on the canvas', () => {
+  it('maps a region of a covered picture through its box, and back', () => {
+    const geometry = pictureCanvasGeometry(1920, 1080, { width: 1080, height: 1920 }, {});
+    const box = pictureRegionCanvasBox(geometry, { x: 0.5, y: 0, w: 0.5, h: 1 });
+    expect(box.y).toBeCloseTo(0);
+    expect(box.h).toBeCloseTo(1);
+    expect(box.x).toBeCloseTo(0.5);
+    expect(box.w).toBeGreaterThan(1);
+    const back = canvasBoxPictureRegion(geometry, box);
+    for (const [key, value] of [['x', 0.5], ['y', 0], ['w', 0.5], ['h', 1]] as const) expect(back[key]).toBeCloseTo(value);
   });
 
-  it('follows right-half crop position and keeps drag inversion exact', () => {
-    const placement = { x: -0.1, y: 0.1, w: 1.2, h: 0.8 };
-    const fitted = { x: 0, y: 0, w: 1, h: 1 };
-    const framing = {
-      scale: 1,
-      xPercent: 40,
-      yPercent: 0,
-      inset: { t: 0, r: 0.1, b: 0, l: 0.4 },
-    };
-    const content = framedMediaContentBox(placement, fitted, framing);
-    expect(content).toEqual({ x: 0.86, y: 0.1, w: 0.6, h: 0.8 });
-    expect(framedMediaPlacementBox(content, fitted, framing)).toEqual(placement);
+  it('follows the clip\'s box and crop', () => {
+    const geometry = pictureCanvasGeometry(1000, 1000, { width: 1000, height: 1000 }, { box: { x: 0.1, y: 0.2, w: 0.5, h: 0.5 }, crop: { x: 0.375, y: 0.375, w: 0.25, h: 0.25 } });
+    const region = { x: 0.375, y: 0.375, w: 0.25, h: 0.25 };
+    expect(pictureRegionCanvasBox(geometry, region)).toEqual({ x: 0.1, y: 0.2, w: 0.5, h: 0.5 });
+    const back = canvasBoxPictureRegion(geometry, { x: 0.1, y: 0.2, w: 0.5, h: 0.5 });
+    for (const key of ['x', 'y', 'w', 'h'] as const) expect(back[key]).toBeCloseTo(region[key]);
   });
 
-  it('follows corner scale after contain fitting and round-trips', () => {
-    const placement = { x: 0, y: 0, w: 1, h: 1 };
-    const fitted = { x: 0, y: 0.25, w: 1, h: 0.5 };
-    const framing = {
-      scale: 0.4,
-      xPercent: 28,
-      yPercent: 28,
-      inset: { t: 0, r: 0, b: 0, l: 0 },
-    };
-    const content = framedMediaContentBox(placement, fitted, framing);
-    expect(content).toEqual({ x: 0.58, y: 0.68, w: 0.4, h: 0.2 });
-    expect(framedMediaPlacementBox(content, fitted, framing)).toEqual(placement);
+  it('uses the canvas shape when the source size is unknown', () => {
+    const geometry = pictureCanvasGeometry(undefined, undefined, { width: 1080, height: 1920 }, {});
+    expect(pictureRegionCanvasBox(geometry, { x: 0, y: 0, w: 1, h: 1 })).toEqual({ x: 0, y: 0, w: 1, h: 1 });
   });
 });

@@ -14,13 +14,11 @@ import {
   type FontStyleRead,
   type InlineFontRule,
 } from './export-fonts';
-import { loadLocalFontFamilies } from './local-font-access';
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The rules as the one stylesheet they used to be. */
 const buildInlineFontCss = async (...args: Parameters<typeof buildInlineFonts>) => fontRulesCss(await buildInlineFonts(...args));
 
 describe('buildInlineFontCss', () => {
@@ -53,20 +51,14 @@ describe('buildInlineFontCss', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('embeds a granted system font into export CSS', async () => {
-    vi.stubGlobal('window', {
-      queryLocalFonts: vi.fn(async () => [{
-        family: 'Demo Sans', fullName: 'Demo Sans Regular', postscriptName: 'DemoSans-Regular', style: 'Regular',
-        blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'font/ttf' }),
-      }]),
-    });
-    await loadLocalFontFamilies();
+  it('leaves a computer font family that is not in the library out of export CSS', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+    const logged: string[] = [];
 
-    const result = await buildInlineFontCss('系统字体', undefined, ['Demo Sans']);
+    const result = await buildInlineFontCss('系统字体', (message) => logged.push(message), ['Demo Sans']);
 
-    expect(result).toContain('font-family:"Demo Sans"');
-    expect(result).toContain('data:font/ttf;base64,AQID');
+    expect(result).not.toContain('Demo Sans');
+    expect(logged).toContain('local font unavailable for export: Demo Sans');
   });
 });
 
@@ -139,14 +131,12 @@ describe('buildInlineFonts', () => {
       return String(input).includes('fonts.googleapis.com') ? new Response(css, { status: 200 }) : new Response(new Uint8Array([1, 2, 3]), { status: 200 });
     }));
 
-    // The address may be wrapped by the media proxy, which encodes it.
     const cutToText = (url: string) => /[?&]text=/.test(decodeURIComponent(url));
     await buildInlineFonts('中');
     expect(requested.some(cutToText)).toBe(true);
 
     requested.length = 0;
     const rules = await buildInlineFonts('中', undefined, [], [], { exactSubset: false });
-    // The same request whatever the text: a frame-by-frame caller fetches it once.
     expect(requested.some(cutToText)).toBe(false);
     expect(rules).toHaveLength(1);
   });
@@ -160,7 +150,7 @@ describe('fontWarmups', () => {
       rule('Alimama FangYuan Ti', '200 700', null),
     ];
     const pieces = fontWarmups(rules, '你好 <b> & 你');
-    expect(pieces.map((piece) => piece.rules)).toEqual([[rules[0], rules[1]], [rules[2]]]); // two chunks of one face warm together
+    expect(pieces.map((piece) => piece.rules)).toEqual([[rules[0], rules[1]], [rules[2]]]);
     expect(pieces[0]!.markup).toContain("font-family:'Huxiaobo Nanshen Ti';font-style:normal;font-weight:400;");
     expect(pieces[1]!.markup).toContain("font-family:'Alimama FangYuan Ti';font-style:normal;font-weight:450;");
     expect(pieces[0]!.markup).toContain('你好&lt;B&gt;&amp;');

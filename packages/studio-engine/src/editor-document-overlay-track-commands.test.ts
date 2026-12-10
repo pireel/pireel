@@ -22,7 +22,7 @@ function documentWithTracks(): EditorDocumentV2 {
   const document = emptyEditorDocumentV2();
   document.timeline.tracks[0]!.clips = [{
     id: 'anchor', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 90,
-    enabled: true, sourceInSec: 0, sourceOutSec: 3, properties: { treatment: 'full' },
+    enabled: true, sourceInSec: 0, sourceOutSec: 3, properties: {},
   }];
   document.assets.main = { id: 'main', kind: 'video', locator: { localSig: 'sig' }, metadata: {} };
   document.timeline.tracks.push({
@@ -74,5 +74,28 @@ describe('EditorDocument V2 overlay lane commands', () => {
     expect(applyEditorCommand(document, {
       type: 'overlay.duplicate', clipId: 'card', newClipId: 'copy', startFrame: 120, toTrackId: 'graphics-high',
     })).toMatchObject({ ok: false, document, error: { code: 'track-locked', trackIds: ['graphics-high'] } });
+  });
+
+  it('duplicates an overlay clip cleanly when block.slots is missing', () => {
+    const document = documentWithTracks();
+    const lane = document.timeline.tracks.find((track) => track.id === 'graphics-low')!;
+    lane.clips = [{
+      id: 'slotless',
+      kind: 'graphic',
+      startFrame: 0,
+      durationFrames: 30,
+      enabled: true,
+      block: { templateId: 'custom' } as never,
+      anchor: { type: 'timeline' },
+    }];
+    const before = JSON.stringify(document);
+    const result = applyEditorCommand(document, {
+      type: 'overlay.duplicate', clipId: 'slotless', newClipId: 'slotless-copy', startFrame: 60,
+    });
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(document)).toBe(before);
+    if (!result.ok) return;
+    const copy = result.document.timeline.tracks.find((track) => track.id === 'graphics-low')!.clips.find((clip) => clip.id === 'slotless-copy');
+    expect(copy).toMatchObject({ id: 'slotless-copy', startFrame: 60, block: { templateId: 'custom', slots: {} } });
   });
 });

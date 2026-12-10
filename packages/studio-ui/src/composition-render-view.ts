@@ -26,14 +26,6 @@ function activeAudioClip(clip: AudioClip, states: Map<string, RenderClipState>):
   return state.track.muted && !clip.muted ? { ...clip, muted: true } : clip;
 }
 
-/**
- * Native V2 render-only filtering over the Composition projection.
- *
- * The full Composition remains available to editing panels so hidden/disabled content can be
- * selected and restored. Only preview/export/playback receive this filtered view. Primary video
- * and supplemental visual media have dedicated native adapters because their timeline geometry
- * cannot be represented by Composition alone.
- */
 export function compositionRenderView(composition: Composition, plan: EditorRenderPlan): Composition {
   const states = renderClipStates(plan);
   const blocks = composition.blocks.filter((block) => {

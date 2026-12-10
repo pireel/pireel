@@ -10,8 +10,6 @@ export interface ComponentValidationSeed {
   boxPx?: { w: number; h: number };
 }
 
-/** All hosted component creation/editing shares one bounded admission policy. Quality advice
- * cannot initiate paid generation. A broken executable contract gets at most one targeted repair. */
 export async function acceptGeneratedComponent(options: {
   seed: ComponentValidationSeed;
   raw: string;

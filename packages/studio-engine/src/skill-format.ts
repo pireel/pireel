@@ -1,8 +1,3 @@
-/**
- * What a finished edit shows about its style, for Create Skill. A custom Skill is free Markdown the
- * agent reads; these readings are material its author writes from (exact caption values, pacing,
- * proportions), so the next video can match the style. Nothing here is applied by program.
- */
 
 import type { CaptionStyle } from './composition-core';
 import type { EditorDocumentV2 } from './editor-document/types';
@@ -10,7 +5,6 @@ import { EDITING_SKILL_IDS } from './editing-skills';
 
 export type SkillPauses = 'tight' | 'moderate' | 'natural';
 
-/** Style values a finished edit used, worth writing into a Skill exactly. */
 export interface SkillStyleSettings {
   switches?: string[];
   pauses?: SkillPauses;
@@ -19,7 +13,6 @@ export interface SkillStyleSettings {
 
 const CAPTION_STYLE_KEYS = ['preset', 'animation', 'yPct', 'xPct', 'wPct', 'scale', 'hPct', 'color', 'accentColor', 'strokeColor', 'strokeWidth', 'emphasis', 'bold', 'font', 'bg'] as const;
 
-/** The visual fields of a caption style, without its on switch or translation. */
 export function skillCaptionStyle(style: Partial<CaptionStyle> | undefined): Partial<CaptionStyle> | undefined {
   if (!style) return undefined;
   const out: Record<string, unknown> = {};
@@ -31,10 +24,6 @@ export function skillCaptionStyle(style: Partial<CaptionStyle> | undefined): Par
   return Object.keys(out).length ? out as Partial<CaptionStyle> : undefined;
 }
 
-/**
- * The style values a finished edit used: the editing switches and pacing of its task, and its
- * caption look unless a brand supplied that look.
- */
 export function detectSkillSettings(document: EditorDocumentV2, task: { switches?: readonly string[]; pauses?: SkillPauses; brandCaptions?: boolean } = {}): SkillStyleSettings {
   const out: SkillStyleSettings = {};
   const switches = task.switches ? EDITING_SKILL_IDS.filter((id) => task.switches!.includes(id)) : [];
@@ -50,10 +39,8 @@ export function detectSkillSettings(document: EditorDocumentV2, task: { switches
 
 export interface SkillStyleMeasure {
   durationSec: number;
-  /** Cuts in the spoken story per minute, and the mean length between them. */
   storyCutsPerMinute: number;
   meanShotSec: number;
-  /** Footage laid over the story. */
   broll: { coverage: number; count: number; meanSec: number; minSec: number; maxSec: number } | null;
   captions: { on: boolean; emphasizedWords: number };
   transitions: number;
@@ -63,7 +50,6 @@ export interface SkillStyleMeasure {
 
 const round = (value: number, step = 0.1) => Number((Math.round(value / step) * step).toFixed(step < 0.1 ? 2 : 1));
 
-/** The finished edit as numbers, for a Skill's proportions and ranges. */
 export function measureSkillStyle(document: EditorDocumentV2): SkillStyleMeasure {
   const fps = document.canvas.fps;
   const end = Math.max(0, ...document.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.startFrame + clip.durationFrames)));
@@ -71,7 +57,7 @@ export function measureSkillStyle(document: EditorDocumentV2): SkillStyleMeasure
   const story = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId);
   const storyClips = story?.clips.filter((clip) => clip.enabled) ?? [];
   const brollClips = document.timeline.tracks
-    .filter((track) => track.type === 'visual' && track.id !== story?.id && track.role !== 'pipLayer')
+    .filter((track) => track.type === 'visual' && track.id !== story?.id)
     .flatMap((track) => track.clips.filter((clip) => clip.enabled && clip.kind === 'media'));
   const brollSec = brollClips.map((clip) => clip.durationFrames / fps);
   const step = Math.max(1, Math.round(fps / 10));

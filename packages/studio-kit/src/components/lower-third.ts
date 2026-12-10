@@ -1,16 +1,3 @@
-/**
- * lowerThird — broadcast-style identity/topic strip: a TITLE, a SUBTITLE, and one
- * accent device. Anchored to the bottom-left of its box, single-line, with a
- * hand-tuned entrance AND (when the block duration is known) a settle-out exit.
- *
- * Variants (each is its own choreography — the variant IS the motion):
- *  - clean-bar        white card + accent side tab, clip-path reveal. The default.
- *  - accent-underline bare type over footage, accent rule draws under the title.
- *  - kicker           small uppercase accent chip above the title, playful lands.
- *  - soft-pill        rounded pill with an accent dot, springs in.
- *  - color-block      solid accent slab behind the title, slides in.
- *  - stack-bars       two stacked bars (title/subtitle) wiping in separately.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { defineSchema, en, text, reqText, type PropsOf } from '../schema';
@@ -51,8 +38,6 @@ export function renderLowerThird(id: string, raw: unknown, ctx: RenderCtx): Rend
   const tl: string[] = [];
   const at = (n: number) => Math.round(n * 100) / 100;
 
-  // Exit: settle out before the block ends (skipped for very short blocks — an
-  // in-and-out flash reads worse than a hold-then-cut).
   const dur = ctx.durationSec ?? 0;
   const outAt = dur >= 2.4 ? at(dur - 0.6) : null;
 
@@ -157,7 +142,6 @@ export function renderLowerThird(id: string, raw: unknown, ctx: RenderCtx): Rend
       break;
     }
     default: {
-      // clean-bar
       html = `
 <div class="wrap"><div class="lt">
   <div class="card"><i class="tab"></i><div class="body"><div class="title">${esc(p.title)}</div>${subHtml}</div></div>
@@ -175,5 +159,6 @@ export function renderLowerThird(id: string, raw: unknown, ctx: RenderCtx): Rend
     }
   }
 
+  if (outAt) tl.push(`tl.addLabel('settled',${outAt});`);
   return { html: html.trim(), timeline: tl.join('\n') };
 }

@@ -1,10 +1,6 @@
-/** Shared Motion Graphic readability guidance and coordinate interpretation. */
 export const BLOCK_TEXT_BASELINE_PX = 36;
 export const BLOCK_MIN_READABLE_FONT_PX = 24;
 
-/** Built-in art presets use a 120×67.5 SVG coordinate system stretched to the clip box.
- * Their CSS px are SVG user units, not final canvas pixels. Only recognize that complete
- * preset wrapper; an unrelated SVG or small sibling text must not relax normal checks. */
 export function artPresetTextScale(html: string, boxPx?: { w: number; h: number }): number {
   if (!boxPx || !Number.isFinite(boxPx.w) || !Number.isFinite(boxPx.h) || boxPx.w <= 0 || boxPx.h <= 0) return 1;
   const content = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '').replace(/<!--[\s\S]*?-->/g, '').trim();

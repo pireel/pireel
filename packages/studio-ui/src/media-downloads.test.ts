@@ -24,7 +24,7 @@ describe('media downloads', () => {
     const stop = mediaDownloads.subscribe(heard);
     noteMediaDownload('b', 0, 1_000_000);
     for (let received = 1; received <= 20_000; received += 1_000) noteMediaDownload('b', received, 1_000_000);
-    expect(heard).toHaveBeenCalledTimes(3); // 0%, 1%, 2%
+    expect(heard).toHaveBeenCalledTimes(3);
     const same = mediaDownloads.get('b');
     noteMediaDownload('b', 20_100, 1_000_000);
     expect(mediaDownloads.get('b')).toBe(same);

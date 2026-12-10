@@ -1,17 +1,5 @@
 'use client';
 
-/**
- * The music lane — its own component for one reason: it owns the live gesture state.
- *
- * Moving, trimming or fading a clip updates a value on every pointer frame. While that state lived in
- * the timeline, each frame re-rendered the entire timeline — every scene card, every block chip, every
- * waveform — to move one chip a few pixels. Here the same gesture re-renders the lane and nothing else.
- * (The earlier attempt, painting the chip through the DOM during the drag, lost to React over the very
- * same style props; local state in the smallest component that needs it is the version that holds.)
- *
- * Geometry mirrors the reference editor's clip renderer: a label strip on top, everything audio-shaped
- * in the body below it, and the fade knees in their own lane inside the body rather than on the corner.
- */
 
 import { memo, useCallback, useMemo, useState } from 'react';
 import { Music, Volume2, VolumeX } from 'lucide-react';
@@ -26,28 +14,17 @@ import { AUDIO_ROW_H, TIMELINE_ITEM_EDGE_RADIUS, TIMELINE_ITEM_RADIUS, trimHandl
 import { fadeBodyPath, waveBars } from './timeline-wave';
 import { t } from './i18n';
 
-/* ---- Audio chip geometry (mirrors the reference editor's ClipRenderer) ---- */
-/** Chip height inside the music lane: row height minus the 2px breathing room top and bottom. */
 const chipHeight = (rowH: number) => rowH - 4;
-/** Label strip across the top; the waveform, fade wedge and knees all live in the BODY below it. */
 const CHIP_LABEL_H = 14;
-/** Knees sit in a fixed "fade lane" a few px below the body's top edge — not on the chip's corner. */
 const KNEE_LANE_Y = 4;
 const KNEE_SIZE = 10;
-/** Knees stay this far inside the clip so they never hide under the trim handles or get clipped. */
 const KNEE_EDGE_INSET = 10;
 
-/** The clip's ENTIRE media as one path, drawn in peak-index coordinates rather than pixels: the svg's
- *  viewBox stretches it to whatever width the zoom asks for, so this string survives zooming, trimming and
- *  moving untouched. Only the peaks themselves and the clip's level change it — a trim changes which part
- *  of it is visible, which is a crop, not a redraw. Resolution is capped generously because this is built
- *  once per clip, not per frame. */
 const WAVE_UNITS_MAX = 4000;
 function clipWavePath(peaks: Float32Array, volumeDb: number, bodyH: number): string {
   return waveBars(peaks, 0, peaks.length, peaks.length, bodyH, volumeDb, undefined, WAVE_UNITS_MAX);
 }
 
-/** Where a fade knob sits horizontally (body px), clamped so it stays grabbable inside the clip. */
 function audioKneeX(fadeSec: number, edge: 'in' | 'out', widthPx: number, spanSec: number): number {
   const raw = (Math.max(0, fadeSec) / Math.max(0.05, spanSec)) * widthPx;
   const inset = Math.min(KNEE_EDGE_INSET, Math.max(0, widthPx / 2));
@@ -57,40 +34,28 @@ function audioKneeX(fadeSec: number, edge: 'in' | 'out', widthPx: number, spanSe
 
 
 export interface AudioLaneProps {
-  /** Native document track identity; absent only for the legacy single-lane fallback. */
   trackId?: string;
-  /** Lane height from the timeline's density; defaults to the comfortable constant. */
   rowH?: number;
   clips: AudioClip[];
   disabledIds?: ReadonlySet<string>;
-  /** Timeline duration (s) and scale (px per second). */
   dur: number;
-  /** Temporary scroll/drawing extent while a right trim crosses the current timeline end. */
   surfaceDur?: number;
   pps: number;
-  /** Row offset inside the track area. */
   top: number;
-  /** Peak envelopes per clip sig; absent = bytes not mounted, the chip draws label-only. */
   peaks?: Map<string, Float32Array>;
   selectedId?: string | null;
   onSelect?: (id: string | null) => void;
-  /** Resolve a vertical pointer to an existing audio row or an exact document insertion gap. */
   resolveMoveTarget?: (clientY: number) => AudioLaneMoveTarget | null;
-  /** Report only vertical-target changes so the parent can paint the same insertion target. */
   onMoveTargetChange?: (target: AudioLaneMoveTarget | null) => void;
   onMove?: (id: string, startSec: number, target?: AudioLaneMoveTarget) => void;
   onTrim?: (id: string, patch: { startSec?: number; inSec?: number; outSec?: number }) => void;
   onFade?: (id: string, edge: 'in' | 'out', sec: number) => void;
-  /** Toggle one clip without touching its level or the containing track's mute state. */
   onToggleMute?: (id: string, muted: boolean) => void;
   onOpenPanel?: () => void;
-  /** Pointer x → edited seconds, and the snap pass, both owned by the timeline (they need its scroll box). */
   secAt: (clientX: number) => number;
-  /** Right trims may cross the current project end; the parent grows its scroll surface in sync. */
   endSecAt?: (clientX: number) => number;
   onEndResizePreview?: (second: number | null) => void;
   snap: (sec: number, exclude?: number[]) => number;
-  /** The timeline's drag shell: pointer capture + rAF coalescing + edge auto-scroll. */
   drag: (e: React.PointerEvent, onMove: (clientX: number, clientY: number) => void, onUp?: (moved: boolean) => void) => void;
 }
 
@@ -99,15 +64,12 @@ export type AudioLaneMoveTarget =
   | { kind: 'new-track'; newTrackIndex: number; lineTop: number; top: number };
 
 function AudioLaneImpl({ trackId, rowH = AUDIO_ROW_H, clips, disabledIds, dur, surfaceDur = dur, pps, top, peaks, selectedId, onSelect, resolveMoveTarget, onMoveTargetChange, onMove, onTrim, onFade, onToggleMute, onOpenPanel, secAt, endSecAt = secAt, onEndResizePreview, snap, drag }: AudioLaneProps) {
-  /** Live gesture value (this component's whole reason to exist): the clip under the pointer renders
-   *  from base + patch, and the commit lands once on release. */
   const [audioDrag, setAudioDrag] = useState<{
     id: string;
     patch: Partial<AudioClip>;
     offsetY?: number;
   } | null>(null);
   const px = useCallback((s: number) => s * pps, [pps]);
-  /** One static path per clip, rebuilt only when its peaks or its level change. */
   const CHIP_H = chipHeight(rowH);
   const CHIP_BODY_H = CHIP_H - CHIP_LABEL_H;
   const waves = useMemo(() => {
@@ -121,35 +83,23 @@ function AudioLaneImpl({ trackId, rowH = AUDIO_ROW_H, clips, disabledIds, dur, s
   return (
     <div className="absolute right-0 left-0" style={{ top, height: rowH }}>
       {clips.map((base) => {
-        // during a gesture this clip renders from the live patch; everything below (window,
-        // wave slice, fades, knee positions) derives from it, so there is one source of truth
         const clip = audioDrag?.id === base.id ? { ...base, ...audioDrag.patch } : base;
         const w = audioClipWindow(clip, dur);
         const end = Math.min(surfaceDur, w.end);
-        const contentW = px(Math.max(0.05, w.end - w.start)); // the clip's real length in px
-        const width = Math.max(14, px(Math.max(0.05, end - w.start))); // visible box (clipped at the timeline end)
+        const contentW = px(Math.max(0.05, w.end - w.start));
+        const width = Math.max(14, px(Math.max(0.05, end - w.start)));
         const selected = selectedId === clip.id;
         const d = audioClipDefaults(clip);
         const span = Math.max(0.05, w.end - w.start);
-        const knobs = width > 56; // narrow chips have no room for knees (drag the panel sliders instead)
-        // The wave is drawn ONCE for the whole media and then cropped: the svg spans the full source at the
-        // current zoom, sits at a negative offset for the in-point, and the chip's overflow hides the rest.
-        // Trimming therefore moves three numbers — no path is rebuilt, which is the whole point of drawing
-        // it in media coordinates. (Unknown media length = nothing to crop; fall back to the visible box.)
+        const knobs = width > 56;
         const wave = waves.get(base.id);
         const mediaSec = clip.durationSec != null ? clip.durationSec / d.speed : null;
         const fullW = mediaSec != null ? px(mediaSec) : contentW;
         const offsetPx = mediaSec != null ? px(d.inSec / d.speed) : 0;
-        // Fade silhouette lives in the same viewBox space as the wave (peak indices when there is a wave,
-        // pixels otherwise), and it IS small — a dozen points per ramp — so rebuilding it per frame is free.
         const units = wave ? (peaks?.get(clip.sig ?? '')?.length ?? contentW) : fullW;
         const uPerPx = units / Math.max(1, fullW);
         const silhouette = fadeBodyPath(contentW * uPerPx, CHIP_BODY_H, d.fadeInSec, d.fadeOutSec, span);
         const maskId = `audfade-${clip.id}`;
-        // A gesture renders from local state and commits ONCE on release: writing comp per pointer frame
-        // re-rendered the whole workbench and re-specced the audio engine (that was the stutter), while
-        // painting the chip through the DOM fought React for the same left/width props (that was the "not
-        // live"). Direct-manipulation drags stay out of the undo stack (element-track convention).
         return (
           <div
             key={clip.id}
@@ -186,7 +136,7 @@ function AudioLaneImpl({ trackId, rowH = AUDIO_ROW_H, clips, disabledIds, dur, s
                 e,
                 (cx, cy) => {
                   let ns = Math.max(0, Math.min(Math.max(0, dur - 0.2), snap(secAt(cx) - grab, [w.start, w.end])));
-                  if (ns < 0.15) ns = 0; // snap to the head
+                  if (ns < 0.15) ns = 0;
                   at = ns;
                   const target = resolveMoveTarget?.(cy);
                   moveTarget = target ?? undefined;
@@ -215,9 +165,7 @@ function AudioLaneImpl({ trackId, rowH = AUDIO_ROW_H, clips, disabledIds, dur, s
               );
             }}
           >
-            {/* Label strip on top; everything audio-shaped lives in the BODY below it — the same
-                split the reference editor uses, which is why its knees sit in a lane instead of on
-                the chip's corner. */}
+            {}
             <div
               className={`pointer-events-none absolute inset-x-0 top-0 flex items-center gap-1 px-1.5 pr-6 ${selected ? 'bg-accent/18' : 'bg-accent/10'}`}
               style={{ height: CHIP_LABEL_H }}
@@ -252,9 +200,6 @@ function AudioLaneImpl({ trackId, rowH = AUDIO_ROW_H, clips, disabledIds, dur, s
                 {clip.muted ? <VolumeX size={9} /> : <Volume2 size={9} />}
               </button>
             )}
-            {/* Body: the full media at the current zoom, slid left by the in-point so the chip's overflow
-                crops it. The fade shapes the wave by CLIPPING it to the tapered silhouette — same edge the
-                gain follows — instead of being baked into the bar heights, so the bars stay static. */}
             <svg
               className="pointer-events-none absolute"
               style={{ top: CHIP_LABEL_H, left: -offsetPx, width: fullW, height: CHIP_BODY_H }}
@@ -268,15 +213,10 @@ function AudioLaneImpl({ trackId, rowH = AUDIO_ROW_H, clips, disabledIds, dur, s
                 </clipPath>
               </defs>
               <g clipPath={`url(#${maskId})`}>
-                {/* body background (the silhouette itself), then the wave on top of it */}
                 <path d={silhouette} transform={`translate(${(offsetPx * uPerPx).toFixed(2)},0)`} className={selected ? 'text-accent-ink/18' : 'text-accent-ink/10'} fill="currentColor" />
-                {/* Muted keeps its shape but loses its colour — the clip is still there to reason about, it just makes no sound */}
                 {wave && <path d={wave} className={clip.muted ? 'text-ink-4/40' : 'text-accent-ink/60'} fill="currentColor" />}
               </g>
             </svg>
-            {/* Trim handles: the edge follows the pointer 1:1, painted through the DOM. On a left
-                trim the wave is nudged the other way so the audio stays pinned to the timeline —
-                dragging reveals or hides it, it never slides. */}
             {(['left', 'right'] as const).map((edge) => (
               <span
                 key={edge}
@@ -287,8 +227,6 @@ function AudioLaneImpl({ trackId, rowH = AUDIO_ROW_H, clips, disabledIds, dur, s
                   drag(
                     e,
                     (cx) => {
-                      // always measured off the ORIGINAL clip, so the edge tracks the pointer
-                      // without accumulating rounding from the live preview
                       const atSec = edge === 'right' ? endSecAt(cx) : secAt(cx);
                       const at = Math.max(0, snap(atSec, [w.start, w.end]));
                       patch = audioTrimPatch(base, edge, at);
@@ -310,9 +248,6 @@ function AudioLaneImpl({ trackId, rowH = AUDIO_ROW_H, clips, disabledIds, dur, s
                 }`}
               />
             ))}
-            {/* Fade knees: small squares in the fade lane, sitting on the ramp's top vertex, with a
-                diagonal glyph pointing the way the ramp runs. The wedge is always drawn — only the
-                grabs are hover/selected (14px hit area around an 8px glyph). */}
             {knobs &&
               (['in', 'out'] as const).map((edge) => {
                 const kx = audioKneeX(edge === 'in' ? d.fadeInSec : d.fadeOutSec, edge, contentW, span);

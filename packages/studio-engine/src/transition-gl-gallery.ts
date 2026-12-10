@@ -1,20 +1,7 @@
-/**
- * Cut transitions picked from the gl-transitions gallery (https://gl-transitions.com, MIT; author
- * and original name on each entry), one per common editing move: whip pans and spins, zoom
- * through, camera shake, slides, flash, defocus, bloom, light leak, grayscale, pixelate, blocks,
- * clock / heart / blink wipes, cube, doorway, page turn, pop-in card, swirl, ripple, VHS, TV off.
- *
- * Same contract as the hand-tuned set in transition-gl.ts: `vec4 transition(vec2 uv)` over
- * getFromColor / getToColor / progress / ratio / direction, parameters baked to constants.
- * `direction` is the mixer's (see glDirection): it points AGAINST the incoming shot's travel, so
- * shaders whose own direction is the motion negate it.
- */
 
 import type { GalleryTransitionEffect } from './composition-core';
 
 export const GALLERY_GLSL: Record<GalleryTransitionEffect, string> = {
-  // Slide over: adapted from Directional (Gaëtan Renaudeau, MIT). The incoming image slides in over
-  // the outgoing one, which stays put; it eases out as it lands, with a soft shadow on its leading edge.
   slide: `
 vec4 transition(vec2 uv) {
   vec2 m = -sign(direction); // the incoming shot's travel
@@ -28,7 +15,6 @@ vec4 transition(vec2 uv) {
   return vec4(c.rgb * (1.0 - shade), c.a);
 }
 `,
-  // WhipPan (gre, MIT): A fast camera pan that streaks both images with motion blur, the incoming one arriving from the opposite side
   whippan: `
 const float blur = 0.4;
 
@@ -72,7 +58,6 @@ vec4 transition(vec2 uv) {
   return vec4(color / max(alpha, 1e-5), alpha / float(SAMPLES));
 }
 `,
-  // WhipSpin (gre, MIT): The camera rolls faster and faster around the center of the frame, streaking the outgoing image in a spin blur, then the incoming one takes over mid-spin and slows to a stop
   whipspin: `
 const float turns = 1.0;
 const float blur = 0.5;
@@ -134,7 +119,6 @@ vec4 transition(vec2 uv) {
   return vec4(color / max(weight, vec3(1e-5)), alpha / float(SAMPLES));
 }
 `,
-  // ZoomInOut (OllyOllyOlly, MIT): Zooms into the outgoing image until it blurs into a flat color, then out to the incoming one
   zoominout: `
 vec2 zoom(vec2 uv, float amount) {
   return 0.5 + ((uv - 0.5) * (1.0 - amount));
@@ -151,7 +135,6 @@ vec4 transition (vec2 uv) {
   );
 }
 `,
-  // CameraShake (gre, MIT): The camera jolts violently in random directions, with motion blur and color fringes along each jolt; the cut happens at the peak of the shake, which then settles on the incoming image
   camerashake: `
 const float strength = 0.5;
 const float jolts = 12.0;
@@ -242,7 +225,6 @@ vec4 transition(vec2 uv) {
   return vec4(color, alpha);
 }
 `,
-  // StretchSlide (gre, MIT): The outgoing image stretches out long as it shoots away to one side, pulling in the incoming one squashed behind it, which overshoots and springs back to its shape
   stretchslide: `
 const float stretch = 0.6;
 const float bounce = 0.6;
@@ -298,7 +280,6 @@ vec4 transition(vec2 uv) {
   return (s < len || t >= land) ? b : a;
 }
 `,
-  // FlashFade (gre, MIT): A crossfade that brightens toward a color in the middle
   flash: `
 const vec3 color = vec3(1.0);
 vec4 transition (vec2 uv) {
@@ -309,7 +290,6 @@ vec4 transition (vec2 uv) {
   );
 }
 `,
-  // DefocusBlur (Sergey Kosarevsky, MIT): A crossfade through an out-of-focus blur
   blur: `
 // Ported from https://gist.github.com/corporateshark/b9f8e5675c647e615419
 
@@ -353,7 +333,6 @@ vec4 transition(vec2 uv) {
   return mix(C0, C1, T);
 }
 `,
-  // BloomDissolve (gre, MIT): The highlights of the outgoing image blow out into a soft, wide glow that floods the frame; under it the incoming image takes over, then the glow subsides back into its highlights while the image stays sharp
   bloom: `
 const float spread = 0.25;
 const float threshold = 0.6;
@@ -456,7 +435,6 @@ vec4 transition(vec2 uv) {
   return vec4(base + bloom - base * bloom, c.a);
 }
 `,
-  // FilmBurn (Anastasia Dunbar, MIT): Glowing film-burn light leaks wash over the image and reveal the incoming one
   lightleak: `
 const float Seed = 2.31;
 float sigmoid(float x, float a) {
@@ -516,7 +494,6 @@ vec4 transition(vec2 p) {
   return blurred_image+vec4(f,0.);
 }
 `,
-  // FadeGrayscale (gre, MIT): A crossfade through grayscale
   grayscale: `
 const float intensity = 0.3;
 
@@ -533,7 +510,6 @@ vec4 transition (vec2 uv) {
     progress);
 }
 `,
-  // Pixelize (gre, MIT): Both images pixelate, crossfade, then sharpen again
   pixelize: `
 // forked from https://gist.github.com/benraziel/c528607361d90a072e98
 
@@ -550,7 +526,6 @@ vec4 transition(vec2 uv) {
   return mix(getFromColor(p), getToColor(p), progress);
 }
 `,
-  // RandomSquares (gre, MIT): The incoming image appears in random squares
   squares: `
 const ivec2 size = ivec2(10, 10);
 const float smoothness = 0.5;
@@ -565,7 +540,6 @@ vec4 transition(vec2 p) {
   return mix(getFromColor(p), getToColor(p), m);
 }
 `,
-  // ClockWipe (Fernando Kuteken, MIT): A wipe that sweeps around the center from a starting angle
   clockwipe: `
 #define PI 3.141592653589
 
@@ -586,7 +560,6 @@ vec4 transition (vec2 uv) {
     );
 }
 `,
-  // HeartWipe (gre, MIT): A heart shape grows from the center to reveal the incoming image
   heart: `
 float inHeart (vec2 p, vec2 center, float size) {
   if (size==0.0) return 0.0;
@@ -602,7 +575,6 @@ vec4 transition (vec2 uv) {
   );
 }
 `,
-  // EyeBlink (gre, MIT): Curved eyelids close from the top and bottom over the outgoing image, which blurs and dims, then open on the incoming image as it comes back into focus, as if the viewer blinked
   eyeblink: `
 const float blur = 0.5;
 const float softness = 0.12;
@@ -678,7 +650,6 @@ vec4 transition(vec2 uv) {
   return mix(c, color, lid);
 }
 `,
-  // Cube (gre, MIT): The two images are faces of a rotating 3D cube, with a floor reflection
   cube: `
 const float persp = 0.7;
 const float unzoom = 0.3;
@@ -745,7 +716,6 @@ vec4 transition(vec2 op) {
   return bgColor(op, fromP, toP);
 }
 `,
-  // Doorway (gre, MIT): The outgoing image opens like double doors as the incoming one comes forward, with a floor reflection
   doorway: `
 const float reflection = 0.4;
 const float perspective = 0.4;
@@ -795,7 +765,6 @@ vec4 transition (vec2 p) {
   }
 }
 `,
-  // BookFlip (hong, MIT): The outgoing image turns like a book page from right to left, revealing the incoming one
   pageflip: `
 // Avoids dividing by zero when the page is edge-on (progress = 0.5).
 float nonZero(float x) {
@@ -829,7 +798,6 @@ vec4 transition (vec2 p) {
   }
 }
 `,
-  // PopIn (gre, MIT): The incoming image pops in as a rounded card over the outgoing one, with an elastic overshoot: too big, a bit small, then it settles into the full frame as its corners square off
   popin: `
 const vec2 center = vec2(0.5, 0.5);
 const float bounce = 1.0;
@@ -879,7 +847,6 @@ vec4 transition(vec2 uv) {
   return c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0);
 }
 `,
-  // Swirl (Sergey Kosarevsky, MIT): Both images swirl around the center while crossfading
   swirl: `
 // ( http://www.linderdaum.com )
 // ported by gre from https://gist.github.com/corporateshark/cacfedb8cca0f5ce3f7c
@@ -911,7 +878,6 @@ vec4 transition(vec2 UV)
 	return mix( C0, C1, T );
 }
 `,
-  // WaterDrop (Paweł Płóciennik, MIT): Ripples spread from the center like a drop falling into water, crossfading to the incoming image
   ripple: `
 const float amplitude = 30.0;
 const float speed = 30.0;
@@ -928,7 +894,6 @@ vec4 transition(vec2 p) {
   }
 }
 `,
-  // VhsTracking (gre, MIT): Tape-tracking bands of white snow roll down the frame, tearing the lines around them, with smeared color, wobbling lines, a jittering strip at the bottom and a dropout flash, as the incoming image is recorded over the outgoing one under the densest band
   vhs: `
 const int bands = 3;
 const float noise = 0.6;
@@ -1048,7 +1013,6 @@ vec4 transition(vec2 uv) {
   return vec4(clamp(rgb / c.a, 0.0, 1.0), c.a);
 }
 `,
-  // TvTurnOff (gre, MIT): The outgoing image collapses into a glowing line and a dot, like an old TV turned off, then the incoming image powers on from the dot
   tvoff: `
 const vec4 color = vec4(0.0, 0.0, 0.0, 1.0);
 const float glow = 1.0;

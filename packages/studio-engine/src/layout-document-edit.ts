@@ -1,4 +1,3 @@
-/** Atomic intent-level layout transaction over native narrative and overlay clip identities. */
 
 import type { Composition } from './composition-core';
 import {
@@ -12,12 +11,13 @@ import {
   type EditorCommandReceipt,
   type EditorDocumentV2,
   type NarrativeClipPatchUpdate,
+  type NarrativeTimelineClip,
 } from './editor-document';
+import { describePlacement, halfPlacement } from './placement';
 import { applyOverlayDocumentEdits, type OverlayDocumentPatch } from './overlay-document-edit';
 
 export interface LayoutDocumentEditInput {
   document: EditorDocumentV2;
-  /** Current render projection is used only to calculate normalized layout geometry. */
   composition: Composition;
   layout: LayoutInput;
 }
@@ -35,35 +35,29 @@ function invalid(document: EditorDocumentV2, message: string): LayoutDocumentEdi
   return { ok: false, document, error: { code: 'invalid-command', message } };
 }
 
-/**
- * Plans with the existing intent-level layout primitive, then commits its narrative link/framing and
- * every overlay box through V2 commands. No intermediate document is published: if any target lane
- * is locked or missing, callers receive the exact original document.
- */
 export function applyLayoutDocumentEdit(input: LayoutDocumentEditInput): LayoutDocumentEditResult {
   const applied = applyCompositionLayout(input.composition, input.layout);
   if ('error' in applied) return invalid(input.document, applied.error);
 
   let document = input.document;
   const receipts: EditorCommandReceipt[] = [];
-  // A layout arranges boxes; the shot framing's partner-link rule would also stretch the first
-  // graphic to the shot's whole span. Remember each overlay's timing and put it back.
   const fps = input.document.canvas.fps;
   const timing = new Map(input.document.timeline.tracks.flatMap((track) => track.clips
     .filter((clip) => applied.blockIds.includes(clip.id))
     .map((clip) => [clip.id, { startFrame: clip.startFrame, durationFrames: clip.durationFrames }] as const)));
   if (applied.shotId) {
-    const shot = applied.comp.shots?.find((candidate) => candidate.id === applied.shotId);
-    if (!shot || !applied.treatment) return invalid(input.document, 'layout did not produce the targeted shot framing');
+    const side = applied.videoSide;
+    const clip = input.document.timeline.tracks.flatMap((track) => track.clips).find((candidate): candidate is NarrativeTimelineClip => candidate.id === applied.shotId && candidate.kind === 'narrative');
+    if (!clip || !side) return invalid(input.document, 'layout did not produce the targeted shot framing');
+    const asset = input.document.assets[clip.assetId]?.metadata;
+    const source = asset?.width && asset.height ? { width: asset.width, height: asset.height } : input.document.canvas;
+    const current = describePlacement(clip, source, input.document.canvas);
+    const placement = side === 'full'
+      ? {}
+      : halfPlacement(source, input.document.canvas, { side, size: current.kind === 'half' && current.side === side ? current.size : 0.5 });
     const updates: NarrativeClipPatchUpdate[] = [{
-      clipId: shot.id,
-      patch: {
-        framing: {
-          treatment: applied.treatment,
-          ...(applied.treatment.startsWith('split-') ? { size: shot.treatSize ?? 50 } : {}),
-        },
-        partnerBlockId: applied.blockIds[0]!,
-      },
+      clipId: clip.id,
+      patch: { placement, partnerBlockId: applied.blockIds[0]! },
     }];
     const narrative = patchNarrativeClips(document, updates);
     if (!narrative.ok) return { ok: false, document: input.document, error: narrative.error };

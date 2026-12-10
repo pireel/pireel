@@ -1,3 +1,4 @@
+import { colorIsNeutral } from '@pireel/studio-engine/color-grade';
 import { type MaskedAudioRange, maskedAudioAt } from '@pireel/studio-engine/word-masks';
 import type {
   EditorRenderPlan,
@@ -5,6 +6,7 @@ import type {
   SupplementalVisualMediaClip,
 } from '@pireel/studio-engine/composition';
 import { mediaTimelineClipAsVideoShot, segmentFadeFn, shotGain } from '@pireel/studio-engine/composition';
+import { followRows } from '@pireel/studio-engine/follow-track';
 import type { EngineAudioClip, EngineLayer } from './video-track-engine';
 
 export interface SupplementalVisualAudioMixSegment {
@@ -17,7 +19,25 @@ export interface SupplementalVisualAudioMixSegment {
   fadeAt?: (tLocal: number) => number;
 }
 
-/** Renderable non-primary visual media. Missing/offline assets remain in the document, not the runtime list. */
+function visualKeyframes(
+  plan: EditorRenderPlan,
+  entry: { startSec: number; endSec: number },
+  stackOrder: number,
+  clip: MediaTimelineClip,
+): NonNullable<SupplementalVisualMediaClip['keyframes']> {
+  const keyframes = clip.keyframes!;
+  const timed = (keys: NonNullable<typeof keyframes.placement>) => keys.map(({ frame, ...key }) => ({ atSec: frame / plan.fps, ...key }));
+  if (keyframes.follow && plan.canvas && clip.box) {
+    const rows = followRows(plan, { startSec: entry.startSec, endSec: entry.endSec, stackOrder, box: clip.box, opacity: clip.opacity ?? 1, follow: keyframes.follow }, plan.canvas);
+    const crops = timed((keyframes.placement ?? []).flatMap(({ box: _box, ...key }) => (key.crop ? [key] : [])));
+    return { placement: [...rows.placement, ...crops].sort((left, right) => left.atSec - right.atSec), opacity: rows.opacity };
+  }
+  return {
+    ...(keyframes.placement?.length ? { placement: timed(keyframes.placement) } : {}),
+    ...(keyframes.opacity?.length ? { opacity: keyframes.opacity.map((row) => ({ ...row, atSec: row.frame / plan.fps })) } : {}),
+  };
+}
+
 export function supplementalVisualMedia(plan: EditorRenderPlan): SupplementalVisualMediaClip[] {
   const result: SupplementalVisualMediaClip[] = [];
   for (const track of plan.tracks) {
@@ -40,24 +60,19 @@ export function supplementalVisualMedia(plan: EditorRenderPlan): SupplementalVis
         endSec: entry.endSec,
         sourceInSec: clip.sourceInSec,
         sourceOutSec: clip.sourceOutSec,
-        fit: clip.fit ?? 'contain',
         muted: track.muted,
         ...(video?.volumeDb != null ? { volumeDb: video.volumeDb } : {}),
         ...(video?.audioMuted ? { audioMuted: true } : {}),
         ...(video?.personMatte ? { personMatte: true } : {}),
+        ...(video?.objectMatte ? { objectMatte: video.objectMatte } : {}),
         ...(video?.audioFadeInSec ? { audioFadeInSec: video.audioFadeInSec } : {}),
         ...(video?.audioFadeOutSec ? { audioFadeOutSec: video.audioFadeOutSec } : {}),
-        ...(video?.filter ? { filter: video.filter } : {}),
-        ...(video?.zoom ? { zoom: video.zoom } : {}),
+        ...(video?.filter ? { filter: video.filter } : !video && clip.filter ? { filter: clip.filter } : {}),
         ...(clip.box ? { box: clip.box } : {}),
-        ...(clip.mediaFraming ? { mediaFraming: clip.mediaFraming } : {}),
-        ...(clip.anchorX != null ? { anchorX: clip.anchorX } : {}),
-        ...(clip.anchorY != null ? { anchorY: clip.anchorY } : {}),
+        ...(clip.crop ? { crop: clip.crop } : {}),
+        ...(clip.radius ? { radius: clip.radius } : {}),
         ...(clip.opacity != null ? { opacity: clip.opacity } : {}),
-        ...(clip.keyframes ? { keyframes: {
-          ...(clip.keyframes.box?.length ? { box: clip.keyframes.box.map((row) => ({ ...row, atSec: row.frame / plan.fps })) } : {}),
-          ...(clip.keyframes.opacity?.length ? { opacity: clip.keyframes.opacity.map((row) => ({ ...row, atSec: row.frame / plan.fps })) } : {}),
-        } } : {}),
+        ...(clip.keyframes ? { keyframes: visualKeyframes(plan, entry, track.stackOrder, clip) } : {}),
       });
     }
   }
@@ -66,8 +81,6 @@ export function supplementalVisualMedia(plan: EditorRenderPlan): SupplementalVis
   ));
 }
 
-/** Source-audio segments for non-primary video lanes. Preview and export both consume this exact
- * clip envelope so moving a clip off the primary lane cannot change its audible settings. */
 export function supplementalVisualAudioMixSegments(
   visuals: readonly SupplementalVisualMediaClip[],
 ): SupplementalVisualAudioMixSegment[] {
@@ -86,11 +99,6 @@ export function supplementalVisualAudioMixSegments(
   });
 }
 
-/**
- * Parent-side preview audio for ordinary video lanes. Browsers may reject audible play() inside the
- * sandboxed preview iframe even when its frames keep advancing, so the iframe is picture-only and
- * these specs feed the same resident audio engine used by music/narration.
- */
 export function supplementalVisualAudioSpecs(
   visuals: readonly SupplementalVisualMediaClip[],
   clipMasks?: ReadonlyMap<string, readonly MaskedAudioRange[]>,
@@ -119,12 +127,13 @@ export function supplementalVisualAudioSpecs(
   });
 }
 
-/** Overlay video layers for the preview engine: one picture-only read position per visible video clip. */
 export function supplementalVisualLayers(visuals: readonly SupplementalVisualMediaClip[]): EngineLayer[] {
   return visuals.filter((visual) => visual.kind === 'video').map((visual) => ({
     id: visual.clipId,
     elKey: `hf-visual-${visual.clipId}`,
     ...(visual.personMatte ? { personMatte: true } : {}),
+    ...(visual.objectMatte ? { objectMatte: visual.objectMatte } : {}),
+    ...(visual.filter && !colorIsNeutral(visual.filter) ? { color: visual.filter } : {}),
     key: visual.source,
     srcStart: visual.sourceInSec,
     srcEnd: visual.sourceOutSec,

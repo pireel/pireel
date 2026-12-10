@@ -19,8 +19,6 @@ export function resolveSourceLocalSig(options: {
   return options.sessionSig ?? options.assetLocalSig ?? options.loadedFileSig ?? null;
 }
 
-/** Decide whether mounting source bytes is a runtime reconnect instead of a destructive import.
- * The asset signature is canonical; pendingVideoSig is accepted only at the retired DTO boundary. */
 export function shouldReconnectNarrativeSource(options: {
   candidateSig: string;
   explicitReconnect?: boolean;

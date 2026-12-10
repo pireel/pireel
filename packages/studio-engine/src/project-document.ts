@@ -1,7 +1,3 @@
-/**
- * Native project-document helpers. Persisted/runtime state is always EditorDocumentV2;
- * Composition exists only as an explicit render/import projection.
- */
 
 import type { Composition } from './composition-core';
 import {
@@ -14,7 +10,7 @@ import {
   type LegacyProjectionOptions,
 } from './editor-document';
 import { migrateLegacyProjectToV2 } from './editor-document/migration';
-import type { LocalAssetIndexEntry, ProjectCloudMediaIndex, TranscriptSegment } from '@pireel/studio-engine/project-types';
+import type { LocalAssetIndexEntry, TranscriptSegment } from '@pireel/studio-engine/project-types';
 import { normalizeEditorDocumentArtifacts } from './director-plan-artifact';
 
 export interface CompositionDocumentInput {
@@ -35,7 +31,6 @@ function durableRemoteUrl(url: string | undefined): string | undefined {
   return url;
 }
 
-/** Drops runtime-only object/data URLs before hashing or persistence. */
 export function prepareEditorDocumentForPersistence(document: EditorDocumentV2): EditorDocumentV2 {
   const canonical = normalizeEditorDocumentArtifacts(document).document;
   const assets = Object.fromEntries(Object.entries(canonical.assets).map(([id, asset]) => {
@@ -44,9 +39,6 @@ export function prepareEditorDocumentForPersistence(document: EditorDocumentV2):
     const { remoteUrl: _runtime, ...durableLocator } = asset.locator;
     return [id, { ...asset, locator: durableLocator }];
   }));
-  // Rebuild the known top-level schema instead of spreading untrusted JSON. Besides making the
-  // persisted format canonical, this drops legacy/runtime keys (notably `video`) that a malformed
-  // JSON patch could otherwise smuggle next to the V2 fields.
   return {
     version: canonical.version,
     canvas: canonical.canvas,
@@ -54,11 +46,11 @@ export function prepareEditorDocumentForPersistence(document: EditorDocumentV2):
     assets,
     timeline: canonical.timeline,
     semantics: canonical.semantics,
+    ...(canonical.luts && Object.keys(canonical.luts).length ? { luts: canonical.luts } : {}),
     ...(canonical.processing ? { processing: canonical.processing } : {}),
   };
 }
 
-/** Explicitly import an in-memory Composition produced by current UI/generation code into V2. */
 export function compositionToEditorDocument(input: CompositionDocumentInput): CompositionDocumentResult {
   const converted = migrateLegacyProjectToV2({
     projectId: input.projectId,
@@ -88,27 +80,15 @@ export interface EditorDocumentPersistenceMetadataInput {
   mainTranscript?: readonly TranscriptSegment[] | null;
   clipTranscripts?: Readonly<Record<string, readonly TranscriptSegment[]>>;
   plan?: unknown;
-  cloudMedia?: ProjectCloudMediaIndex;
   localAssets?: readonly LocalAssetIndexEntry[];
   videoSig?: string | null;
   videoDurationSec?: number | null;
 }
 
-/** Fold current native session metadata into V2 without reconstructing timeline state. */
 export function applyEditorDocumentPersistenceMetadata(
   input: EditorDocumentPersistenceMetadataInput,
 ): EditorDocumentV2 {
-  const assets = Object.fromEntries(Object.entries(input.document.assets).map(([id, asset]) => [id, {
-    ...asset,
-    locator: {
-      ...asset.locator,
-      ...(asset.locator.localSig && input.cloudMedia?.clips?.[asset.locator.localSig]?.key
-        ? { cloudKey: input.cloudMedia.clips[asset.locator.localSig]!.key }
-        : {}),
-    },
-  }]));
-  // These fields exist only on the legacy persistence DTO. Apply them to the first clip in lane
-  // order during import, without storing a privileged source identity in the document.
+  const assets = { ...input.document.assets };
   const mainId = firstNarrativeAssetId(input.document);
   if (mainId && assets[mainId]) {
     const main = assets[mainId]!;
@@ -117,7 +97,6 @@ export function applyEditorDocumentPersistenceMetadata(
       locator: {
         ...main.locator,
         ...(input.videoSig ? { localSig: input.videoSig } : {}),
-        ...(input.cloudMedia?.video?.key ? { cloudKey: input.cloudMedia.video.key } : {}),
       },
       metadata: {
         ...main.metadata,
@@ -134,14 +113,10 @@ export function applyEditorDocumentPersistenceMetadata(
       ?? (localAssetCountsByContent.get(entry.contentSig) === 1
         ? Object.values(assets).find((asset) => asset.locator.localSig === entry.contentSig)
         : undefined);
-    const cloudKey = input.cloudMedia?.clips?.[entry.contentSig]?.key;
     if (existing) {
       assets[existing.id] = {
         ...existing,
-        // The project media directory owns the user-authored semantic name. File identity remains
-        // the localSig; persisting a rename must update an already-registered timeline asset too.
         label: entry.label,
-        locator: { ...existing.locator, ...(cloudKey ? { cloudKey } : {}) },
         metadata: {
           ...existing.metadata,
           ...(entry.w && entry.w > 0 ? { width: entry.w } : {}),
@@ -164,7 +139,7 @@ export function applyEditorDocumentPersistenceMetadata(
       id,
       kind,
       label: entry.label,
-      locator: { localSig: entry.contentSig, ...(cloudKey ? { cloudKey } : {}) },
+      locator: { localSig: entry.contentSig },
       metadata: {
         ...(entry.w && entry.w > 0 ? { width: entry.w } : {}),
         ...(entry.h && entry.h > 0 ? { height: entry.h } : {}),
@@ -176,25 +151,11 @@ export function applyEditorDocumentPersistenceMetadata(
       },
     };
   }
-  for (const [sig, ref] of Object.entries(input.cloudMedia?.clips ?? {})) {
-    if (Object.values(assets).some((asset) => asset.locator.localSig === sig)) continue;
-    const stem = `asset_video_${stableHash(`${input.projectId}\u0000${sig}`)}`;
-    let id = stem;
-    let suffix = 2;
-    while (assets[id]) id = `${stem}_${suffix++}`;
-    assets[id] = {
-      id,
-      kind: 'video',
-      locator: { localSig: sig, cloudKey: ref.key },
-      metadata: {},
-    };
-  }
   let document: EditorDocumentV2 = { ...input.document, assets };
   document = syncCaptionTranscripts(document, input.mainTranscript ?? null, input.clipTranscripts ?? {});
   if (input.plan !== undefined && document.semantics.plan !== input.plan) {
     document = { ...document, semantics: { ...document.semantics, plan: input.plan } };
   }
-  // Fold legacy DTO metadata, then strip any historical source hierarchy from loaded JSON.
   return normalizePeerNarrativeSources(prepareEditorDocumentForPersistence(document));
 }
 
@@ -221,7 +182,6 @@ export function projectDocumentStats(document: EditorDocumentV2): { blocks: numb
   return { blocks, shots };
 }
 
-/** Content gate for project lifecycle decisions; unlike V1 checks it includes every lane kind. */
 export function projectDocumentHasTimelineContent(document: EditorDocumentV2): boolean {
   return document.timeline.tracks.some((track) => track.clips.length > 0);
 }

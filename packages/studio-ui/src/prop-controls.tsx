@@ -1,23 +1,14 @@
 'use client';
 
-/**
- * The inspector's control set, shared by every property row (registered and bespoke components,
- * block placement and timing). One visual language: quiet filled fields with no outline until
- * focus, neutral selection (never the accent — the accent belongs to the content being edited),
- * hairline sliders, and colours folded into one row that opens a swatch popover.
- */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-/** Text / number field: a soft fill, no outline at rest; focus draws a hairline. */
 export const PROP_INPUT =
   'bg-panel hover:bg-panel-2/70 focus:bg-canvas text-ink placeholder:text-ink-4 w-full rounded-md px-2.5 py-1.5 text-[12px] leading-5 outline-none transition-[background-color,box-shadow] focus:shadow-[inset_0_0_0_1px_var(--color-line-2)]';
 
-/** Selected / resting look for option tiles and segments: neutral, like a pressed key. */
 export const OPTION_ON = 'bg-canvas text-ink font-medium shadow-[0_0_0_1px_var(--color-line-2),0_1px_2px_rgb(0_0_0/0.06)]';
 export const OPTION_OFF = 'text-ink-3 hover:text-ink';
 
-/** Label left, control right — the compact editor row. */
 export function PropRow({ label, title, children }: { label: string; title?: string; children: ReactNode }) {
   return (
     <div className="flex min-h-[28px] items-center gap-3" title={title}>
@@ -27,7 +18,6 @@ export function PropRow({ label, title, children }: { label: string; title?: str
   );
 }
 
-/** Hairline slider with its value; `onLive` paints while dragging, `onCommit` persists on release. */
 export function PropSlider({
   label,
   title,
@@ -67,8 +57,6 @@ export function PropSlider({
   );
 }
 
-/** Palettes by what the colour is for: an accent wants saturated hues, text wants contrast;
- *  panels keep the host's muted surface set. */
 export const ACCENT_SWATCHES: ReadonlyArray<{ name: string; value: string }> = [
   { name: 'Coral', value: '#FF5A36' }, { name: 'Rose', value: '#F43F6B' }, { name: 'Amber', value: '#FFB020' },
   { name: 'Lime', value: '#9BD631' }, { name: 'Green', value: '#1FB866' }, { name: 'Teal', value: '#12B5A5' },
@@ -82,8 +70,6 @@ export const INK_SWATCHES: ReadonlyArray<{ name: string; value: string }> = [
 ];
 
 const SWATCH = 'h-5 w-5 shrink-0 rounded-full shadow-[inset_0_0_0_1px_rgba(127,127,127,0.28)]';
-/** The empty choice: an open dashed ring ("none"), or — when the value follows something — that
- *  colour inside the dashed ring, so "follow theme" shows what it follows. */
 function EmptySwatch({ follows, className = '' }: { follows?: string; className?: string }) {
   return (
     <span className={`relative flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-dashed border-[var(--color-ink-4)] ${className}`}>
@@ -92,10 +78,6 @@ function EmptySwatch({ follows, className = '' }: { follows?: string; className?
   );
 }
 
-/**
- * One colour property in one row: the current colour and its value on the right; the swatches,
- * the custom picker and (optionally) opacity open in a popover under it.
- */
 export function ColorControl({
   label,
   title,
@@ -110,17 +92,13 @@ export function ColorControl({
 }: {
   label: string;
   title?: string;
-  /** #rrggbb shown on the chip; empty when following the theme / unset. */
   value: string;
   swatches: ReadonlyArray<{ name: string; value: string }>;
-  /** What the empty choice means ("Follow theme", "None", "Reset"). */
   resetLabel: string;
   isReset: boolean;
   onReset: () => void;
   onPick: (hex: string) => void;
-  /** Opacity for a concrete colour, 10–100. */
   alpha?: { value: number; label: string; onChange: (next: number) => void };
-  /** The colour an empty value resolves to (the theme's), shown inside the empty swatch. */
   follows?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -147,8 +125,7 @@ export function ColorControl({
           onClick={() => setOpen((current) => !current)}
           className="bg-panel hover:bg-panel-2/70 flex h-7 min-w-[112px] items-center gap-2 rounded-md pl-1.5 pr-2.5 text-[11.5px] transition-colors"
         >
-          {/* A concrete colour always shows itself (a bespoke default is a real colour); only an
-              empty value — following the theme, or none — reads as the reset choice. */}
+          {}
           {!hex ? <EmptySwatch follows={follows} /> : <span className={SWATCH} style={{ background: value }} />}
           <span className={`truncate tabular-nums ${!hex ? 'text-ink-3' : 'text-ink uppercase'}`}>
             {!hex ? resetLabel : hex}
@@ -156,7 +133,7 @@ export function ColorControl({
         </button>
       </PropRow>
       {open && (
-        <div className="bg-canvas absolute right-0 top-full z-30 mt-1 w-[212px] rounded-lg p-2.5 shadow-[0_0_0_1px_var(--color-line-2),0_12px_32px_rgb(0_0_0/0.14)]">
+        <div className="bg-canvas absolute right-0 top-full z-30 mt-1 w-[212px] rounded-lg border border-popup-line p-2.5 shadow-[0_12px_32px_rgb(0_0_0/0.14)]">
           <div className="grid grid-cols-7 gap-1.5">
             <button type="button" onClick={onReset} title={resetLabel} aria-label={resetLabel} className={`rounded-full ${isReset ? ring : ''}`}>
               <EmptySwatch follows={follows} />

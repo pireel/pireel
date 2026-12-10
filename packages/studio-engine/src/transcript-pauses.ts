@@ -21,12 +21,9 @@ export interface TranscriptPause {
 }
 
 export const MIN_TRANSCRIPT_PAUSE_SEC = 0.15;
-/** Speech cleanup rule: pauses longer than this shrink to CLEANUP_PAUSE_KEEP_SEC. */
 export const CLEANUP_PAUSE_OVER_SEC = 0.4;
 export const CLEANUP_PAUSE_KEEP_SEC = 0.3;
 
-/** The complement of measured speech, never of estimated display-word timing. Sentence-only
- * transcripts protect their whole sentence interval; overlapping word spans are unioned first. */
 function speechIntervals(document: EditorDocumentV2, assetId: string): Array<{ start: number; end: number }> {
   const ranges = (document.semantics.transcripts[assetId] ?? []).flatMap((segment) => segment.words?.length ? segment.words : [segment])
     .filter((word) => Number.isFinite(word.start) && Number.isFinite(word.end) && word.end >= word.start)
@@ -41,8 +38,6 @@ function speechIntervals(document: EditorDocumentV2, assetId: string): Array<{ s
   return merged;
 }
 
-/** Only pauses still present in source-backed timeline clips are shown. Removed source ranges
- * never reappear as silence. Boundaries snap inward to whole frames to protect spoken samples. */
 export function transcriptPauses(document: EditorDocumentV2): TranscriptPause[] {
   const fps = document.canvas.fps;
   const clips = selectedSpeechClips(document);
@@ -71,7 +66,6 @@ export function transcriptPauses(document: EditorDocumentV2): TranscriptPause[] 
       pieces.push({ id: `pause:${clip.id}:${span.sourceStart.toFixed(6)}:${span.sourceEnd.toFixed(6)}`, paragraphId: paragraphByClip.get(clip.id)!, startSec: span.startSec, endSec: span.endSec, spans: [span] });
     };
     let cursor = from;
-    // Locate the first possibly overlapping interval without scanning a long source for every cut.
     let lo = 0; let hi = speech.length;
     while (lo < hi) { const mid = (lo + hi) >>> 1; if (speech[mid]!.end < from) lo = mid + 1; else hi = mid; }
     for (let index = lo; index < speech.length; index++) {
@@ -94,11 +88,11 @@ export function transcriptPauses(document: EditorDocumentV2): TranscriptPause[] 
   return pauses.filter((pause) => pause.endSec - pause.startSec >= MIN_TRANSCRIPT_PAUSE_SEC - 1e-7);
 }
 
-/** Shared manual/batch removal mapping. Manual removes the labelled pause; batch can retain
- * breathing room. One pause can cross several cleanup fragments and is still one undoable edit. */
 export function transcriptPauseCuts(pause: TranscriptPause, keepSec = 0): Array<{ trackId: string; clipId: string; assetId: string; range: [number, number] }> {
-  const from = pause.startSec + keepSec / 2;
-  const to = pause.endSec - keepSec / 2;
+  if (!Number.isFinite(keepSec)) return [];
+  const keep = Math.max(0, keepSec);
+  const from = pause.startSec + keep / 2;
+  const to = pause.endSec - keep / 2;
   if (to <= from) return [];
   return pause.spans.flatMap((span) => {
     const start = Math.max(from, span.startSec);

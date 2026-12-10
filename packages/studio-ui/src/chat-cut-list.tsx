@@ -1,13 +1,5 @@
 'use client';
 
-/**
- * Narration-cut receipt list for the chat stream — remove_words' dedicated message component.
- * The generic tool badge collapses a multi-cut into one summary line; here every cut is a ROW
- * (final-timeline seam position + what was removed: a transcript snippet, or "silence" when the
- * range held no words), and clicking a row seeks the preview to that seam so the user can audit
- * each cut in place. Rows come from the receipt's data.cuts — the seconds ACTUALLY removed after
- * margins, the same numbers the agent is told to quote.
- */
 
 import { Check, Scissors } from 'lucide-react';
 import { t } from '@pireel/studio-ui/i18n';
@@ -18,7 +10,6 @@ export interface CutRow {
   text?: string;
 }
 
-/** Parse a tool output's data.cuts (unknown-shaped by transport). Null = not a cut receipt. */
 export function cutRowsOf(output: unknown): CutRow[] | null {
   const data = (output as { data?: { cuts?: unknown } } | undefined)?.data;
   if (!Array.isArray(data?.cuts) || !data.cuts.length) return null;

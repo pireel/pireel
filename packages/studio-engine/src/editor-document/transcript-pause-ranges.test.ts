@@ -13,13 +13,11 @@ describe('transcriptPauseRanges', () => {
       segment([word('one', 0.5, 1), word('two', 1.1, 1.6), word('three', 3.6, 4)]),
       segment([word('four', 4.3, 4.8), word('five', 10.8, 11.2)]),
     ], settings);
-    // 1.6 → 3.6 and 4.8 → 10.8 are pauses; 1.0 → 1.1 and 4.0 → 4.3 are not.
     expect(ranges).toEqual([{ fromSec: 1.75, toSec: 3.45 }, { fromSec: 4.95, toSec: 10.65 }]);
   });
 
   it('does not cut before the first word or after the last, nor inside overlapping words', () => {
     expect(transcriptPauseRanges([segment([word('late', 5, 6)])], settings)).toEqual([]);
-    // A long word that spans the next one's start leaves no gap after itself.
     expect(transcriptPauseRanges([segment([word('long', 0, 3), word('inside', 1, 1.2), word('next', 3.1, 3.5)])], settings)).toEqual([]);
   });
 
@@ -40,7 +38,7 @@ describe('pausesLeftInEdit', () => {
     let frame = 0;
     document.timeline.tracks[0]!.clips = clips.map(([sourceInSec, sourceOutSec], index) => {
       const durationFrames = Math.round((sourceOutSec - sourceInSec) * 30);
-      const clip = { id: `c${index}`, kind: 'narrative', assetId: 'talk', startFrame: frame, durationFrames, enabled: true, sourceInSec, sourceOutSec, properties: { treatment: 'full' } };
+      const clip = { id: `c${index}`, kind: 'narrative', assetId: 'talk', startFrame: frame, durationFrames, enabled: true, sourceInSec, sourceOutSec, properties: {} };
       frame += durationFrames;
       return clip;
     }) as never;
@@ -52,7 +50,6 @@ describe('pausesLeftInEdit', () => {
   });
 
   it('does not count a pause that a cut took out', () => {
-    // The 1 → 3 pause is trimmed to a breath, and the 5 → 11 one is cut out whole.
     expect(pausesLeftInEdit(build([[0, 1.2], [2.8, 5.2], [10.8, 12]]), 'talk', 0.8)).toEqual({ count: 0, totalSec: 0, longestSec: 0 });
   });
 });
@@ -64,7 +61,7 @@ describe('spineSlivers', () => {
     let frame = 0;
     document.timeline.tracks[0]!.clips = clips.map(([sourceInSec, sourceOutSec], index) => {
       const durationFrames = Math.round((sourceOutSec - sourceInSec) * 30);
-      const clip = { id: `c${index}`, kind: 'narrative', assetId: 'talk', startFrame: frame, durationFrames, enabled: true, sourceInSec, sourceOutSec, properties: { treatment: 'full' } };
+      const clip = { id: `c${index}`, kind: 'narrative', assetId: 'talk', startFrame: frame, durationFrames, enabled: true, sourceInSec, sourceOutSec, properties: {} };
       frame += durationFrames;
       return clip;
     }) as never;
@@ -72,7 +69,6 @@ describe('spineSlivers', () => {
   };
 
   it('finds what two cuts left between them: the tail of a word, a frame of nothing', () => {
-    // 0–1 plays; the tail of "做。" (1.97–2.0) and an empty instant (3.0–3.1) are left between cuts; 5–6.5 plays.
     expect(spineSlivers(build([[0, 1], [1.97, 2], [3, 3.1], [5, 6.5]]))).toEqual([
       { clipId: 'c1', startFrame: 30, endFrame: 31 },
       { clipId: 'c2', startFrame: 31, endFrame: 34 },
@@ -80,9 +76,7 @@ describe('spineSlivers', () => {
   });
 
   it('leaves a short clip that plays a whole word, and one that continues its neighbour', () => {
-    // "做。" whole, between two cuts: it is speech, however short.
     expect(spineSlivers(build([[0, 1], [1.58, 2.02], [5, 6.5]]))).toEqual([]);
-    // A split made on purpose: 5.6–5.7 continues 5–5.6 and runs on into 5.7–6.5.
     expect(spineSlivers(build([[0, 1], [5, 5.6], [5.6, 5.7], [5.7, 6.5]]))).toEqual([]);
   });
 

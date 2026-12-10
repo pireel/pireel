@@ -1,50 +1,38 @@
-# Pireel：开源 AI 视频剪辑器
+# Pireel：视频编辑器的开源代码包
 
-开源的 AI 视频剪辑器，可以单独运行，也能嵌入你自己的应用。画布、时间线、字幕稿、字幕、素材管理和 AI 对话／编辑工具都在里面。可以导出 MP4，也能导出时间线到 Premiere Pro 和 DaVinci Resolve 继续剪。
+Pireel 视频编辑器的代码包：composition 引擎，带画布、时间线、文字稿、字幕和各个面板的编辑器界面，有类型的动效图形组件，以及界面组件库。Mac 和 Windows 上的 [Pireel 桌面版](https://pireel.com/zh/download)就建在它们之上。
 
 [English](README.md) · 简体中文
 
 https://github.com/user-attachments/assets/df0d4182-4d29-4eee-9722-d89280f3b622
 
-## 运行示例应用
+## 代码包
+
+| 代码包 | 是什么 | 许可证 |
+| --- | --- | --- |
+| `@pireel/studio-engine` | composition 数据模型、时间线计算、字幕、Agent 工具定义，以及导出到 Premiere Pro、DaVinci Resolve、Final Cut Pro | AGPL-3.0-only |
+| `@pireel/studio-ui` | 编辑器：画布、时间线、文字稿、字幕、素材、特效和导出面板 | AGPL-3.0-only |
+| `@pireel/studio-kit` | 有类型的动效图形组件：JSON 进，动画 HTML 出 | AGPL-3.0-only |
+| `@pireel/ui` | 界面组件和主题 | MIT |
+
+## 怎么运行
+
+编辑器在 Pireel 桌面版里运行。它通过 `@pireel/studio-engine/providers` 里的 `StudioProviders` 使用应用提供的服务（项目文件夹、媒体、原生导出、本机模型、转写和生成），缺了必需的服务就直接报错。这个仓库里没有可单独运行的示例应用，也没有浏览器外壳；编辑器本身不带对话，桌面版里的 Agent 通过 `@pireel/studio-engine` 里的工具定义来剪。
+
+开发这些代码包：
 
 ```bash
 git clone https://github.com/pireel/pireel.git
 cd pireel
 corepack enable
 pnpm install
-pnpm dev
+pnpm test
 ```
 
-示例入口加载原编辑器，没有另一套简化界面。本地导入、编辑、预览和导出可以独立使用；AI 的模型、转写、生成和存储服务由宿主配置。
+## Pireel 应用
 
-## 嵌入
-
-```tsx
-import { PireelEditor } from '@pireel/studio-ui/editor';
-import { unavailableProviders } from '@pireel/studio-engine/providers';
-
-const providers = {
-  ...unavailableProviders(),
-  chatEndpoint: '/api/editor/chat',
-  request: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
-};
-
-export function EditorPage() {
-  return <PireelEditor projectId="local" locale="zh" providers={providers} className="h-screen w-full" />;
-}
-```
-
-`chatEndpoint` 对接宿主实现的 AI 聊天服务；`StudioProviders` 同时定义转写、图形生成、存储等接口。配置模型服务不等于移除 AI 界面。当前运行时按页面共享服务配置，一个页面使用一套 Provider。
-
-`extensions` 可提供素材目录和 `WorkflowEntry` 场景入口。具体字幕、B-roll、译制、擦除等场景页面与完整编排，以及官方制作方法、计费和平台服务不属于编辑器组件，位于托管产品侧。
-
-宿主还需加载 Tailwind v4、`@pireel/ui/theme.css` 与 `@pireel/studio-ui/studio.css`，示例应用提供完整样式入口。外部 Agent 连接通过可选 `bridgeUrl` 配置。
-
-## 完整产品
-
-[Pireel](https://pireel.com) 提供已连接服务的完整创作场景。[公开 Agent 连接器](https://github.com/pireel/pireel-agent) 用于连接托管服务。
+[Pireel](https://pireel.com) 是建在这些代码包上的产品：一个桌面应用，你可以告诉 Agent（Claude Code、Codex 或 Pireel 自带的）怎么剪，也可以自己在时间线上剪。在 [pireel.com/zh/download](https://pireel.com/zh/download) 下载。
 
 ## 许可证
 
-[AGPL-3.0-only](LICENSE)。独立 Agent 连接器使用 Apache-2.0。
+[AGPL-3.0-only](LICENSE)，`@pireel/ui` 除外，它使用 MIT。

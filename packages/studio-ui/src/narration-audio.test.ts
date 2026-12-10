@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MIX_CH, MIX_RATE } from './export-audio-mix';
 import { NarrationPlayer, NarrationRenderer, type OpenPcmReader, type PcmReader, type PlayerContext } from './narration-audio';
 
-/** A source whose PCM sample at source time s is the value s: the output says which source moment played where. */
 function clockSource(opens: string[] = []): OpenPcmReader {
   return (key, from) => {
     opens.push(`${key}@${from.toFixed(2)}`);
@@ -42,7 +41,7 @@ describe('NarrationRenderer', () => {
     renderer.setSegments(jumpCut);
     for (let t = 0; t < 1.5; t += 0.5) await renderer.render(t, MIX_RATE / 2);
     expect(opens).toEqual(['a@0.95']);
-    await renderer.render(0.2, MIX_RATE / 2); // a seek back
+    await renderer.render(0.2, MIX_RATE / 2);
     expect(opens).toEqual(['a@0.95', 'a@1.15']);
   });
 
@@ -56,9 +55,9 @@ describe('NarrationRenderer', () => {
     const renderer = new NarrationRenderer(open);
     renderer.setSegments(jumpCut);
     await renderer.render(0, MIX_RATE / 2);
-    await renderer.render(0.2, MIX_RATE / 2); // a seek: the first reader is replaced
+    await renderer.render(0.2, MIX_RATE / 2);
     expect(closed).toEqual(['a#0@0.95']);
-    renderer.setSegments([jumpCut[1]!]); // the first shot leaves the timeline
+    renderer.setSegments([jumpCut[1]!]);
     expect(closed).toEqual(['a#0@0.95', 'a#1@1.15']);
     await renderer.render(2, MIX_RATE / 2);
     renderer.dispose();
@@ -70,11 +69,11 @@ describe('NarrationRenderer', () => {
     renderer.setSegments([{ ...jumpCut[0]!, gain: 0.5, fadeAt: (local) => (local < 0.1 ? 0 : 1) }]);
     renderer.setMasks('a', [{ start: 1.5, end: 1.6, audio: 'mute' }, { start: 2.5, end: 2.6, audio: 'beep' }]);
     const pcm = await renderer.render(0, 2 * MIX_RATE);
-    expect(at(pcm, Math.round(0.05 * MIX_RATE))).toBe(0); // fade
-    expect(at(pcm, Math.round(0.3 * MIX_RATE))).toBeCloseTo(1.3 * 0.5, 6); // gain
-    expect(at(pcm, Math.round(0.55 * MIX_RATE))).toBe(0); // muted word
+    expect(at(pcm, Math.round(0.05 * MIX_RATE))).toBe(0);
+    expect(at(pcm, Math.round(0.3 * MIX_RATE))).toBeCloseTo(1.3 * 0.5, 6);
+    expect(at(pcm, Math.round(0.55 * MIX_RATE))).toBe(0);
     const beep = Array.from({ length: 200 }, (_, k) => Math.abs(at(pcm, Math.round(1.55 * MIX_RATE) + k)));
-    expect(Math.max(...beep)).toBeGreaterThan(0.1); // tone only: the word itself is silenced
+    expect(Math.max(...beep)).toBeGreaterThan(0.1);
     expect(Math.max(...beep)).toBeLessThan(0.23);
   });
 
@@ -105,7 +104,6 @@ describe('NarrationRenderer', () => {
   });
 });
 
-/** A context whose clock the test moves; nodes record when they were asked to start and stop. */
 function fakeContext() {
   const nodes: Array<{ start: number; frames: number; stoppedAt: number | null; connected: boolean }> = [];
   const ctx = {
@@ -143,10 +141,9 @@ describe('NarrationPlayer', () => {
     expect(await player.start(1)).toBe(true);
     await settle();
     const live = nodes.filter((node) => node.connected);
-    expect(live.length).toBeGreaterThanOrEqual(4); // ~2 s queued ahead in 0.5 s chunks
+    expect(live.length).toBeGreaterThanOrEqual(4);
     for (let i = 1; i < live.length; i++) expect(live[i]!.start).toBeCloseTo(live[i - 1]!.start + live[i - 1]!.frames / MIX_RATE, 9);
     expect(live[0]!.start * MIX_RATE).toBeCloseTo(Math.round(live[0]!.start * MIX_RATE), 6);
-    // Before the first chunk sounds, the clock holds at the start; then it runs with the context.
     expect(player.now()).toBe(1);
     ctx.currentTime = live[0]!.start + 0.75;
     expect(player.now()).toBeCloseTo(1.75, 6);
@@ -171,7 +168,6 @@ describe('NarrationPlayer', () => {
     await settle();
     expect(errors).toHaveLength(1);
     expect((errors[0] as Error).message).toContain('decoding failed');
-    // A failure at the start itself rejects start(), for the caller to fall back.
     reads = 1;
     await expect(player.start(0)).rejects.toThrow('decoding failed');
     player.stop();
@@ -191,7 +187,6 @@ describe('NarrationPlayer', () => {
     await settle();
     const spliced = nodes[before]!;
     expect(spliced.start).toBeGreaterThan(ctx.currentTime);
-    // The chunk playing at the splice point stops exactly there; later queued ones are dropped.
     const cutShort = nodes.slice(0, before).filter((node) => node.stoppedAt !== null && node.stoppedAt > node.start);
     expect(cutShort.map((node) => node.stoppedAt)).toEqual([spliced.start]);
     expect(nodes.slice(0, before).filter((node) => node.connected).every((node) => node.start < spliced.start)).toBe(true);

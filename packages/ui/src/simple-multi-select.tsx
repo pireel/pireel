@@ -4,16 +4,11 @@ import { ChevronDown } from 'lucide-react';
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from './dropdown-menu';
 import { cn } from './cn';
 
-/**
- * Several options at once from a list: the trigger looks like a Select and lists what is ticked; the open list
- * stays open while options are ticked. The owner decides what ticking one does to the others.
- */
 export function SimpleMultiSelect<T extends string>({ value, options, onToggle, ariaLabel, separator = ', ', disabled, className, contentClassName }: {
   value: readonly T[];
   options: readonly { value: T; label: string }[];
   onToggle: (option: T, checked: boolean) => void;
   ariaLabel?: string;
-  /** Between the ticked labels on the trigger. */
   separator?: string;
   disabled?: boolean;
   className?: string;

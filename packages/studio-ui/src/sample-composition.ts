@@ -1,87 +1,7 @@
-/**
- * Hyperframes composition sample + browser preview runtime.
- *
- * Core idea (see architecture discussion): a composition is a self-contained web page,
- * dropped straight into <iframe srcdoc> to render live in the user's browser. Zero server in
- * edit mode; the same HTML is later sent to server-side headless Chrome for frame-by-frame
- * export → preview and export share one engine and origin, so WYSIWYG is inherent.
- *
- * The preview runtime (injected into the iframe) is driven by Hyperframes' data-attribute convention:
- *  - Each [data-composition-id] has data-start/data-duration, and its GSAP timeline is registered
- *    at window.__timelines[id].
- *  - __hfPreview.seek(t): for each composition compute localT=t-start; if visible, show it and
- *    seek its timeline to localT, else hide; <video>/<audio> seek currentTime the same way.
- * This convention reads the same attributes as real Hyperframes rendering → one HTML works on both sides.
- */
 
-import { BLOCK_MIN_READABLE_FONT_PX, BLOCK_TEXT_BASELINE_PX } from '@pireel/studio-engine/block-typography';
+import { BLOCK_MIN_READABLE_FONT_PX } from '@pireel/studio-engine/block-typography';
+import type { PictureRect } from '@pireel/studio-engine/placement';
 
-/** Starter sample: portrait talking-head style, title card + per-word highlight captions. Pure HTML+GSAP, no build. */
-export const STARTER_HTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<style>
-  * { margin: 0; box-sizing: border-box; }
-  html, body { width: 1080px; height: 1920px; overflow: hidden; background: #0a0a0a;
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  #root { position: relative; width: 1080px; height: 1920px;
-    background: linear-gradient(160deg, #1a1147 0%, #3a1d5c 55%, #0a0a0a 100%); }
-  .comp { position: absolute; inset: 0; font-size: ${BLOCK_TEXT_BASELINE_PX}px; }
-  #title { display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  #title h1 { color: #fff; font-size: 104px; font-weight: 800; text-align: center; max-width: 82%; line-height: 1.15; }
-  #title .sub { color: #ffd24d; font-size: 42px; font-weight: 600; margin-top: 28px; }
-  #cap { display: flex; align-items: flex-end; justify-content: center; padding-bottom: 300px; }
-  #cap .line { display: flex; gap: 16px; }
-  #cap .w { position: relative; color: #fff; font-size: 78px; font-weight: 800; padding: 0 10px; }
-  #cap .w .hl { position: absolute; inset: -6px -8px; background: #ff2e4d; border-radius: 12px;
-    transform: scaleX(0); transform-origin: left center; z-index: -1; }
-</style>
-</head>
-<body>
-<div id="root" data-composition-id="root" data-start="0" data-width="1080" data-height="1920">
-
-  <!-- title card: 0–3s -->
-  <div class="comp" id="title" data-composition-id="title" data-start="0" data-duration="3">
-    <h1>3 tricks to grow your channel</h1>
-    <div class="sub">@yourhandle</div>
-  </div>
-
-  <!-- per-word highlight captions: 3–6s -->
-  <div class="comp" id="cap" data-composition-id="cap" data-start="3" data-duration="3">
-    <div class="line">
-      <span class="w" id="w0"><span class="hl"></span>Hook</span>
-      <span class="w" id="w1"><span class="hl"></span>First 3s</span>
-      <span class="w" id="w2"><span class="hl"></span>Make or break</span>
-    </div>
-  </div>
-
-</div>
-
-<script src="/vendor/gsap.min.js"></script>
-<script>
-window.__timelines = window.__timelines || {};
-(function () {
-  var tl = gsap.timeline({ paused: true });
-  tl.from('#title h1', { opacity: 0, y: 60, duration: 0.6, ease: 'power3.out' }, 0)
-    .from('#title .sub', { opacity: 0, y: 30, duration: 0.5, ease: 'power2.out' }, 0.2);
-  window.__timelines['title'] = tl;
-})();
-(function () {
-  var tl = gsap.timeline({ paused: true });
-  ['#w0', '#w1', '#w2'].forEach(function (id, i) {
-    tl.fromTo(id + ' .hl', { scaleX: 0 }, { scaleX: 1, duration: 0.18, ease: 'power3.out' }, i * 0.6)
-      .to(id + ' .hl', { scaleX: 0, duration: 0.12, ease: 'power2.in' }, i * 0.6 + 0.5);
-  });
-  window.__timelines['cap'] = tl;
-})();
-</script>
-</body>
-</html>`;
-
-/** Preview runtime injected into the iframe (runs after the composition's own scripts, so it can read __timelines).
- *  On play: video uses native play() (smooth, no per-frame seek); GSAP caption timelines align frame-by-frame to the video clock.
- *  On scrub/pause: only then seek the video's currentTime. */
 export const PREVIEW_RUNTIME = `
 <script>
 (function () {
@@ -126,42 +46,83 @@ export const PREVIEW_RUNTIME = `
     return max || 5;
   }
 
-  // align captions/layers only (GSAP timeline + visibility), don't touch video currentTime — called per frame during playback, smooth.
+  var EDGE_SEC = 0.002;
+  function onAt(t, s, d) { return t >= s - EDGE_SEC && t < s + d - EDGE_SEC; }
+
+  var staticComps = null;
+  var staticVideos = null;
+  function cachedEntries() {
+    if (!window.__hfExportStatic) return null;
+    if (!staticComps) {
+      staticComps = comps().map(function (el) {
+        var id = el.getAttribute('data-composition-id');
+        var tl = tlOf(id);
+        var d = num(el, 'data-duration', tl ? tl.duration() : 1e9);
+        return {
+          el: el,
+          id: id,
+          s: num(el, 'data-start', 0),
+          d: d,
+          authored: num(el, 'data-authored-duration', d),
+          hold: num(el, 'data-hf-hold', -1),
+          tl: tl,
+          vis: el.style.visibility,
+        };
+      });
+      staticVideos = media().filter(function (m) { return m.tagName === 'VIDEO'; }).map(function (m) {
+        return { el: m, s: num(m, 'data-start', 0), d: num(m, 'data-duration', 1e9), vis: m.style.visibility };
+      });
+    }
+    return staticComps;
+  }
+
+  function applyCompSeek(el, id, s, d, authored, hold, tl, t) {
+    var on = id === 'root' || onAt(t, s, d);
+    var want = on ? 'visible' : 'hidden';
+    if (id !== 'root' && el.style.visibility !== want) el.style.visibility = want;
+    if (tl && on) {
+      var local = hold >= 0 ? Math.min(hold, d) : Math.max(0, Math.min(t - s, d));
+      var mapped = d > 0 ? local * authored / d : local;
+      var settled = hold >= 0 && tl.labels && typeof tl.labels.settled === 'number' ? tl.labels.settled : -1;
+      var tv = Math.max(0, Math.min(settled >= 0 ? settled : mapped, tl.duration()));
+      if (!tl.__hfInit) {
+        tl.__hfInit = 1;
+        if (tv === 0 && tl.duration() > 0) tl.time(Math.min(1e-4, tl.duration()), true);
+      }
+      tl.time(tv);
+    }
+  }
+
   function seekTimelines(t) {
-    lastSeekT = t; // "latest render time" must include per-frame playback: capEdit/animPreview restore replays it;
-    // if recorded only on a full seek, a restore at the pause instant jumps back to the pre-play time (observed: all animation resets to zero on pause)
+    lastSeekT = t;
+    var cached = cachedEntries();
+    if (cached) {
+      for (var i = 0; i < cached.length; i++) {
+        var c = cached[i];
+        var on = c.id === 'root' || onAt(t, c.s, c.d);
+        var want = on ? 'visible' : 'hidden';
+        if (c.id !== 'root' && c.vis !== want) { c.el.style.visibility = want; c.vis = want; }
+        if (c.tl && on) applyCompSeek(c.el, c.id, c.s, c.d, c.authored, c.hold, c.tl, t);
+      }
+      for (var j = 0; j < staticVideos.length; j++) {
+        var v = staticVideos[j];
+        var vWant = onAt(t, v.s, v.d) ? 'visible' : 'hidden';
+        if (v.vis !== vWant) { v.el.style.visibility = vWant; v.vis = vWant; }
+      }
+      return;
+    }
     comps().forEach(function (el) {
       var id = el.getAttribute('data-composition-id');
       var s = num(el, 'data-start', 0);
       var tl = tlOf(id);
       var d = num(el, 'data-duration', tl ? tl.duration() : 1e9);
-      if (id !== 'root') el.style.visibility = (t >= s && t < s + d) ? 'visible' : 'hidden';
-      if (tl) {
-        // Generated Components remember the window they were authored for. If the user later drags
-        // an edge, remap local time through that authored clock: entrances, payoff holds and exits
-        // all survive the resize instead of cutting off or leaving a long dead tail. Untagged legacy
-        // and built-in timelines keep their original absolute-time behaviour.
-        var authored = num(el, 'data-authored-duration', d);
-        var local = Math.max(0, Math.min(t - s, d));
-        var mapped = d > 0 ? local * authored / d : local;
-        var tv = Math.max(0, Math.min(mapped, tl.duration()));
-        // First alignment must force a render: a freshly built paused timeline sits at time 0, and
-        // tl.time(0) is a same-value no-op — position-0 sets (caption segment reveals) never apply,
-        // leaving captions invisible at their own window start until the playhead moves (user-reported:
-        // caption at t=0 blank on boot, appearing only after a timeline hover). Nudge once off 0 so
-        // the real seek below always renders.
-        if (!tl.__hfInit) {
-          tl.__hfInit = 1;
-          if (tv === 0 && tl.duration() > 0) tl.time(Math.min(1e-4, tl.duration()), true);
-        }
-        tl.time(tv);
-      }
+      applyCompSeek(el, id, s, d, num(el, 'data-authored-duration', d), num(el, 'data-hf-hold', -1), tl, t);
     });
     media().forEach(function (m) {
       if (m.tagName === 'VIDEO') {
         var s = num(m, 'data-start', 0);
         var d = num(m, 'data-duration', 1e9);
-        m.style.visibility = (t >= s && t < s + d) ? 'visible' : 'hidden';
+        m.style.visibility = onAt(t, s, d) ? 'visible' : 'hidden';
       }
     });
   }
@@ -366,6 +327,14 @@ export const PREVIEW_RUNTIME = `
   function triggerFit(ids) { var run = function () { measureFit(ids); }; try { requestAnimationFrame(function () { requestAnimationFrame(run); }); } catch (e) { run(); } }
 
   window.__hfPreview = { seek: seek, seekTimelines: seekTimelines, play: play, pause: pause, clock: clock, duration: duration, measureFit: measureFit };
+  function placementRect(r) {
+    return r && [r.x, r.y, r.w, r.h].every(function (v) { return typeof v === 'number' && isFinite(v); }) ? { x: r.x, y: r.y, w: r.w, h: r.h } : null;
+  }
+  function visualMedia(id) {
+    var el = document.getElementById(String(id));
+    if (el && el.hasAttribute && el.hasAttribute('data-hf-visual-clip')) return el.querySelector('[data-hf-visual-media]') || el;
+    return el;
+  }
 
 
   // parent control protocol: once the iframe is sandboxed (opaque origin) the parent can't reach contentWindow.__hfPreview,
@@ -377,27 +346,35 @@ export const PREVIEW_RUNTIME = `
     else if (d.type === 'hf:play') { try { play(Number(d.t) || 0); } catch (err) {} }
     else if (d.type === 'hf:pause') { try { pause(); } catch (err) {} }
     else if (d.type === 'hf:primaryVisibility') {
-      ['vidEl', 'personCut', 'personBg'].forEach(function (id) {
+      ['vidEl', 'vidBlur'].forEach(function (id) {
         var el = document.getElementById(id);
         if (el) el.style.visibility = d.hidden ? 'hidden' : '';
       });
     }
-    else if (d.type === 'hf:shotVars' && d.vars) {
-      // during framing-size drag: gsap.set the video framing transform directly (zero-setState contract, same as hf:capStyle);
-      // on release the parent commits the comp, and the rebuilt timeline keyframes / inline transform match the final values here, so the switch has no jump.
-      // target: an external inserted clip's framing is applied to its own clip <video> (defaults to the main video)
-      try { if (window.gsap) scoped(function () { window.gsap.set(d.target || '#vidEl', d.vars); }); } catch (err) {}
-    }
-    else if (d.type === 'hf:mediaBox' && d.id && d.box) {
-      // Direct canvas placement is independent from source framing: this only moves/resizes the
-      // native layer. The parent commits once on release; per-frame messages keep dragging smooth.
+    else if (d.type === 'hf:spinePlacement') {
       try {
-        var mb = d.box;
-        var mt = document.getElementById(String(d.id));
-        if (mt && [mb.x, mb.y, mb.w, mb.h].every(function (v) { return typeof v === 'number' && isFinite(v); })) {
-          var mv = { left: (mb.x * 100) + '%', top: (mb.y * 100) + '%', width: (mb.w * 100) + '%', height: (mb.h * 100) + '%' };
-          if (window.gsap) window.gsap.set(mt, mv);
-          else Object.assign(mt.style, mv);
+        var sp = window.__hfSpine;
+        if (sp && window.__hfSpineApply) {
+          sp.box = placementRect(d.box) || { x: 0, y: 0, w: 1, h: 1 };
+          sp.crop = placementRect(d.crop);
+          sp.radius = typeof d.radius === 'number' && isFinite(d.radius) ? d.radius : 0;
+          window.__hfSpineApply(sp);
+        }
+      } catch (err) {}
+    }
+    else if (d.type === 'hf:visualPlacement' && d.id) {
+      try {
+        var vw = document.getElementById(String(d.id));
+        if (vw) {
+          var vb = placementRect(d.box);
+          if (vb) {
+            var vv = { left: (vb.x * 100) + '%', top: (vb.y * 100) + '%', width: (vb.w * 100) + '%', height: (vb.h * 100) + '%' };
+            if (window.gsap) window.gsap.set(vw, vv);
+            else Object.assign(vw.style, vv);
+          }
+          var vc = placementRect(d.crop);
+          vw.__hfPlacement = Object.assign({}, vc ? { crop: vc } : {}, typeof d.radius === 'number' && d.radius > 0 ? { radius: d.radius } : {});
+          if (window.__hfVisualLayout) window.__hfVisualLayout(vw);
         }
       } catch (err) {}
     }
@@ -712,9 +689,7 @@ export const PREVIEW_RUNTIME = `
       fpost({ type: 'pong', nonce: d.nonce });
     }
     else if (d.type === 'hf:layerFrame' && d.id && d.frame) {
-      // Overlay video layer frame from the parent engine: the layer is a plain canvas (see assemble's
-      // renderVisual); the backing store follows the frame's display size so object-fit keeps the aspect.
-      var lc = document.getElementById(String(d.id));
+      var lc = visualMedia(d.id);
       try {
         if (lc && lc.getContext) {
           var lw = d.frame.width, lh = d.frame.height;
@@ -727,8 +702,21 @@ export const PREVIEW_RUNTIME = `
       try { d.frame.close && d.frame.close(); } catch (err2) {}
     }
     else if (d.type === 'hf:layerClear' && d.id) {
-      var lcc = document.getElementById(String(d.id));
+      var lcc = visualMedia(d.id);
       try { if (lcc && lcc.getContext) { var lcx = lcc.getContext('2d'); if (lcx) lcx.clearRect(0, 0, lcc.width, lcc.height); } } catch (err) {}
+    }
+    else if (d.type === 'hf:imageGraded' && d.id && d.blob) {
+      var gi = visualMedia(d.id);
+      if (gi && gi.tagName === 'IMG') {
+        var gu = '';
+        try { gu = URL.createObjectURL(d.blob); } catch (err) {}
+        if (gu) {
+          if (gi.__hfGradedUrl) { try { URL.revokeObjectURL(gi.__hfGradedUrl); } catch (err2) {} }
+          gi.__hfGradedUrl = gu;
+          gi.src = gu;
+          gi.style.filter = 'none';
+        }
+      }
     }
     else if (d.type === 'hf:imageFile' && d.file && d.sig) {
       // Device-local custom-block image. Persisted markup carries only a stable sig; this opaque
@@ -1085,29 +1073,30 @@ export const PREVIEW_RUNTIME = `
 })();
 </script>`;
 
-/** Inject the preview runtime into the composition HTML (before </body>). */
-/** Hides overlay blocks until the runtime has aligned them to t=0 (removed synchronously at the end
- *  of PREVIEW_RUNTIME). Without it the browser paints the un-animated end state while the external
- *  gsap script is still loading, then the entrance yanks everything back — a visible flash.
- *  Scoped to .comp so the stage background and the video keep painting immediately. */
 const BOOT_HIDE = `<style id="hf-boot-hide">.comp{visibility:hidden}</style>`;
+
+export interface PreviewPlacement {
+  box?: PictureRect;
+  crop?: PictureRect;
+  radius?: number;
+}
+
+export function spinePlacementMessage(placement: PreviewPlacement) {
+  return { type: 'hf:spinePlacement' as const, box: placement.box ?? null, crop: placement.crop ?? null, radius: placement.radius ?? 0 };
+}
+
+export function visualPlacementMessage(clipId: string, placement: PreviewPlacement, withBox = true) {
+  return {
+    type: 'hf:visualPlacement' as const,
+    id: `hf-visual-${clipId}`,
+    ...(withBox ? { box: placement.box ?? { x: 0, y: 0, w: 1, h: 1 } } : {}),
+    crop: placement.crop ?? null,
+    radius: placement.radius ?? 0,
+  };
+}
 
 export function injectPreviewRuntime(html: string): string {
   const withHide = html.includes('</head>') ? html.replace('</head>', `${BOOT_HIDE}</head>`) : BOOT_HIDE + html;
   if (withHide.includes('</body>')) return withHide.replace('</body>', `${PREVIEW_RUNTIME}\n</body>`);
   return withHide + PREVIEW_RUNTIME;
-}
-
-/** Preview handle type exposed by the iframe. */
-export interface HfPreviewHandle {
-  /** Full seek (including video currentTime) — for scrub/pause. */
-  seek(t: number): void;
-  /** Align only the caption timeline (leave video alone) — used per frame during playback, smooth. */
-  seekTimelines(t: number): void;
-  /** Native media playback (t = global start second). */
-  play(t: number): void;
-  pause(): void;
-  /** Playback master clock = video progress; null if no video. */
-  clock(): number | null;
-  duration(): number;
 }

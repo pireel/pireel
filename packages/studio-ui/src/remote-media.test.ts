@@ -51,8 +51,6 @@ describe('remote media materialization', () => {
   });
 
   it('treats an absent content-length as size UNKNOWN, not zero (proxied chunked responses)', async () => {
-    // Number(null) === 0 once turned every same-origin-proxy materialization into
-    // "expected 0, received more than 0" and killed the client export.
     const bytes = new TextEncoder().encode('proxied-narration');
     const response = new Response(new ReadableStream({
       start(controller) {
@@ -78,8 +76,6 @@ describe('remote media materialization', () => {
       expect.objectContaining({ expectedSize: null }),
     );
     expect(result.sig).toMatch(new RegExp(`:${bytes.byteLength}:0$`));
-    // The temporary-backed File must never escape: its backing entry is deleted right after,
-    // and OPFS Files read lazily — the export mixer would hit NotFoundError at mux time.
     expect(result.file).toBe(durable);
     expect(localMediaMocks.deleteLocalVideo).toHaveBeenCalled();
   });

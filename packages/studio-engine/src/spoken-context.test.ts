@@ -13,7 +13,7 @@ function narrative(id: string, assetId: string, startFrame: number, sourceInSec:
     enabled: true,
     sourceInSec,
     sourceOutSec,
-    properties: { treatment: 'full' },
+    properties: {},
   };
 }
 

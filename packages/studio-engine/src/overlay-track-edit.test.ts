@@ -322,7 +322,7 @@ describe('overlay track transactions', () => {
   it('rejects a reorder atomically when a changed lane is locked', () => {
     const document = documentWithGraphics();
     document.timeline.tracks.find((track) => track.id === 'low')!.locked = true;
-    const result = reorderOverlayDocumentTracks(document, ['low', 'high']);
+    const result = reorderOverlayDocumentTracks(document, ['low', 'high', document.semantics.primaryNarrativeTrackId]);
     expect(result).toMatchObject({ ok: false, document, error: { code: 'track-locked', trackIds: ['low'] } });
     expect(document.timeline.tracks.find((track) => track.id === 'low')!.stackOrder).toBe(2);
   });

@@ -37,7 +37,7 @@ function narrativeClip(overrides: Partial<NarrativeTimelineClip> = {}): Narrativ
     durationFrames: 300,
     sourceInSec: 0,
     sourceOutSec: 10,
-    properties: { treatment: 'full', transIn: { prevId: 'previous', effect: 'fade', durationSec: 1 } },
+    properties: { transIn: { prevId: 'previous', effect: 'fade', durationSec: 1 } },
     enabled: true,
     ...overrides,
   };

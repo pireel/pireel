@@ -5,9 +5,7 @@ import { getCaptionPreset } from '@pireel/studio-engine/caption-presets';
 import { InlineBlockPreview } from './block-preview-card';
 import { loadFont } from './web-fonts';
 
-/** Seconds per sample word: about the pace of speech, so word effects read as they will in a video. */
 const WORD_SEC = 0.32;
-/** Resting time after the last word before the cue ends. */
 const TAIL_SEC = 0.5;
 
 function useWidth() {
@@ -30,8 +28,6 @@ function useSize() {
   return [host, size] as const;
 }
 
-/** One display cue, the unit the editor and export render (the stack owns position and tilt), not a
- *  legacy sentence block whose lines carry their own centering transform. `text` splits on `|`. */
 function sampleCue(id: string, text: string, preset: string | undefined, subText?: string) {
   const words = text.split('|').map(word => word.trim()).filter(Boolean);
   const segment = {
@@ -42,18 +38,11 @@ function sampleCue(id: string, text: string, preset: string | undefined, subText
   return { ...captionBlocksFromAsr([segment], { preset })[0]!, id };
 }
 
-/**
- * A sample caption drawn by the engine's own renderer over footage: the production block assembler
- * mounted in the page (no iframe), so a look picked on a style card shows here as it will render.
- * A new look or animation plays once; moving the caption does not replay.
- */
 export function CaptionStageSample({ style, canvas, text, subText }: {
   style: Partial<CaptionStyle>; canvas: { width: number; height: number }; text: string; subText?: string;
 }) {
   const sampleId = `caption_sample_${useId().replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const [host, width] = useWidth();
-  // A library or Google face is fetched for the sample's words, and the sample drawn again once it is on
-  // the device (a face named in a brand is otherwise only fetched when picked by hand).
   const [facesLoaded, setFacesLoaded] = useState(0);
   const faces = [style.font, style.sub?.font].filter((font): font is string => !!font).join('|');
   useEffect(() => {
@@ -71,14 +60,9 @@ export function CaptionStageSample({ style, canvas, text, subText }: {
   </div>;
 }
 
-/** A looping sample of one caption animation in the current look, for the animation cards: the
- *  same renderer as the preview and export, so a card shows what picking it does. */
 export function CaptionMotionSample({ id, style, text }: { id: string; style: Partial<CaptionStyle>; text: string }) {
   const [host, size] = useSize();
   const width = size.width;
-  // A short strip canvas keeps the caption large inside a small card; stacked looks take two rows,
-  // so they sit lower and a little smaller to fit whole. The strip takes the card's own shape, so the
-  // caption stays inside however wide the card is laid out.
   const stacked = !!getCaptionPreset(style.preset).stack;
   const stripHeight = size.width > 0 && size.height > 0 ? Math.max(120, Math.round(540 * size.height / size.width)) : 240;
   const comp = useMemo<Composition>(() => ({ ...emptyComposition(), width: 540, height: stripHeight, captionStyle: { ...style, sub: undefined, xPct: 50, yPct: stacked ? 92 : 70, wPct: 94, scale: stacked ? 0.72 : Math.min(style.scale ?? 1, 1), on: true } as CaptionStyle }), [style, stacked, stripHeight]);

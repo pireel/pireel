@@ -1,11 +1,3 @@
-/**
- * Project-scoped media segment search.
- *
- * The index is rebuilt from persisted source-clock observations (ASR + optional visual labels),
- * so segment ids survive timeline cuts and do not need another database table. Search stays pure:
- * the browser can add its cached visual timeline, while offline MCP uses the same function with the
- * transcripts stored in the canonical editor document.
- */
 
 import { desegmentCues, type AsrSegment } from './build-blocks';
 import type { VideoShot } from './composition-core';
@@ -20,7 +12,6 @@ export type MediaSearchScope = 'all' | 'narrative';
 export interface MediaSearchQuery {
   query: string;
   scope?: MediaSearchScope;
-  /** Narrow to the source that owns this shot. */
   shotId?: string;
   limit?: number;
 }
@@ -30,9 +21,7 @@ export interface MediaSearchProject {
   shots: VideoShot[];
   mainTranscript: AsrSegment[];
   clipTranscripts: Record<string, AsrSegment[]>;
-  /** Legacy visual analysis may describe only the first source in lane order. */
   visualTimeline?: VisualTimeline | null;
-  /** Projected source URL → document asset id, so results carry the id every other tool accepts. */
   assetIdBySource?: Record<string, string>;
 }
 
@@ -45,7 +34,6 @@ export interface MediaEditedRange {
 }
 
 export interface MediaSearchResult {
-  /** Stable across timeline edits; source identity + source-clock interval. */
   segmentId: string;
   assetId: string;
   source: {
@@ -59,10 +47,9 @@ export interface MediaSearchResult {
   transcript?: string;
   sentenceIndexes?: number[];
   visual?: string[];
-  /** Every surviving occurrence on the current edited timeline. Empty means the source range is not currently used. */
   editedRanges: MediaEditedRange[];
   score: number;
-  matchedSignals: ('phrase' | 'transcript' | 'visual' | 'semantic')[];
+  matchedSignals: ('phrase' | 'transcript' | 'visual' | 'semantic' | 'picture')[];
 }
 
 export interface MediaSearchResponse {
@@ -75,25 +62,59 @@ export interface MediaSearchResponse {
     source: { kind: 'narrative'; token: string; shotIds: string[] };
     transcriptSegments: number;
     visualSegments: number;
+    pictureFrames: number;
   }[];
   stats: {
     sources: number;
     transcriptSegments: number;
     visualSegments: number;
+    pictureFrames: number;
     candidates: number;
   };
 }
 
-export interface MediaSearchOptions {
-  /** Future local-embedding hook. Keys are the deterministic candidate segment ids. */
-  semanticScores?: Readonly<Record<string, number>>;
+export interface MediaPictureScores {
+  source: string;
+  times: readonly number[];
+  scores: readonly number[];
+  floor?: number;
 }
 
-/**
- * Resolve source-clock transcripts from the canonical V2 document while retaining the runtime
- * source URLs used by the render projection. Keeping this adapter beside the search index prevents
- * browser and offline-agent callers from drifting back to the retired Composition context fields.
- */
+export interface MediaSearchOptions {
+  semanticScores?: Readonly<Record<string, number>>;
+  pictures?: readonly MediaPictureScores[];
+}
+
+const PICTURE_FROM_Z = 2;
+const PICTURE_SPAN_Z = 2.5;
+
+interface PictureIndex {
+  times: readonly number[];
+  strength: number[];
+  step: number;
+}
+
+function pictureIndex(entry: MediaPictureScores): PictureIndex | null {
+  const n = Math.min(entry.times.length, entry.scores.length);
+  if (n < 3) return null;
+  const scores = entry.scores.slice(0, n);
+  const mean = scores.reduce((a, b) => a + b, 0) / n;
+  const sd = Math.sqrt(scores.reduce((a, b) => a + (b - mean) ** 2, 0) / n) || 1;
+  const gaps = entry.times.slice(1, n).map((t, i) => t - entry.times[i]!).filter((g) => g > 0).sort((a, b) => a - b);
+  const step = gaps[Math.floor(gaps.length / 2)] ?? 1;
+  const floor = entry.floor ?? -Infinity;
+  return { times: entry.times.slice(0, n), strength: scores.map((s) => (s < floor ? 0 : Math.max(0, Math.min(1, ((s - mean) / sd - PICTURE_FROM_Z) / PICTURE_SPAN_Z)))), step };
+}
+
+function pictureStrength(index: PictureIndex, start: number, end: number): number {
+  let best = 0;
+  for (let i = 0; i < index.times.length; i++) {
+    const t = index.times[i]!;
+    if (t >= start - index.step / 2 && t <= end + index.step / 2) best = Math.max(best, index.strength[i]!);
+  }
+  return best;
+}
+
 export function mediaSearchTranscriptsFromDocument(
   document: EditorDocumentV2,
   shots: readonly VideoShot[],
@@ -115,9 +136,6 @@ export function mediaSearchTranscriptsFromDocument(
     const segments = assetId ? asAsr(document.semantics.transcripts[assetId]) : [];
     if (!segments.length) continue;
     if (shot.src) clipTranscripts[shot.src] = segments;
-    // A caller may still hold the pre-normalization Composition snapshot where the former first
-    // source had no src. Preserve that transcript in the legacy return slot for this one adapter;
-    // canonical peer projections give every source its own src and take the branch above.
     else if (!compatibilityMainTranscript.length) compatibilityMainTranscript = segments;
   }
   return {
@@ -192,7 +210,6 @@ function terms(value: string): Set<string> {
   for (const word of normalized.split(' ')) {
     if (!word || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(word)) continue;
     out.add(word);
-    // A deliberately small local normalization, not a language model or an English-only stemmer.
     if (/^[a-z0-9]+$/.test(word)) {
       if (word.length > 5 && word.endsWith('ing')) out.add(word.slice(0, -3));
       else if (word.length > 4 && word.endsWith('ed')) out.add(word.slice(0, -2));
@@ -201,8 +218,6 @@ function terms(value: string): Set<string> {
   }
   for (const run of normalized.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu) ?? []) {
     const chars = [...run];
-    // Unigrams preserve intent when a short CJK query reverses two concepts ("产品验证" vs
-    // "验证产品"); bigrams/trigrams still carry the stronger phrase/order signal.
     for (const char of chars) out.add(char);
     for (let size = 2; size <= Math.min(3, chars.length); size++) {
       for (let i = 0; i + size <= chars.length; i++) out.add(chars.slice(i, i + size).join(''));
@@ -257,8 +272,6 @@ function descriptors(project: MediaSearchProject, query: MediaSearchQuery): Sour
       transcript: project.clipTranscripts[source] ?? [],
       visual: index === 0 ? project.visualTimeline?.segments ?? [] : [],
     }));
-  // Read-only compatibility for a pre-normalization caller. Canonical V2 projections never enter
-  // this branch because every narrative shot carries src.
   const legacyShotIds = project.shots.filter((shot) => !shot.src).map((shot) => shot.id);
   if (legacyShotIds.length || project.mainTranscript.length) all.unshift({
     source: null,
@@ -321,7 +334,6 @@ function buildCandidates(sources: SourceDescriptor[]): Candidate[] {
       });
     }
   }
-  // A visual segment and a transcript window can share the same stable interval. Merge their evidence.
   const merged = new Map<string, Candidate>();
   for (const candidate of out) {
     const previous = merged.get(candidate.id);
@@ -339,6 +351,36 @@ function buildCandidates(sources: SourceDescriptor[]): Candidate[] {
     });
   }
   return [...merged.values()];
+}
+
+function pictureCandidates(source: SourceDescriptor, index: PictureIndex): Candidate[] {
+  const out: Candidate[] = [];
+  let run: number[] = [];
+  const flush = () => {
+    if (!run.length) return;
+    const start = Math.max(0, index.times[run[0]!]! - index.step / 2);
+    const end = index.times[run.at(-1)!]! + index.step / 2;
+    const rows = source.transcript.map((row, i) => ({ row, i })).filter(({ row }) => row.end > start && row.start < end);
+    out.push({
+      id: segmentId(source, start, end),
+      source,
+      start,
+      end,
+      transcript: rows.map(({ row }) => row.text.trim()).filter(Boolean).join(' '),
+      sentenceIndexes: rows.map(({ i }) => i),
+      visual: [],
+      transcriptSearchText: rows.map(({ row }) => row.text).join(' '),
+      visualSearchText: '',
+    });
+    run = [];
+  };
+  for (let i = 0; i < index.times.length; i++) {
+    if (index.strength[i]! <= 0) continue;
+    if (run.length && index.times[i]! - index.times[run.at(-1)!]! > index.step * 1.5) flush();
+    run.push(i);
+  }
+  flush();
+  return out;
 }
 
 function lexicalScore(query: string, text: string, queryTerms: Set<string>, idf: ReadonlyMap<string, number>): LexicalScore {
@@ -361,7 +403,6 @@ function lexicalScore(query: string, text: string, queryTerms: Set<string>, idf:
       if (strong) strongHit = true;
     }
   }
-  // One shared CJK character is not enough to claim a multi-character concept match.
   const coverage = (total ? hit / total : 0) * (hasStrongQueryTerm && !strongHit && !phrase ? 0.25 : 1);
   return { score: Math.min(1, (phrase ? 0.58 : 0) + coverage * 0.42), phrase };
 }
@@ -402,7 +443,18 @@ export function searchProjectMedia(
   const scope = query.scope === 'narrative' ? query.scope : 'all';
   const selected = descriptors(project, { ...query, scope });
   if ('error' in selected) return selected;
+  const pictures = new Map<string, PictureIndex>();
+  for (const entry of options.pictures ?? []) {
+    const index = pictureIndex(entry);
+    if (index) pictures.set(entry.source, index);
+  }
   const candidates = buildCandidates(selected);
+  for (const source of selected) {
+    const index = source.source != null ? pictures.get(source.source) : undefined;
+    if (!index) continue;
+    const known = new Set(candidates.map((candidate) => candidate.id));
+    for (const candidate of pictureCandidates(source, index)) if (!known.has(candidate.id)) candidates.push(candidate);
+  }
   const queryTerms = terms(rawQuery);
 
   const documentFrequency = new Map<string, number>();
@@ -420,13 +472,17 @@ export function searchProjectMedia(
       const combined = lexicalScore(rawQuery, `${candidate.transcriptSearchText} ${candidate.visualSearchText}`, queryTerms, idf);
       const local = Math.max(transcript.score, visual.score, combined.score * 0.88);
       const semanticRaw = options.semanticScores?.[candidate.id];
-      const semantic = Number.isFinite(semanticRaw) ? Math.max(0, Math.min(1, semanticRaw!)) : null;
-      const score = semantic == null ? local : local * 0.62 + semantic * 0.38;
+      const external = Number.isFinite(semanticRaw) ? Math.max(0, Math.min(1, semanticRaw!)) : null;
+      const index = candidate.source.source != null ? pictures.get(candidate.source.source) : undefined;
+      const picture = index ? pictureStrength(index, candidate.start, candidate.end) : null;
+      const semantic = external == null && picture == null ? null : Math.max(external ?? 0, picture ?? 0);
+      const score = semantic == null ? local : Math.min(1, Math.max(local, semantic * 0.85, local * 0.6 + semantic * 0.6));
       const matchedSignals: MediaSearchResult['matchedSignals'] = [];
       if (transcript.phrase || visual.phrase) matchedSignals.push('phrase');
       if (transcript.score >= 0.08) matchedSignals.push('transcript');
       if (visual.score >= 0.08) matchedSignals.push('visual');
-      if (semantic != null && semantic >= 0.35) matchedSignals.push('semantic');
+      if (external != null && external >= 0.35) matchedSignals.push('semantic');
+      if (picture != null && picture >= 0.2) matchedSignals.push('picture');
       return { candidate, score, matchedSignals };
     })
     .filter((item) => item.score >= 0.12)
@@ -440,8 +496,6 @@ export function searchProjectMedia(
     if (picked.length >= limit) break;
   }
 
-  // The document asset id when the caller supplied the mapping; the index token is the fallback
-  // for a pre-normalization snapshot that has no asset behind a source.
   const assetId = (source: SourceDescriptor) => (source.source && project.assetIdBySource?.[source.source]) || `${project.projectId}:${source.token}`;
   return {
     indexVersion: MEDIA_SEARCH_INDEX_VERSION,
@@ -465,11 +519,13 @@ export function searchProjectMedia(
       source: { kind: source.kind, token: source.token, shotIds: source.shotIds },
       transcriptSegments: source.transcript.length,
       visualSegments: source.visual.length,
+      pictureFrames: (source.source != null ? pictures.get(source.source)?.times.length : undefined) ?? 0,
     })),
     stats: {
       sources: selected.length,
       transcriptSegments: selected.reduce((sum, source) => sum + source.transcript.length, 0),
       visualSegments: selected.reduce((sum, source) => sum + source.visual.length, 0),
+      pictureFrames: selected.reduce((sum, source) => sum + ((source.source != null ? pictures.get(source.source)?.times.length : undefined) ?? 0), 0),
       candidates: candidates.length,
     },
   };

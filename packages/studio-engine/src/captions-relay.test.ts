@@ -3,10 +3,9 @@ import type { AsrSegment } from './build-blocks';
 import { chooseWordOwner, mappedCaptionSegs, speechPhraseChunks } from './captions-relay';
 import type { VideoShot } from './composition';
 
-const shot = (id: string, srcStart: number, srcEnd: number): VideoShot => ({ id, srcStart, srcEnd, treatment: 'full' });
+const shot = (id: string, srcStart: number, srcEnd: number): VideoShot => ({ id, srcStart, srcEnd });
 
 describe('mappedCaptionSegs word survival', () => {
-  // DashScope returned 技@25.69-25.69: a real syllable with a zero-width stamp.
   const segment: AsrSegment = {
     start: 25.0, end: 26.5, text: 'InfoQ技术大会',
     words: [
@@ -24,7 +23,6 @@ describe('mappedCaptionSegs word survival', () => {
   });
 
   it('still drops a word whose time was cut away', () => {
-    // The cut removes 25.6–25.84: 技 (and the tail of InfoQ) are gone, 术 and 大会 remain.
     const mapped = mappedCaptionSegs([shot('a', 24, 25.6), shot('b', 25.84, 27)], [segment], {});
     expect(mapped.flatMap((group) => group.words.map((word) => word.text))).toEqual(['InfoQ', '术', '大会']);
   });
@@ -47,12 +45,10 @@ describe('a word cut in the middle is captioned once', () => {
   });
 
   it('follows its owner when the halves are reordered, and drops with it when the owner is cut', () => {
-    // The second half plays first: 张 (midpoint 12.07) belongs to the 11.4–12.10 shot, now second.
     const reordered = mappedCaptionSegs([shot('b', 12.10, 12.6), shot('a', 11.4, 12.10)], [segment], {});
     const zhang = reordered.flatMap((group) => group.words).filter((word) => word.text === '张');
     expect(zhang).toHaveLength(1);
-    expect(zhang[0]!.start).toBeGreaterThanOrEqual(0.5); // inside the second-played shot
-    // Owner removed: only a 20 ms sliver of 张 survives in the other shot — not a caption.
+    expect(zhang[0]!.start).toBeGreaterThanOrEqual(0.5);
     const cut = mappedCaptionSegs([shot('b', 12.17, 12.6)], [segment], {});
     expect(cut.flatMap((group) => group.words.map((word) => word.text))).toEqual(['纸。']);
   });
@@ -61,11 +57,8 @@ describe('a word cut in the middle is captioned once', () => {
 describe('chooseWordOwner after a cut near a word edge', () => {
   it('drops the sliver a cut leaves of a word but keeps a real share of it', () => {
     const word = { start: 1.7, end: 2.0 };
-    // The kept range starts 2 frames before the word ends: nobody hears it, so no caption shows it.
     expect(chooseWordOwner([{ start: 1.93, end: 5 }], word)).toBeNull();
-    // Over a third of it plays on this side of a cut: the word stays.
     expect(chooseWordOwner([{ start: 1.86, end: 5 }], word)).toEqual({ start: 1.86, end: 5 });
-    // The midpoint plays: always its owner.
     expect(chooseWordOwner([{ start: 1.8, end: 5 }], word)).toEqual({ start: 1.8, end: 5 });
   });
 });

@@ -4,9 +4,6 @@ import {
   type StudioScenarioSkillRegistryLayer,
 } from '@pireel/studio-engine/scenario-skills/types';
 
-// default_prompt: optional suggested first message a host may prefill into chat when the
-// Skill is selected. The engine ignores it beyond parsing; hosts read it from attributes.
-// agent: `director` when the Skill's method is directing a whole video (StudioScenarioSkill.directs).
 const ALLOWED_FRONTMATTER_KEYS = new Set(['name', 'description', 'default_prompt', 'agent']);
 
 function unquote(value: string): string {
@@ -27,7 +24,7 @@ function parseFrontmatter(raw: string): { attributes: Record<string, string>; bo
   if (!match) throw new Error('Studio Skill must begin with YAML frontmatter');
 
   const attributes: Record<string, string> = {};
-  for (const line of match[1].split('\n')) {
+  for (const line of match[1]!.split('\n')) {
     if (!line.trim()) continue;
     const separator = line.indexOf(':');
     if (separator <= 0) throw new Error(`Invalid Studio Skill frontmatter line: ${line}`);
@@ -37,12 +34,11 @@ function parseFrontmatter(raw: string): { attributes: Record<string, string>; bo
     }
     attributes[key] = unquote(line.slice(separator + 1));
   }
-  return { attributes, body: match[2].trim() };
+  return { attributes, body: match[2]!.trim() };
 }
 
 const SKILL_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-/** Parse one self-contained SKILL.md without interpreting its prose as configuration. */
 export function parseStudioScenarioSkill(raw: string): StudioScenarioSkill {
   const { attributes, body } = parseFrontmatter(raw);
   const id = attributes.name;
@@ -80,7 +76,6 @@ function parseSkillFiles(files: StudioScenarioSkillFiles): StudioScenarioSkill[]
   });
 }
 
-/** Build one registry from raw SKILL.md files. Content may come from Vite, disk, npm, or a database. */
 export function createStudioScenarioSkillRegistry(files: StudioScenarioSkillFiles): StudioScenarioSkillRegistry {
   const skills = parseSkillFiles(files);
   const seen = new Set<string>();
@@ -95,11 +90,6 @@ export function createStudioScenarioSkillRegistry(files: StudioScenarioSkillFile
   };
 }
 
-/**
- * Merge ordered Skill layers. Duplicates fail by default so installing an extension cannot silently
- * replace another package. A host can grant `replace` to one layer; that layer wins while retaining
- * the original catalog position (useful for a richer hosted implementation of an OSS baseline id).
- */
 export function mergeStudioScenarioSkillRegistries(
   layers: readonly StudioScenarioSkillRegistryLayer[],
 ): StudioScenarioSkillRegistry {

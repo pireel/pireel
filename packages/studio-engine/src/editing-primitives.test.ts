@@ -12,7 +12,7 @@ const comp = (): Composition => ({
     { id: 'b1', templateId: 'custom', slots: {}, startSec: 0, durationSec: 3, trackIndex: 1, box: { x: 0.1, y: 0.1, w: 0.3, h: 0.2 } },
     { id: 'b2', templateId: 'custom', slots: {}, startSec: 0, durationSec: 3, trackIndex: 2, box: { x: 0.5, y: 0.1, w: 0.3, h: 0.2 } },
   ],
-  shots: [{ id: 's1', srcStart: 0, srcEnd: 5, treatment: 'full' }],
+  shots: [{ id: 's1', srcStart: 0, srcEnd: 5 }],
 });
 
 describe('canvasSizeFromInput', () => {
@@ -29,7 +29,7 @@ describe('canvasSizeFromInput', () => {
     const primary = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId)!;
     primary.clips.push({
       id: 'first-clip', kind: 'narrative', assetId: 'first', startFrame: 0, durationFrames: 90,
-      enabled: true, sourceInSec: 0, sourceOutSec: 3, properties: { treatment: 'full' },
+      enabled: true, sourceInSec: 0, sourceOutSec: 3, properties: {},
     });
     document.timeline.tracks.push({
       id: 'broll', type: 'visual', role: 'broll', name: 'B-roll', muted: false, hidden: false,
@@ -47,10 +47,12 @@ describe('applyCompositionLayout', () => {
     const result = applyCompositionLayout(before, { layout: 'split-left-right', blockIds: ['b1', 'b2'], shotId: 's1', videoPosition: 'left' });
     expect('error' in result).toBe(false);
     if ('error' in result) return;
-    expect(result.comp.shots![0]!.treatment).toBe('split-l');
+    expect(result.videoSide).toBe('left');
+    expect(result.comp.shots![0]!.box).toEqual({ x: 0, y: 0, w: 0.5, h: 1 });
+    expect(result.comp.blocks.every((b) => b.box!.x >= 0.5)).toBe(true);
     expect(result.comp.blocks[0]!.box).not.toEqual(before.blocks[0]!.box);
     expect(result.comp.blocks.every((b) => b.box && b.box.x >= 0 && b.box.x + b.box.w <= 1)).toBe(true);
-    expect(before.shots![0]!.treatment).toBe('full');
+    expect(before.shots![0]!.box).toBeUndefined();
   });
 
   it('rejects unknown stable ids as a whole', () => {
@@ -59,12 +61,12 @@ describe('applyCompositionLayout', () => {
 });
 
 describe('validateComposition', () => {
-  it('catches duplicate ids and renderer-invalid precise framing', () => {
+  it('catches duplicate ids and renderer-invalid placements', () => {
     const value = comp();
     value.blocks.push({ ...value.blocks[0]! });
-    value.shots![0] = { ...value.shots![0]!, treatment: 'split-l', preciseFraming: { scale: 2, anchorX: 0.5, anchorY: 0.5 } };
+    value.shots![0] = { ...value.shots![0]!, box: { x: 0, y: 0, w: 0, h: 1 }, crop: { x: 0, y: 0, w: Number.NaN, h: 1 }, radius: -1 };
     const issues = validateComposition(value);
     expect(issues.some((x) => x.message.includes('duplicate id'))).toBe(true);
-    expect(issues.some((x) => x.path.includes('preciseFraming'))).toBe(true);
+    expect(issues.map((x) => x.path).filter((path) => path.startsWith('shots[0].'))).toEqual(['shots[0].box', 'shots[0].crop', 'shots[0].radius']);
   });
 });

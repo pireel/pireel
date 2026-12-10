@@ -3,7 +3,6 @@ import { alignTranscriptToScript, alignmentUnits, carryWordMasks, measuredSpeech
 import { transcriptFromExactText } from '@pireel/studio-engine/agent-timeline';
 import type { TranscriptSegment } from '@pireel/studio-engine/project-dto';
 
-/** ASR "hearing" with one word per CJK character / Latin word, 0.2s each from `start`. */
 function heard(text: string, start = 0): TranscriptSegment {
   const units = alignmentUnits(text);
   const words = units.map((unit, index) => ({ text: unit, start: start + index * 0.2, end: start + (index + 1) * 0.2 }));
@@ -16,26 +15,25 @@ describe('script alignment', () => {
   });
 
   it('keeps the script text and takes ASR timing on a substituted character', () => {
-    const asr = [heard('再看食用说明和保质期')]; // recogniser heard 食 — exact
+    const asr = [heard('再看食用说明和保质期')];
     const out = alignTranscriptToScript('再看食用说明和保质期。', asr);
     expect(out).toHaveLength(1);
     expect(out[0]!.text).toBe('再看食用说明和保质期。');
-    // Words are caption tokens (ICU, punctuation attached), the same shape the no-ASR fallback produces.
     expect(out[0]!.words!.map((w) => w.text).join('')).toBe('再看食用说明和保质期。');
     expect(out[0]!.start).toBeCloseTo(0, 6);
     expect(out[0]!.end).toBeCloseTo(2.0, 6);
 
-    const misheard = [heard('再看使用说明和保质期')]; // 食 → 使
+    const misheard = [heard('再看使用说明和保质期')];
     const fixed = alignTranscriptToScript('再看食用说明和保质期。', misheard);
     expect(fixed[0]!.text).toBe('再看食用说明和保质期。');
     const shi = fixed[0]!.words!.find((w) => w.text.includes('食'))!;
-    expect(shi.start).toBeLessThanOrEqual(0.4 + 1e-9); // covers the slot the recogniser spent on 使
+    expect(shi.start).toBeLessThanOrEqual(0.4 + 1e-9);
     expect(shi.end).toBeGreaterThanOrEqual(0.6 - 1e-9);
-    expect(shi.start).toBeGreaterThanOrEqual(0.2 - 1e-9); // and never reaches back before 看
+    expect(shi.start).toBeGreaterThanOrEqual(0.2 - 1e-9);
   });
 
   it('gives a misheard brand name the span of the homophone it replaced', () => {
-    const asr = [heard('以肤契水晶白番茄为例')]; // Foochy → 肤契 (two characters)
+    const asr = [heard('以肤契水晶白番茄为例')];
     const out = alignTranscriptToScript('以 Foochy 水晶白番茄为例。', asr);
     const brand = out[0]!.words!.find((w) => w.text.includes('Foochy'))!;
     expect(brand.start).toBeCloseTo(0.2, 6);
@@ -46,7 +44,7 @@ describe('script alignment', () => {
   });
 
   it('splits sentences by the script punctuation, not the recogniser segmentation', () => {
-    const asr = [heard('第一看原料来源第二看标示含量第三看配料表')]; // one ASR blob
+    const asr = [heard('第一看原料来源第二看标示含量第三看配料表')];
     const out = alignTranscriptToScript('第一看原料来源；第二看标示含量。第三看配料表。', asr);
     expect(out.map((s) => s.text)).toEqual(['第一看原料来源；', '第二看标示含量。', '第三看配料表。']);
     expect(out[1]!.start).toBeCloseTo(out[0]!.end, 6);
@@ -55,7 +53,7 @@ describe('script alignment', () => {
   });
 
   it('spreads words the recogniser dropped over the gap and falls back proportionally with no overlap', () => {
-    const asr = [heard('买营养补充食品先翻包装')]; // "我不会先听故事" missing
+    const asr = [heard('买营养补充食品先翻包装')];
     const out = alignTranscriptToScript('买营养补充食品，我不会先听故事，先翻包装。', asr);
     const words = out[0]!.words!;
     for (let k = 1; k < words.length; k += 1) expect(words[k]!.start).toBeGreaterThanOrEqual(words[k - 1]!.end - 1e-9);
@@ -89,14 +87,12 @@ describe('script alignment', () => {
   it('carries word masks from the provisional words onto the measured words by character', () => {
     const asr = [heard('再看使用说明')];
     const provisional = transcriptFromExactText('再看食用说明。', 1.2).map((segment) => ({ ...segment, masks: { '1': { audio: 'beep' as const } } }));
-    // Provisional words are estimated ICU tokens: index 1 = '看' … whichever token holds those characters.
     const measured = measuredSpeechTranscript({ metadata: {} }, provisional, asr);
     const maskedChars = Object.keys(measured[0]!.masks ?? {}).map((index) => measured[0]!.words![Number(index)]!.text).join('');
     const provisionalWords = alignTranscriptToScript('再看食用说明。', asr)[0]!.words!;
     expect(maskedChars.length).toBeGreaterThan(0);
     expect('再看食用说明'.includes(maskedChars.replace(/[^\p{L}\p{N}]/gu, ''))).toBe(true);
     expect(provisionalWords.length).toBeGreaterThan(0);
-    // Different text carries nothing.
     expect(carryWordMasks(provisional, [{ start: 0, end: 1, text: '完全不同的一句', words: [{ text: '完全', start: 0, end: 1 }] }])[0]!.masks).toBeUndefined();
   });
 });

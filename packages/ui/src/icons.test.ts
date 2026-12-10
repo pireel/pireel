@@ -8,7 +8,6 @@ vi.mock('lucide-react', async (importOriginal) => {
   const icons = await importOriginal<typeof import('lucide-react')>();
   return {
     ...icons,
-    // Production chunks can cycle through the app entry before its icon is initialized.
     get Sparkles() { return dependency.initialized ? icons.Sparkles : undefined; },
   };
 });

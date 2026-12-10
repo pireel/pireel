@@ -7,7 +7,6 @@ const isPresetComponent = (block: { templateId: string; slots: Record<string, un
   block.templateId.startsWith('kit:') || typeof block.slots.presetId === 'string'
 );
 
-/** Stamp insertion-time visual tokens directly on native graphic payloads. */
 export function freezeEditorDocumentBlockVars(document: EditorDocumentV2): EditorDocumentV2 {
   const themed = effectiveThemeVars(getTheme(document.appearance.theme), document.appearance.palette);
   const neutral = effectiveThemeVars(getTheme('general'));

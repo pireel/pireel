@@ -7,7 +7,6 @@ import { retainedCoverFrame, coverFrameIdentity, type CoverSourceFrame } from '@
 import { projectCoverFromDocument, type ProjectCover } from '@pireel/studio-ui/project-cover';
 import type { GenJob, StartResult } from '@pireel/studio-ui/gen-api';
 
-/** The hosted cover plan, as the 'cover-plan' analysis answers it: the image prompt and the picked still. */
 export function parseCoverPlan(raw: string, count: number): { prompt: string; pick: number } {
   const fail = (path: string, value: unknown): never => { throw new Error(`cover output breaks the contract: ${path} = ${JSON.stringify(value)?.slice(0, 160)}`); };
   let value: Record<string, unknown>;
@@ -21,7 +20,6 @@ export function parseCoverPlan(raw: string, count: number): { prompt: string; pi
 
 export interface CoverScene {
   version: 1; runId: string; inputFingerprint?: string; contextFingerprint?: string; startedAt?: number; phase: 'planning' | 'prepared' | 'starting' | 'generating' | 'ready' | 'failed';
-  /** Legacy headline data is retained for saved scenes; production uses prompt verbatim. */
   headline: string[]; prompt: string; promptVersion?: 2; identityGuidanceVersion?: 1 | 2 | 3; sourceSelection?: 'auto' | 'manual'; size: string; modelId: string; quality?: string;
   sourceFrame?: CoverSourceFrame; referenceImage?: ProjectCover; brandReferences?: CoverBrandReference[]; jobId?: string;
   images: ProjectCover[]; history: ProjectCover[]; error?: string;
@@ -45,7 +43,6 @@ function replaceLegacyIdentityGuidance(prompt: string, locale?: string): string 
 
 export interface CoverBrandReference { key: string; url: string }
 export interface LoadedCoverBrandReference extends CoverBrandReference { base64: string; mime: string }
-/** Keep enough room for eight source candidates in the twelve-image planning request. */
 export function coverBrandKeys(document: EditorDocumentV2): string[] {
   return document.semantics.brand && activeBrandCover(document.semantics.brand) ? [...new Set(brandCoverReferenceKeys(document.semantics.brand))].slice(0, 3) : [];
 }
@@ -67,8 +64,6 @@ export function coverSceneSummary(scene: CoverScene | null) {
   return { status: scene?.phase ?? 'idle', available: !!scene?.images.length };
 }
 
-/** Only retained words may inform the production brief; cut-out takes must never return as cover copy. */
-/** Default to the actual output canvas, preserving both shape and aspect (not just orientation). */
 export function videoCoverAspect(canvas?: { width: number; height: number }): string {
   if (!canvas || !Number.isFinite(canvas.width) || !Number.isFinite(canvas.height) || canvas.width < 1 || canvas.height < 1) return '9:16';
   const width = Math.round(canvas.width); const height = Math.round(canvas.height);
@@ -114,22 +109,10 @@ export interface CoverSceneHost {
 
 export interface CoverGenerateOptions { regenerate?: boolean; prompt?: string; sourceFrame?: CoverSourceFrame; modelId?: string; size?: string; quality?: string }
 
-/**
- * Three separate things: opening the cover (no model: the draft as it was left, with a reference
- * frame to look at straight away), writing its prompt (`prepare`: a model reads the video and
- * picks a frame, when the creator asks or an agent needs a prompt nobody wrote), and producing
- * the image (`generate`).
- */
 export class CoverSceneController {
   private running: Promise<ReturnType<typeof coverSceneSummary>> | null = null;
   private preparing: Promise<ReturnType<typeof coverSceneSummary>> | null = null;
   constructor(private readonly host: CoverSceneHost) {}
-  /**
-   * What the cover needs to be worked on, without asking a model for anything. The prompt stays as
-   * the creator last had it (empty the first time). The reference frame is the saved one while
-   * that moment is still in the video, else `suggested` (where the creator is looking), else an
-   * early moment of the main recording.
-   */
   open(suggested?: CoverSourceFrame | null, signal?: AbortSignal) {
     if (this.running) return this.running;
     if (this.preparing) return this.preparing;
@@ -153,19 +136,16 @@ export class CoverSceneController {
       catch { error = 'cover_brand_reference_unavailable'; }
     }
     if (!sourceFrame) error ??= 'cover_source_unavailable';
-    // A prompt written before prompts were kept whole is not shown as if it were one.
     const written = !!previous?.prompt && previous.promptVersion === 2;
     const prompt = !written ? '' : previous!.identityGuidanceVersion === 3 ? previous!.prompt : replaceLegacyIdentityGuidance(previous!.prompt, context.locale);
     const scene: CoverScene = {
       ...(previous ?? { version: 1 as const, runId: crypto.randomUUID(), headline: [], images: [], history: [], modelId: '' }),
       size: previous?.size || input.size,
-      // An earlier attempt's failure is not the state of the cover being opened now.
       phase: error ? 'failed' : previous?.phase === 'ready' && previous.images.length ? 'ready' : 'prepared',
       prompt, promptVersion: written ? 2 : undefined, identityGuidanceVersion: written ? 3 : undefined,
       sourceFrame, sourceSelection: kept ? previous!.sourceSelection : 'auto',
       brandReferences, error,
     };
-    // Opening writes nothing when there is nothing to write: no edit, no save, for looking at a cover.
     if (!previous || !canonicalEqual(previous, scene)) await this.host.save(scene);
     return coverSceneSummary(coverSceneFromDocument(this.host.document()));
   }
@@ -242,7 +222,6 @@ export class CoverSceneController {
     this.running = this.run(options, signal).finally(() => { this.running = null; });
     return this.running;
   }
-  /** The agent tool completes the same independent workflow, without a confirmation round. */
   async complete(options: CoverGenerateOptions = {}, signal?: AbortSignal) {
     let result = await this.generate(options, signal);
     const deadline = Date.now() + 300_000;
@@ -255,8 +234,6 @@ export class CoverSceneController {
   }
   private async run(options: CoverGenerateOptions, signal?: AbortSignal) {
     if (this.preparing) await this.preparing;
-    // A prompt handed in is the creator's own: the draft is only made ready around it. Without one
-    // (an agent asking for a cover) the prompt is written first.
     await (options.prompt !== undefined ? this.openDraft(options.sourceFrame, signal) : this.prepareDraft({}, signal));
     const document = this.host.document(); const draft = coverSceneFromDocument(document);
     const prompt = options.prompt ?? draft?.prompt ?? '';

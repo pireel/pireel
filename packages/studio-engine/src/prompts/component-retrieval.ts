@@ -1,11 +1,3 @@
-/**
- * Query-time retrieval for Studio Kit schemas.
- *
- * Component definitions may grow without growing every generation prompt: the registry provides
- * compact bilingual index metadata, this module ranks it against the current editing moment, and
- * the prompt assembler receives only the small candidate set. Full script/neighbour context is
- * deliberately excluded from retrieval because it describes the whole video, not this graphic.
- */
 
 import {
   components,
@@ -104,9 +96,6 @@ function retrievalScore(
       score += 20 + Math.min(12, [...termCompact].length);
     }
   }
-  // Summary terms are a low-weight automatic backstop for new English requests. The required
-  // searchTerms remain the high-confidence bilingual contract and prevent single CJK characters
-  // from producing arbitrary candidates.
   const summaryWords = englishWords(definition.summary);
   for (const word of queryWords) if (summaryWords.has(word)) score += 2;
   return score;
@@ -124,8 +113,6 @@ function retrievalQuery(input: ComponentRetrievalInput): string {
     .slice(0, 800);
 }
 
-/** High-confidence structural signals cover short prompts whose nouns are mostly content rather
- * than component names (for example "47%" still strongly implies a metric card). */
 function structuralCandidates(query: string): ComponentId[] {
   const normalized = query.normalize("NFKC").toLocaleLowerCase();
   const out: ComponentId[] = [];
@@ -171,8 +158,6 @@ function structuralCandidates(query: string): ComponentId[] {
   return out;
 }
 
-/** Return at most three component ids. An existing kit block is always retained as the first
- * candidate so a small content edit cannot accidentally lose its current schema. */
 export function retrieveComponentCandidates(
   input: ComponentRetrievalInput,
 ): ComponentId[] {
@@ -186,7 +171,6 @@ export function retrieveComponentCandidates(
   const candidates: ComponentId[] = [];
   const add = (id: string | undefined) => {
     if (!id || !isComponentId(id) || candidates.includes(id)) return;
-    // Keep an existing component editable even if a future preset stops recommending it.
     if (!allowedSet.has(id) && id !== input.current?.component) return;
     candidates.push(id);
   };

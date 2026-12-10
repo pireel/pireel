@@ -54,10 +54,6 @@ function linkedClearTrackIds(
   return trackIds;
 }
 
-/**
- * Removes a frame range atomically. Lift leaves timeline positions intact. Ripple clears
- * the same interval on the anchor and sync-locked lanes, then closes the gap everywhere.
- */
 export function removeEditorRange(document: EditorDocumentV2, options: RemoveEditorRangeOptions): EditorCommandResult {
   const { trackId, startFrame, endFrame, mode } = options;
   const inputIssue = validateEditorDocumentV2(document).find((issue) => issue.severity === 'error');
@@ -135,14 +131,10 @@ export function removeEditorRange(document: EditorDocumentV2, options: RemoveEdi
   if (semantics.managedCaptionSource?.mode === 'clip' && removedClipIds.has(semantics.managedCaptionSource.clipId)) {
     semantics = { ...semantics, managedCaptionSource: { mode: 'auto' } };
   }
-  // The transition lane rides with the ripple; a lift leaves every position where it was.
   const transitions = mode === 'ripple' && document.timeline.transitions?.length
     ? transitionsAfterRangeRemoval(document.timeline.transitions, startFrame, endFrame)
     : document.timeline.transitions;
   const editedDocument = { ...document, timeline: { ...document.timeline, tracks, ...(transitions ? { transitions } : {}) }, semantics };
-  // Overwrite insertion clears the destination interval and then immediately places replacement
-  // clips back on the same lane. Keep that lane alive across the two halves of the transaction;
-  // otherwise a fully-covered non-primary track is pruned here and the insertion has no target.
   const pruned = options.pruneEmptyTracks === false
     ? { document: editedDocument, removedTrackIds: [] }
     : pruneEmptyNonPrimaryTracks(

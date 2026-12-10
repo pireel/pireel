@@ -10,32 +10,23 @@ export interface DocumentAddressedWord extends TranscriptWord {
   assetId: string;
   sentenceIndex: number;
   wordIndex: number;
-  /** Listed with includeCut: the word plays nowhere now (its id still restores it). */
   cut?: true;
 }
 
 export interface DocumentWordQuery {
-  /** A placed clip id (any lane) whose source transcript to list. */
   shotId?: string;
-  /** A transcript-bearing asset id (any lane: narrative footage, visual-lane video, audio-lane narration). */
   assetId?: string;
-  /** A track id: its transcript-bearing clip with the most words picks the asset. */
   trackId?: string;
   sentenceIndexes?: number[];
   fromSec?: number;
   toSec?: number;
   offset?: number;
   limit?: number;
-  /** Also list words that no clip plays any more, marked cut. */
   includeCut?: boolean;
-  /** Keep only the words this accepts, before paging (e.g. where they play on the timeline). */
   where?: (word: DocumentAddressedWord) => boolean;
-  /** List in this order instead of the source's, before paging (e.g. timeline order). */
   orderBy?: (word: DocumentAddressedWord) => number;
 }
 
-/** Whether a transcript carries measured word timing ('measured'), only sentence timing so its
- *  words are estimated by character share ('estimated'), or nothing at all ('none'). */
 export function transcriptWordTiming(segments: readonly AsrSegment[] | undefined): 'measured' | 'estimated' | 'none' {
   if (!segments?.length) return 'none';
   return segments.some((segment) => segment.words?.length) ? 'measured' : 'estimated';
@@ -43,7 +34,6 @@ export function transcriptWordTiming(segments: readonly AsrSegment[] | undefined
 
 type SpeechClip = Extract<EditorDocumentV2['timeline']['tracks'][number]['clips'][number], { kind: 'narrative' | 'media' | 'audio' }>;
 
-/** Every enabled clip (any track) that plays this asset, with its source-second range. */
 function assetSourceRanges(document: EditorDocumentV2, assetId: string): { start: number; end: number }[] {
   const fps = document.canvas.fps;
   const out: { start: number; end: number }[] = [];
@@ -61,12 +51,6 @@ function assetSourceRanges(document: EditorDocumentV2, assetId: string): { start
   return out;
 }
 
-/**
- * What a source still says on the timeline: each transcript row cut down to the words some enabled
- * clip still plays (any lane), with `rows` naming the stored row each one came from. Rows nothing
- * plays are left out. Anything that judges the speech as it now stands (which take is a repeat of
- * which) reads this, never the whole recording, so a take already cut cannot pass for the one kept.
- */
 export function playingTranscript(document: EditorDocumentV2, assetId: string): { segments: AsrSegment[]; rows: number[] } {
   const ranges = assetSourceRanges(document, assetId);
   const plays = (start: number, end: number) => ranges.some((range) => end > range.start + 0.03 && start < range.end - 0.03);
@@ -86,12 +70,6 @@ export function playingTranscript(document: EditorDocumentV2, assetId: string): 
   return { segments, rows };
 }
 
-/**
- * Where a stretch of a source plays on the timeline now, in frames: the one way a spoken word
- * becomes a timeline position, so no placement derives frames from source seconds (they stop
- * matching the timeline at the first cut). The story spine first; undefined when no clip plays the
- * stretch. A cut that runs through it leaves the frames of the part that plays, marked clipped.
- */
 export function sourceSpanFrames(document: EditorDocumentV2): (assetId: string, start: number, end: number) => { frames: [number, number]; clipped: boolean } | undefined {
   type Playing = { assetId: string; sourceInSec: number; sourceOutSec: number; startFrame: number; durationFrames: number };
   const playing = document.timeline.tracks
@@ -100,6 +78,7 @@ export function sourceSpanFrames(document: EditorDocumentV2): (assetId: string, 
     .filter((track) => !track.hidden)
     .flatMap((track) => track.clips.filter((clip) => clip.enabled && 'assetId' in clip && 'sourceInSec' in clip && typeof clip.sourceInSec === 'number' && typeof clip.sourceOutSec === 'number' && clip.sourceOutSec > clip.sourceInSec)) as unknown as Playing[];
   return (assetId, start, end) => {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return undefined;
     const overlapping = playing.filter((clip) => clip.assetId === assetId && end > clip.sourceInSec + 0.03 && start < clip.sourceOutSec - 0.03);
     const clip = overlapping[0];
     if (!clip) return undefined;
@@ -111,12 +90,12 @@ export function sourceSpanFrames(document: EditorDocumentV2): (assetId: string, 
   };
 }
 
-/** Resolve which asset a word query addresses: explicit asset, a track's dominant speech clip, a placed
- *  clip on any lane, or (default) the first primary narrative clip. */
 export function resolveWordQueryAsset(document: EditorDocumentV2, query: Pick<DocumentWordQuery, 'assetId' | 'trackId' | 'shotId'>): { assetId: string } | { error: string } {
   const transcripts = document.semantics.transcripts;
   if (query.assetId) {
-    if (!document.assets[query.assetId] && !transcripts[query.assetId]) return { error: `asset not found: ${query.assetId}` };
+    const hasAsset = Object.prototype.hasOwnProperty.call(document.assets, query.assetId);
+    const hasTranscript = Object.prototype.hasOwnProperty.call(transcripts, query.assetId);
+    if (!hasAsset && !hasTranscript) return { error: `asset not found: ${query.assetId}` };
     return { assetId: query.assetId };
   }
   if (query.trackId) {
@@ -138,9 +117,6 @@ export function resolveWordQueryAsset(document: EditorDocumentV2, query: Pick<Do
     }
     return { error: 'shot not found' };
   }
-  // Default: the speech source the captions follow — among placed, audible, transcript-bearing
-  // clips, the asset with the most surviving words (the narration over muted footage); the first
-  // narrative clip only when nothing placed carries a transcript.
   const spoken = new Map<string, number>();
   for (const track of document.timeline.tracks) {
     if (track.muted) continue;
@@ -201,12 +177,13 @@ export function listDocumentAddressedWords(
   const resolved = resolveWordQueryAsset(document, query);
   if ('error' in resolved) return resolved;
   const { assetId } = resolved;
-  const segments = (document.semantics.transcripts[assetId] ?? []) as AsrSegment[];
+  const segments = (Object.prototype.hasOwnProperty.call(document.semantics.transcripts, assetId)
+    ? document.semantics.transcripts[assetId]
+    : []) as AsrSegment[];
   const ranges = assetSourceRanges(document, assetId);
   const sentenceSet = query.sentenceIndexes?.length ? new Set(query.sentenceIndexes) : null;
   const from = Number.isFinite(query.fromSec) ? query.fromSec! : -Infinity;
   const to = Number.isFinite(query.toSec) ? query.toSec! : Infinity;
-  // A word survives when any placed clip of its asset still plays it (any lane).
   const plays = (word: DocumentAddressedWord) => ranges.some((range) => word.end > range.start + 0.03 && word.start < range.end - 0.03);
   const matching = assetWords(assetId, segments).flatMap((word): DocumentAddressedWord[] => {
     if ((sentenceSet && !sentenceSet.has(word.sentenceIndex)) || word.end <= from || word.start >= to) return [];
@@ -246,7 +223,11 @@ export interface DocumentWordRange {
 
 export function documentWordRanges(words: readonly DocumentAddressedWord[]): DocumentWordRange[] {
   const byAsset = new Map<string, DocumentAddressedWord[]>();
-  for (const word of words) byAsset.set(word.assetId, [...(byAsset.get(word.assetId) ?? []), word]);
+  for (const word of words) {
+    let bucket = byAsset.get(word.assetId);
+    if (!bucket) byAsset.set(word.assetId, bucket = []);
+    bucket.push(word);
+  }
   const result: DocumentWordRange[] = [];
   for (const [assetId, group] of byAsset) {
     let previousWord: DocumentAddressedWord | undefined;

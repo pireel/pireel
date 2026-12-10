@@ -6,14 +6,9 @@ export interface CaptionTranslationRow {
   text: string;
 }
 
-/** One on-screen caption line as the panel and the canvas derive it: which sentence of which
- * source it belongs to, the word range it covers, and where it plays. */
 export interface TranslationLineRow {
-  /** null = the main narration domain; otherwise the inserted clip's runtime src. */
   src: string | null;
-  /** Transcript owner when the row comes from the document (audio-lane narration has no src). */
   assetId?: string;
-  /** Sentence index within its source's transcript. */
   index: number;
   w0: number;
   w1: number;
@@ -21,14 +16,6 @@ export interface TranslationLineRow {
   editedStart: number;
 }
 
-/**
- * One row sent to the translator: a stretch of one sentence as it plays uninterrupted — its
- * consecutive on-screen lines joined. A sentence the edit split apart (other speech plays in
- * between) becomes one row per stretch, so the translator reads exactly what the viewer hears.
- * `range` (the stretch's source word span) is set only for such split sentences; an unsplit
- * sentence is written as the whole-sentence translation. How a translation spreads over its lines
- * is the caption layout's job at render time, so a re-layout never invalidates it.
- */
 export interface TranslationUnit {
   src: string | null;
   assetId?: string;
@@ -62,9 +49,6 @@ export function sentenceTranslationUnits(rows: readonly TranslationLineRow[]): T
   }));
 }
 
-/** Sentence translations to write, grouped by source, plus the sentences that came back without one
- * (shown as untranslated and reported, never blocking the rest). Rows with an unknown or repeated
- * id are ignored. */
 export interface CaptionTranslationWrites {
   writes: { src: string | null; assetId?: string; items: CaptionTranslationItem[] }[];
   missing: TranslationUnit[];

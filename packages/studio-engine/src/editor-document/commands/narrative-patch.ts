@@ -1,11 +1,7 @@
-import {
-  SHOT_TREATMENTS,
-  patchShotAudio,
-  patchShotFraming,
-  shotFilterCss,
-  treatmentVacancyBox,
-  type VideoShot,
-} from '../../composition-core';
+import { normalizeColor } from '../../color-grade';
+import { pictureEffectsProblem } from '../../picture-effects';
+import { patchShotAudio, type VideoShot } from '../../composition-core';
+import { normalizePlacement, normalizePlacementKeys, vacancyBox } from '../../placement';
 import type {
   EditorDocumentV2,
   EditorTrack,
@@ -21,7 +17,6 @@ import {
   type NarrativeClipPatchUpdate,
 } from './types';
 
-const TREATMENTS = new Set(SHOT_TREATMENTS.map((item) => item.id));
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 function narrativeShot(clip: NarrativeTimelineClip): VideoShot {
@@ -30,47 +25,32 @@ function narrativeShot(clip: NarrativeTimelineClip): VideoShot {
     srcStart: clip.sourceInSec,
     srcEnd: clip.sourceOutSec,
     ...clip.properties,
-    ...(clip.mediaFraming ? { mediaFraming: clip.mediaFraming } : {}),
   };
 }
 
 function narrativeProperties(shot: VideoShot): NarrativeTimelineClip['properties'] {
-  const { id: _id, srcStart: _sourceIn, srcEnd: _sourceOut, src: _src, srcSig: _srcSig, mediaFraming: _mediaFraming, ...properties } = shot;
+  const { id: _id, srcStart: _sourceIn, srcEnd: _sourceOut, src: _src, srcSig: _srcSig, box: _box, crop: _crop, radius: _radius, placementKeys: _keys, ...properties } = shot;
   return properties;
 }
 
 function validatePatch(patch: NarrativeClipPatch): string | null {
-  if (!('properties' in patch) && !('framing' in patch) && !('partnerBlockId' in patch) && !('filter' in patch) && !('audio' in patch)) return 'Narrative patch is empty.';
+  if (!('properties' in patch) && !('placement' in patch) && !('placementKeys' in patch) && !('partnerBlockId' in patch) && !('filter' in patch) && !('audio' in patch)) return 'Narrative patch is empty.';
   if ('properties' in patch) {
     if (!patch.properties || typeof patch.properties !== 'object' || Array.isArray(patch.properties)) return 'properties must be an object.';
     if (!Object.keys(patch.properties).length) return 'Narrative properties patch is empty.';
-    if (patch.properties.treatment != null && !TREATMENTS.has(patch.properties.treatment)) return `Invalid shot treatment: ${patch.properties.treatment}`;
   }
-  if ('framing' in patch) {
-    if (!patch.framing || typeof patch.framing !== 'object' || Array.isArray(patch.framing)) return 'framing must be an object.';
-    const framing = patch.framing;
-    if (!Object.keys(framing).length) return 'Shot framing patch is empty.';
-    if (framing.treatment != null && !TREATMENTS.has(framing.treatment)) return `Invalid shot treatment: ${framing.treatment}`;
-    if (framing.coordinateSpace != null && framing.coordinateSpace !== 'source-normalized') return `Invalid framing coordinate space: ${framing.coordinateSpace}`;
-    if (framing.resetPrecision != null && typeof framing.resetPrecision !== 'boolean') return 'resetPrecision must be a boolean.';
-    for (const key of ['size', 'crop', 'scale', 'anchorX', 'anchorY'] as const) {
-      if (framing[key] != null && !finite(framing[key])) return `${key} must be a finite number.`;
-    }
-    const treatment = framing.treatment;
-    if ((framing.scale != null || framing.anchorX != null || framing.anchorY != null)
-      && treatment != null && treatment !== 'full' && treatment !== 'punch-in') {
-      return 'Precise framing is valid only for full or punch-in treatment.';
-    }
-  }
+  if ('placement' in patch && (!patch.placement || typeof patch.placement !== 'object' || Array.isArray(patch.placement))) return 'placement must be an object.';
   if ('partnerBlockId' in patch && patch.partnerBlockId != null
     && (typeof patch.partnerBlockId !== 'string' || !patch.partnerBlockId.trim())) {
     return 'partnerBlockId must be a non-empty string or null.';
   }
   if ('filter' in patch && patch.filter != null) {
     if (typeof patch.filter !== 'object' || Array.isArray(patch.filter)) return 'filter must be an object or null.';
-    for (const key of ['brightness', 'contrast', 'saturate'] as const) {
+    for (const key of ['brightness', 'contrast', 'saturate', 'exposure', 'temperature', 'tint', 'lutMix'] as const) {
       if (patch.filter[key] != null && !finite(patch.filter[key])) return `${key} must be a finite number.`;
     }
+    const effects = pictureEffectsProblem(patch.filter.effects);
+    if (effects) return `${effects}.`;
   }
   if ('audio' in patch) {
     if (!patch.audio || typeof patch.audio !== 'object' || Array.isArray(patch.audio)) return 'audio must be an object.';
@@ -91,23 +71,27 @@ function patchedNarrativeClip(clip: NarrativeTimelineClip, patch: NarrativeClipP
     }
   }
   let shot = narrativeShot({ ...clip, properties });
-  if (patch.framing) shot = patchShotFraming(shot, patch.framing);
   if ('partnerBlockId' in patch) {
     if (patch.partnerBlockId == null) delete shot.partnerBlockId;
     else shot.partnerBlockId = patch.partnerBlockId;
   }
   if ('filter' in patch) {
     const { filter: _filter, ...withoutFilter } = shot;
-    shot = patch.filter && shotFilterCss(patch.filter) !== 'none'
-      ? { ...withoutFilter, filter: patch.filter }
-      : withoutFilter as VideoShot;
+    const color = normalizeColor(patch.filter);
+    shot = color ? { ...withoutFilter, filter: color } : withoutFilter as VideoShot;
   }
   if (patch.audio) shot = patchShotAudio(shot, patch.audio);
-  return {
-    ...clip,
-    ...(shot.mediaFraming ? { mediaFraming: shot.mediaFraming } : { mediaFraming: undefined }),
-    properties: narrativeProperties(shot),
-  };
+  let next: NarrativeTimelineClip = { ...clip, properties: narrativeProperties(shot) };
+  if (patch.placement) {
+    const { box: _box, crop: _crop, radius: _radius, ...rest } = next;
+    next = { ...rest, ...normalizePlacement(patch.placement) };
+  }
+  if ('placementKeys' in patch) {
+    const keys = normalizePlacementKeys(patch.placementKeys ?? [], clip.durationFrames);
+    const { keyframes: _keyframes, ...rest } = next;
+    next = keys.length ? { ...rest, keyframes: { placement: keys } } : rest;
+  }
+  return next;
 }
 
 interface ResolvedUpdate {
@@ -119,7 +103,7 @@ interface ResolvedUpdate {
 
 function patchPartnerBlock(clip: TimelineClip, narrative: NarrativeTimelineClip): TimelineClip {
   if (clip.kind !== 'graphic' && clip.kind !== 'caption') return clip;
-  const vacancy = treatmentVacancyBox(narrative.properties.treatment, narrative.properties.treatSize);
+  const vacancy = vacancyBox(narrative.box);
   if (!vacancy) return clip;
   return {
     ...clip,
@@ -129,7 +113,6 @@ function patchPartnerBlock(clip: TimelineClip, narrative: NarrativeTimelineClip)
   };
 }
 
-/** Applies normalized visual/audio property edits without exposing timeline geometry or asset identity. */
 export function patchNarrativeClips(
   document: EditorDocumentV2,
   updates: readonly NarrativeClipPatchUpdate[],
@@ -170,20 +153,15 @@ export function patchNarrativeClips(
       }
     }
     const next = patchedNarrativeClip(found.clip, update.patch);
-    const resolvedTreatment = next.properties.treatment;
-    if ((update.patch.framing?.scale != null || update.patch.framing?.anchorX != null || update.patch.framing?.anchorY != null)
-      && resolvedTreatment !== 'full' && resolvedTreatment !== 'punch-in') {
-      return commandFailure(document, 'invalid-command', 'Precise framing is valid only for full or punch-in treatment.', { path: `updates[${index}].patch.framing` });
-    }
     resolved.push({ track: found.track, clip: found.clip, next, patch: update.patch });
   }
 
   const partnerNarrative = new Map<string, NarrativeTimelineClip>();
   for (const update of resolved) {
-    const partnerId = update.patch.framing || 'partnerBlockId' in update.patch
+    const partnerId = update.patch.placement || 'partnerBlockId' in update.patch
       ? update.next.properties.partnerBlockId
       : undefined;
-    if (partnerId && treatmentVacancyBox(update.next.properties.treatment, update.next.properties.treatSize)) {
+    if (partnerId && vacancyBox(update.next.box)) {
       partnerNarrative.set(partnerId, update.next);
     }
   }

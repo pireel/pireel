@@ -1,13 +1,6 @@
-/**
- * Frames a tool captures for the agent go to the user's content-addressed cloud media space, and
- * the receipt carries the object key instead of the picture. A chat thread then stays small (the
- * browser re-sends the whole history on every model round), the host reads the bytes only when it
- * builds a prompt or answers an MCP client, and identical frames dedupe to one object. Without a
- * reachable store (the zero-backend shell, an offline session) the frame stays inline as base64.
- */
 
 import type { ToolFrameImage } from '@pireel/studio-engine/prompts';
-import { cloudBackupMedia } from '@pireel/studio-ui/cloud-media';
+import { sendToAccount } from '@pireel/studio-ui/cloud-media';
 import { durableFileSig } from '@pireel/studio-ui/media-ai';
 
 function decodeDataUrl(dataUrl: string): { bytes: Uint8Array; mimeType: string; base64: string } | null {
@@ -26,7 +19,17 @@ function decodeDataUrl(dataUrl: string): { bytes: Uint8Array; mimeType: string; 
   }
 }
 
-/** Store one captured frame and describe it for a receipt; falls back to the inline picture. */
+let inlineDepth = 0;
+
+export async function withInlineToolFrames<T>(run: () => Promise<T>): Promise<T> {
+  inlineDepth += 1;
+  try {
+    return await run();
+  } finally {
+    inlineDepth -= 1;
+  }
+}
+
 export async function cloudToolFrame(
   dataUrl: string,
   size?: { width?: number; height?: number },
@@ -39,11 +42,11 @@ export async function cloudToolFrame(
   };
   if (!decoded) return { mimeType: 'image/jpeg', data: dataUrl.slice(dataUrl.indexOf(',') + 1), ...dims };
   const inline: ToolFrameImage = { mimeType: decoded.mimeType, data: decoded.base64, ...dims };
-  if (typeof fetch !== 'function') return inline;
+  if (typeof fetch !== 'function' || inlineDepth > 0) return inline;
   try {
     const file = new File([decoded.bytes as BlobPart], 'frame.jpg', { type: decoded.mimeType });
     const sig = await durableFileSig(file);
-    const stored = await cloudBackupMedia(file, sig, options);
+    const stored = await sendToAccount(file, sig, options);
     return stored ? { mimeType: decoded.mimeType, key: stored.key, ...dims } : inline;
   } catch {
     return inline;

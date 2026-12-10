@@ -1,4 +1,3 @@
-/** Shared parsing/summary for the mask_words tool (browser runner + offline executor). */
 import type { DocumentAddressedWord } from './editor-document/transcript-address';
 import { DEFAULT_MASK_TEXT, type WordMaskPatch } from './word-masks';
 
@@ -18,7 +17,6 @@ export function parseMaskWordsInput(input: Record<string, unknown>): { ids: stri
     else if (typeof input.caption === 'string') patch.text = input.caption.trim() || DEFAULT_MASK_TEXT;
     else return { error: "caption must be a string or 'original'" };
   }
-  // The product's default replacement is the censor beep (what "消音 / bleep" means in the studio UI).
   if (patch.audio === undefined && patch.text === undefined) patch.audio = 'beep';
   return { ids, patch };
 }

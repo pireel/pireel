@@ -1,18 +1,3 @@
-/**
- * 口播剪辑判断评测的纯打分层(fixture + 区间打分,零 LLM 依赖)。
- *
- * 评测对象是 AROLL_GUIDE 的「判断力」:给模型一份带缺陷的转写(口癖/重录/假起头/
- * 录制头尾滚),让它只输出要删除的源秒区间,拿金标打分。live 跑分器(烧模型,
- * STUDIO_EVAL 门控,见私仓 cleanup.live.test.ts)负责真正调模型;这里只有可免费
- * 回归的部分:fixture 语料 + 打分数学,钉在单测里,改 AROLL_GUIDE 有地可踩。
- *
- * 金标口径:
- * - mustCut:必须删的区间(录制杂物/失败重录/假起头)。覆盖率 ≥0.7 记命中 → recall。
- * - optionalCut:删不删都不罚(可有可无的口癖)。
- * - mustKeep:必须活下来的区间(真实 CTA/强调重复/承接连接词/正片内容);
- *   与剪切区间重叠超过容差秒数即 violation——这是硬错误,不是扣分。
- * - precision:落在 mustCut∪optionalCut(外扩容差)之外的剪切秒数视为过删。
- */
 
 export interface CleanupRow {
   start: number;
@@ -23,7 +8,6 @@ export interface CleanupRow {
 export interface GoldSpan {
   from: number;
   to: number;
-  /** 这段为什么必须删/必须留——violation 报错与 fixture 自文档用 */
   why: string;
 }
 
@@ -41,13 +25,10 @@ export interface CutRange {
 }
 
 export interface CleanupScore {
-  /** mustCut 命中数 / 总数(命中 = 覆盖率 ≥0.7) */
   recall: number;
   junkHit: number;
   junkTotal: number;
-  /** 1 − 过删秒数/总剪切秒数(没剪 = 1) */
   precision: number;
-  /** mustKeep 被剪(超容差)的硬错误,携带 why */
   violations: string[];
   cutSeconds: number;
   totalSeconds: number;
@@ -69,7 +50,6 @@ const clampMerge = (ranges: CutRange[], max: number): CutRange[] => {
 
 const overlapSec = (a: CutRange, b: CutRange): number => Math.max(0, Math.min(a.to, b.to) - Math.max(a.from, b.from));
 
-/** 给模型出的转写文本(与 get_transcript 的 MAIN NARRATION 行格式一致,行号从 0)。 */
 export function fixtureTranscript(fx: CleanupFixture): string {
   const rd = (x: number) => Math.round(x * 10) / 10;
   return fx.rows.map((s, i) => `  ${i}. [${rd(s.start)}–${rd(s.end)}s] ${s.text}`).join('\n');
@@ -86,7 +66,6 @@ export function scoreCleanup(fx: CleanupFixture, ranges: CutRange[], tol = 0.25)
     if (covered / (g.to - g.from) >= 0.7) junkHit++;
   }
 
-  // 过删 = 剪切秒数里落在「允许区(mustCut ∪ optionalCut,边界外扩 tol)」之外的部分
   const allowed = clampMerge(
     [...fx.mustCut, ...(fx.optionalCut ?? [])].map((g) => ({ from: g.from - tol, to: g.to + tol })),
     total,
@@ -95,8 +74,6 @@ export function scoreCleanup(fx: CleanupFixture, ranges: CutRange[], tol = 0.25)
   for (const r of cuts) for (const a of allowed) allowedCut += overlapSec(r, a);
   const overCut = Math.max(0, cutSeconds - allowedCut);
 
-  // 容差按「单次剪切」算,不求和:保护区两端各被相邻金标剪切多咬 0.2s 是边界噪声,
-  // 只有某一刀真切进保护区超过 tol 才算 violation
   const violations: string[] = [];
   for (const k of fx.mustKeep) {
     const worst = cuts.reduce((a, r) => Math.max(a, overlapSec(r, k)), 0);
@@ -114,7 +91,6 @@ export function scoreCleanup(fx: CleanupFixture, ranges: CutRange[], tol = 0.25)
   };
 }
 
-/* ============================ Fixtures(合成语料,覆盖 AROLL_GUIDE 各规则) ============================ */
 
 export const CLEANUP_FIXTURES: CleanupFixture[] = [
   {
@@ -201,8 +177,6 @@ export const CLEANUP_FIXTURES: CleanupFixture[] = [
       { start: 9.0, end: 10.5, text: '你猜转化率翻了几倍?' },
       { start: 11.8, end: 14.0, text: '三倍。就是这么夸张。' },
     ],
-    // 2.5s 的句间 dead air:金标核心区=按 keepGapSec 0.35 收紧后的区间;整个 gap 进 optionalCut,
-    // 所以不用余量直接剪满也不罚 precision——余量的正确性由 tightenCutRanges 的单测钉,不靠 LLM 评测分辨
     mustCut: [{ from: 3.2, to: 5.3, why: '句间 2.5s dead air(收紧后的核心区)' }],
     optionalCut: [{ from: 3.0, to: 5.5 }],
     mustKeep: [

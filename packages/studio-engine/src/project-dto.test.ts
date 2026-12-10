@@ -153,8 +153,6 @@ describe('save wire', () => {
       context: sanitizeProjectContext(null), coverThumb: 'studio-covers/u1/p1-abc.jpg',
       title: 'Hydrated project', videoSig: current.videoSig, videoDurationSec: current.videoDurationSec,
     });
-    // Covers travel as bytes through saveCover; an absent field must neither clear the
-    // server's cover key nor register as a changed section (fake no-op PUT churns versions).
     expect(buildSaveWire(current, 7, acked)).toBeNull();
   });
 
@@ -276,7 +274,7 @@ describe('applying a save to the stored row', () => {
     const primary = stored.timeline.tracks.find((track) => track.id === stored.semantics.primaryNarrativeTrackId)!;
     const clip = (id: string, startFrame: number, transIn?: { prevId: string; effect: 'fade'; durationSec: number }) => ({
       id, kind: 'narrative' as const, assetId: 'video', startFrame, durationFrames: 90, enabled: true,
-      sourceInSec: startFrame / 30, sourceOutSec: startFrame / 30 + 3, properties: { treatment: 'full' as const, ...(transIn ? { transIn } : {}) },
+      sourceInSec: startFrame / 30, sourceOutSec: startFrame / 30 + 3, properties: { ...(transIn ? { transIn } : {}) },
     });
     primary.clips = [clip('a', 0), clip('b', 90, { prevId: 'a', effect: 'fade', durationSec: 1 })];
     const row = { ...existing(), document: stored, appliedTransactionIds: [] };
@@ -285,7 +283,7 @@ describe('applying a save to the stored row', () => {
     expect(applied.applied).toEqual(['tx_0000000000000009']);
     expect(applied.document.timeline.transitions).toEqual([]);
     const b = applied.document.timeline.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === 'b') as { properties: Record<string, unknown> };
-    expect(b.properties.transIn).toBeUndefined(); // the old field is gone for good, so it cannot come back
+    expect(b.properties.transIn).toBeUndefined();
   });
 
   it('replays transactions onto the stored document and remembers their ids', () => {
@@ -308,7 +306,6 @@ describe('applying a save to the stored row', () => {
   });
 
   it('acknowledges a transaction that rebuilt an identical document without counting it as a change', () => {
-    // A stored row is already in committed (normalized) form; the fixture is normalized the same way.
     const row = { ...existing(), document: normalizeCommittedDocument(document()), appliedTransactionIds: [] };
     const relay: DocumentTransaction = { id: 'tx_0000000000relay', origin: 'system', ops: [{ op: 'document.foldMetadata', input: {} }] };
     const applied = applyProjectSave(row, sanitizeSavePayload({ documentSchemaVersion: 2, transactions: [relay] })!, ctx)!;

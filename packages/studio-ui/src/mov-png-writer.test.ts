@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { writeMovPng } from './mov-png-writer';
 
-/** Top-level and nested QuickTime boxes as [type, offset, size]. */
 function boxes(data: Uint8Array, from = 0, to = data.length): Array<[string, number, number]> {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const out: Array<[string, number, number]> = [];
@@ -28,7 +27,6 @@ describe('writeMovPng', () => {
     expect(view.getUint32(stco + 16)).toBe(mdatAt + 8);
     const stsz = text.indexOf('stsz') - 4;
     expect([view.getUint32(stsz + 16), view.getUint32(stsz + 20), view.getUint32(stsz + 24), view.getUint32(stsz + 28)]).toEqual([3, 3, 2, 1]);
-    // 30 fps: timescale 3000, 100 ticks a frame, three frames.
     const mvhd = text.indexOf('mvhd') - 4;
     expect([view.getUint32(mvhd + 20), view.getUint32(mvhd + 24)]).toEqual([3000, 300]);
     expect(() => writeMovPng([], { width: 2, height: 2, fps: 30 })).toThrow();

@@ -1,14 +1,8 @@
 'use client';
 
-/**
- * Composer mode switch — the leading control of the input toolbar, built like the Skill picker:
- * one icon button, one popover list. Chat is the default; the generation modes (image / video /
- * audio / graphic) reshape the composer (placeholder, parameters, template chips) but every mode
- * still submits to the same agent: a mode is an intent the message carries, not a second UI.
- */
 
 import { useRef, type RefObject } from 'react';
-import { Check, Image as ImageIcon, Music, Shapes, Sparkles, Video } from 'lucide-react';
+import { Check, ChevronDown, Image as ImageIcon, Mic, Music, Sparkles, Video } from 'lucide-react';
 import { TriggerPopover, type TriggerPopoverHandle } from '@pireel/ui/trigger-popover';
 import { t } from '@pireel/studio-ui/i18n';
 import type { ChatMode } from '@pireel/studio-ui/chat-generation-intent';
@@ -23,33 +17,35 @@ const MODE_ICON = {
   chat: Sparkles,
   image: ImageIcon,
   video: Video,
-  audio: Music,
-  element: Shapes,
+  speech: Mic,
+  music: Music,
 } as const;
 
+const MODE_LABEL: Record<ChatMode, string> = {
+  chat: 'chatGen.modeChat',
+  image: 'chatGen.intentImage',
+  video: 'chatGen.intentVideo',
+  speech: 'chatGen.intentSpeech',
+  music: 'chatGen.intentMusic',
+};
+
+const MODE_SUMMARY: Record<ChatMode, string> = {
+  chat: 'chatGen.modeChatSummary',
+  image: 'chatGen.modeImageSummary',
+  video: 'chatGen.modeVideoSummary',
+  speech: 'chatGen.modeSpeechSummary',
+  music: 'chatGen.modeMusicSummary',
+};
+
+const MODES: readonly ChatMode[] = ['chat', 'image', 'video', 'speech', 'music'];
+
 export function chatModeLabel(mode: ChatMode): string {
-  return t(
-    mode === 'chat' ? 'chatGen.modeChat'
-      : mode === 'image' ? 'chatGen.intentImage'
-        : mode === 'video' ? 'chatGen.intentVideo'
-          : mode === 'audio' ? 'chatGen.intentAudio'
-            : 'chatGen.intentElement',
-  );
+  return t(MODE_LABEL[mode]);
 }
 
 export function ChatModePicker({ editorRef, mode, disabled, onChange }: { editorRef: RefObject<HTMLElement | null>; mode: ChatMode; disabled?: boolean; onChange: (mode: ChatMode) => void }) {
   const popoverRef = useRef<TriggerPopoverHandle>(null);
-  const options: ModeOption[] = (['chat', 'image', 'video', 'audio', 'element'] as ChatMode[]).map((id) => ({
-    id,
-    label: chatModeLabel(id),
-    summary: t(
-      id === 'chat' ? 'chatGen.modeChatSummary'
-        : id === 'image' ? 'chatGen.modeImageSummary'
-          : id === 'video' ? 'chatGen.modeVideoSummary'
-            : id === 'audio' ? 'chatGen.modeAudioSummary'
-              : 'chatGen.modeElementSummary',
-    ),
-  }));
+  const options: ModeOption[] = MODES.map((id) => ({ id, label: chatModeLabel(id), summary: t(MODE_SUMMARY[id]) }));
   const Icon = MODE_ICON[mode];
   const generating = mode !== 'chat';
 
@@ -61,12 +57,14 @@ export function ChatModePicker({ editorRef, mode, disabled, onChange }: { editor
         onClick={(event) => popoverRef.current?.open(event.currentTarget)}
         title={t('chatGen.modeCurrent', { title: chatModeLabel(mode) })}
         aria-label={t('chatGen.modeCurrent', { title: chatModeLabel(mode) })}
-        className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-30 ${
-          generating ? 'bg-accent/12 text-ink hover:bg-accent/20' : 'text-ink-3 hover:bg-line hover:text-ink'
+        data-chat-mode={mode}
+        className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-30 ${
+          generating ? 'bg-accent/14 text-ink hover:bg-accent/22' : 'text-ink-2 hover:bg-panel-2 hover:text-ink'
         }`}
       >
-        <Icon className="h-3.5 w-3.5" strokeWidth={2.2} />
-        {generating ? <span className="truncate">{chatModeLabel(mode)}</span> : null}
+        <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={2.1} />
+        <span>{chatModeLabel(mode)}</span>
+        <ChevronDown className="h-3 w-3 shrink-0 opacity-60" strokeWidth={2} />
       </button>
 
       <TriggerPopover<ModeOption>
@@ -87,6 +85,7 @@ export function ChatModePicker({ editorRef, mode, disabled, onChange }: { editor
             <button
               type="button"
               data-active={active || undefined}
+              data-chat-mode-option={item.id}
               onMouseEnter={setActive}
               onMouseDown={(event) => event.preventDefault()}
               onClick={pick}

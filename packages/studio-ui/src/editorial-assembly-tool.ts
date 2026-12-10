@@ -1,18 +1,14 @@
-import { canonicalReviewedAssetId } from './editorial-review-store';
+const ID_PREFIX_MIN = 'local_'.length + 8;
 
-/** Reviewed-source identity for montage picks: a model sometimes mangles a long asset id, so a pick
- *  naming a unique near-miss of one reviewed source (a long shared prefix) is that source. */
-const REVIEWED_ID_PREFIX_MIN = 'local_'.length + 8;
-
-export function healReviewedSourceId(raw: string, sourceIds: ReadonlySet<string>): string | null {
-  const canonical = canonicalReviewedAssetId(raw);
+export function healAssetId(raw: string, assetIds: ReadonlySet<string>): string | null {
+  const canonical = raw.trim().replace(/^@/, '').replace(/^local:/, '');
   if (!canonical) return null;
-  if (sourceIds.has(canonical)) return canonical;
-  if (canonical.length < REVIEWED_ID_PREFIX_MIN) return null;
+  if (assetIds.has(canonical)) return canonical;
+  if (canonical.length < ID_PREFIX_MIN) return null;
   let best: string | null = null;
   let bestLength = 0;
   let ambiguous = false;
-  for (const id of sourceIds) {
+  for (const id of assetIds) {
     let length = 0;
     while (length < canonical.length && length < id.length && canonical[length] === id[length]) length += 1;
     if (length > bestLength) {
@@ -23,5 +19,5 @@ export function healReviewedSourceId(raw: string, sourceIds: ReadonlySet<string>
       ambiguous = true;
     }
   }
-  return !ambiguous && bestLength >= REVIEWED_ID_PREFIX_MIN ? best : null;
+  return !ambiguous && bestLength >= ID_PREFIX_MIN ? best : null;
 }

@@ -1,11 +1,5 @@
 import type { GenTemplate } from '@pireel/studio-ui/gen-templates/types';
 
-/**
- * The first 24 official Seedance 2.5 showcase cases curated by EvoLink.
- * Preview clips are re-hosted on our R2; prompts are rewritten as reusable Remix briefs
- * and localized instead of copying the showcase page verbatim.
- * Source: https://evolink.ai/zh/seedance-2-5-prompts
- */
 const PREVIEW_PREFIX = 'studio/gen-templates/video';
 
 const videoTemplate = (

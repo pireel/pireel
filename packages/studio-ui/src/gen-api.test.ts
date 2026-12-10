@@ -24,8 +24,6 @@ describe('generation space resolution', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('reads history without creating a space, and stays quiet when there is none', async () => {
-    // A project that was never saved to the cloud has no space and no history. Three panels ask
-    // on every open, so asking must not POST (which answers 404 for that project) to find out.
     const fetchMock = vi.fn(async () => Response.json({ ok: true, space: null }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -43,7 +41,6 @@ describe('generation space resolution', () => {
 
     expect(await getStudioSpaceId('p1')).toBe('studio_u1_p1');
     expect(fetchMock.mock.calls[0]).toEqual(['/api/studio/projects/p1/gen-space', { method: 'POST' }]);
-    // The cached id serves both paths; neither asks the server again.
     expect(await resolveStudioSpaceId('p1')).toBe('studio_u1_p1');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -62,7 +59,6 @@ it('tells a failed generation in words the user can act on, keeping the raw fail
   expect(generationFailureMessage('fetch failed')).toBe(t('common.generationFailedRetry'));
   expect(generationFailureMessage(undefined)).toBe(t('common.generationFailedRetry'));
   expect(genJobFromCreation({ id: 'c', status: 'failed', error: 'task_timeout_30min', prompt: 'p' } as never).error).toBe('task_timeout_30min');
-  // A start refused with an error code reads as a failed request, not as the code.
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'creation_failed', id: 'x' }), { status: 500 })));
   const started = await startSpaceGeneration('space', 'image-gen', { prompt: 'p' });
   expect(started).toMatchObject({ ok: false, kind: 'error' });

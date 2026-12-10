@@ -1,22 +1,12 @@
-/**
- * Final Cut Pro 7 XML (xmeml version 4): the interchange Premiere Pro and DaVinci Resolve import.
- *
- * Conventions follow Premiere's own exports: clipitem in/out are source frames and start/end
- * timeline frames, both at the sequence rate; a video clip and its sound are joined with <link>;
- * volume is the Audio Levels filter (linear gain, 1 = 0 dB); speed is the Time Remap filter;
- * dissolves and audio fades are transitionitems. Placement is the Basic Motion filter: scale in
- * percent of the native size, centre as an offset from the frame centre in fractions of the frame.
- */
 
 import type { NleClip, NleMedia, NleTimeline, NleTrack } from './timeline';
 import { fileUrl, secondsToFrames, timebaseOf, xmlText } from './xml';
 
 export interface XmemlOptions {
-  /** File URL of the unpacked package folder, ending with "/" (file:///Users/Shared/Pireel/name/). */
   rootUrl: string;
 }
 
-const MAX_LEVEL = 3.98109; // +12 dB, the top of the Audio Levels range
+const MAX_LEVEL = 3.98109;
 
 export function toXmeml(timeline: NleTimeline, options: XmemlOptions): string {
   const { fps, width: W, height: H } = timeline;
@@ -28,7 +18,6 @@ export function toXmeml(timeline: NleTimeline, options: XmemlOptions): string {
   timeline.media.forEach((entry, index) => fileIds.set(entry.key, `file-${index + 1}`));
   const masterIds = new Map(timeline.media.map((entry, index) => [entry.key, `masterclip-${index + 1}`]));
 
-  // Stills have no length of their own: give each image file the longest span it is used for.
   const imageFrames = new Map<string, number>();
   for (const track of timeline.videoTracks) {
     for (const clip of track.clips) {
@@ -52,7 +41,6 @@ export function toXmeml(timeline: NleTimeline, options: XmemlOptions): string {
     return `<file id="${id}"><name>${xmlText(entry.path.split('/').pop() ?? entry.name)}</name><pathurl>${xmlText(fileUrl(options.rootUrl, entry.path))}</pathurl>${rate}<duration>${fileFrames(entry)}</duration><media>${video}${audio}</media></file>`;
   };
 
-  // Item ids and positions first: links name their partner's track and index.
   const itemId = new Map<string, string>();
   const position = new Map<string, { type: 'video' | 'audio'; track: number; index: number }>();
   let counter = 0;
@@ -93,7 +81,6 @@ export function toXmeml(timeline: NleTimeline, options: XmemlOptions): string {
     return items;
   }
 
-  // Dissolves sit between their two clips on the main video track.
   const videoLayouts = layout(timeline.videoTracks, 'video');
   const audioLayouts = layout(timeline.audioTracks, 'audio');
   const mainItems = videoLayouts[0] ?? [];
@@ -103,7 +90,6 @@ export function toXmeml(timeline: NleTimeline, options: XmemlOptions): string {
     const half = transition.durationFrames / 2;
     mainItems.splice(at + 1, 0, { kind: 'transition', startFrame: transition.cutFrame - half, endFrame: transition.cutFrame + half, alignment: 'center', audio: false });
   }
-  // Re-index the main track now that dissolves sit between its clips.
   let mainIndex = 0;
   for (const item of mainItems) {
     mainIndex += 1;

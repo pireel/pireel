@@ -13,7 +13,7 @@ function narrative(id: string, startFrame: number, durationFrames: number, sourc
     durationFrames,
     sourceInSec,
     sourceOutSec,
-    properties: { treatment: 'full' },
+    properties: {},
     enabled: true,
   };
 }
@@ -85,8 +85,6 @@ describe('clip.retime', () => {
     expect(result.document.timeline.tracks[0]!.clips.map((clip) => [clip.id, clip.startFrame, clip.durationFrames])).toEqual([
       ['first', 0, 60], ['second', 60, 60],
     ]);
-    // The narration lost the same two seconds the picture lost, at the same place: two pieces that
-    // meet at frame 60 instead of one piece running under the shot that moved up.
     const pieces = result.document.timeline.tracks[1]!.clips as AudioTimelineClip[];
     expect(pieces.map((clip) => [clip.startFrame, clip.startFrame + clip.durationFrames, clip.sourceInSec, clip.sourceOutSec])).toEqual([
       [0, 60, 0, 2], [60, 120, 4, 6],

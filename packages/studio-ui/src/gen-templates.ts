@@ -1,21 +1,3 @@
-/**
- * The gen panel's "Template" library: curated ready-to-reuse prompts. Card body previews;
- * the explicit Remix action drops a localized prompt into the generator.
- *
- * - Image templates: pulled from the open-source leaderboard nanobanana-trending-prompts
- *   (jau123/nanobanana-trending-prompts), taking several high-scorers per common creator
- *   scenario (poster/graphic/illustration-3D/product-brand/photography/food). Preview images
- *   are re-hosted on our R2 (key studio/gen-templates/<id>.jpg, bare key), all shown via imageThumb, no external links.
- * - Video templates: a self-authored batch of talking-head B-roll / camera-move / cutaway /
- *   mood prompts (no ready leaderboard for video sources). If there's a finished preview clip,
- *   fill video (bare R2 key, card loops a small video); otherwise fall back to a title placeholder card.
- * - Component templates: finished bundled overlay components with live previews.
- * - Audio templates are an optional StudioShell slot. The OSS catalog stays empty; a host may
- *   inject playable licensed tracks and its own semantic Remix behavior.
- *
- * Panel logic: nothing generated yet → show templates directly; once the user has their own
- * output → show two tabs ("Mine / Templates") at the top.
- */
 
 import type { GenTemplate } from '@pireel/studio-ui/gen-templates/types';
 import { POSTER_TEMPLATES } from '@pireel/studio-ui/gen-templates/poster';
@@ -50,7 +32,6 @@ export const TEMPLATE_CATEGORY_ZH: Record<string, string> = {
 export const zhCategory = (c: string): string => TEMPLATE_CATEGORY_ZH[c] ?? c;
 
 
-/** Image templates (one file per category under gen-templates/, concatenated in display order). */
 export const IMAGE_TEMPLATES: GenTemplate[] = [
   ...POSTER_TEMPLATES,
   ...UI_GRAPHIC_TEMPLATES,

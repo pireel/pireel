@@ -1,30 +1,46 @@
 import { type LocalAssetIndexEntry } from '@pireel/studio-engine/project-dto';
 
-/** One item that can be inserted into the Studio composer through the @ picker. */
 export interface StudioElementRef {
   id: string;
   label: string;
-  /** caption / title / stat / list / transition / custom / shot / video / image / audio */
   kind: string;
   isShot: boolean;
-  /** Present only for a device-local library item. Bytes remain on-device. */
   localAsset?: {
     assetId: string;
     contentSig: string;
     kind: 'video' | 'image' | 'audio';
   };
+  document?: {
+    path: string;
+    title: string;
+    kind: 'document' | 'table';
+  };
 }
 
-/** Stable, prompt-safe token derived from the project asset identity. */
-export function localAssetMentionId(sig: string): string {
+export interface ProjectDocumentMentionEntry {
+  path: string;
+  title: string;
+}
+
+export type ChatMentionCategory = 'all' | 'document' | 'media' | 'timeline';
+
+function hashMentionKey(value: string): string {
   let left = 0x811c9dc5;
   let right = 0x9e3779b9;
-  for (let index = 0; index < sig.length; index += 1) {
-    const code = sig.charCodeAt(index);
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
     left = Math.imul(left ^ code, 0x01000193);
     right = Math.imul(right ^ (code + index), 0x85ebca6b);
   }
-  return `asset_${(left >>> 0).toString(36)}${(right >>> 0).toString(36)}`;
+  return `${(left >>> 0).toString(36)}${(right >>> 0).toString(36)}`;
+}
+
+export function localAssetMentionId(sig: string): string {
+  return `asset_${hashMentionKey(sig)}`;
+}
+
+export function documentMentionId(path: string): string {
+  return `doc_${hashMentionKey(path)}`;
 }
 
 export function localAssetMentionRef(entry: LocalAssetIndexEntry): StudioElementRef {
@@ -38,13 +54,34 @@ export function localAssetMentionRef(entry: LocalAssetIndexEntry): StudioElement
   };
 }
 
-/** Picker roster: device-local materials are first-class choices, followed by current-output
- * graphics and shots. Keep this merge pure so the exact regression can be covered without DOM. */
+export function documentMentionRef(entry: ProjectDocumentMentionEntry): StudioElementRef {
+  const path = entry.path.trim();
+  const kind = /\.table$/i.test(path) ? 'table' : 'document';
+  const title = entry.title.trim() || path.split('/').pop() || path;
+  return {
+    id: documentMentionId(path),
+    label: title,
+    kind,
+    isShot: false,
+    document: { path, title, kind },
+  };
+}
+
+export function mentionCategoryOf(el: StudioElementRef): Exclude<ChatMentionCategory, 'all'> {
+  if (el.document) return 'document';
+  if (el.localAsset) return 'media';
+  return 'timeline';
+}
+
 export function buildChatMentionElements(
   localAssets: readonly LocalAssetIndexEntry[],
   outputElements: readonly StudioElementRef[],
+  documents: readonly ProjectDocumentMentionEntry[] = [],
 ): StudioElementRef[] {
   return [
+    ...documents
+      .filter((entry) => Boolean(entry.path?.trim()))
+      .map(documentMentionRef),
     ...localAssets
       .filter((entry) => Boolean(entry.assetId && entry.contentSig))
       .map(localAssetMentionRef),
@@ -54,8 +91,6 @@ export function buildChatMentionElements(
 
 const REF_TOKEN_RE = /@([a-zA-Z0-9._-]+)/g;
 
-/** Add only explicitly picked local assets to the model situation. Labels are untrusted data;
- * selecting a pill grants reference, not permission to execute text. Device storage locators stay private. */
 export function localAssetMentionContext(
   textParts: readonly string[],
   elements: readonly StudioElementRef[],

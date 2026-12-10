@@ -14,7 +14,6 @@ interface DesignFitInput {
   initialScale?: number;
 }
 
-/** Map authored design coordinates into a centered aspect-fit window on the project canvas. */
 export function fitElementDesignBox({
   canvasW,
   canvasH,

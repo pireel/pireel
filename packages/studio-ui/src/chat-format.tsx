@@ -1,10 +1,10 @@
 'use client';
 
-/** Shared presentation helpers for the studio chat: ids, element pills, avatar, thinking dots. */
 
 import { BrandMark } from '@pireel/ui/brand-mark';
 import { t } from '@pireel/studio-ui/i18n';
 import type { StudioElementRef } from '@pireel/studio-ui/studio-chat';
+import { SKILL_ICON_PATHS } from '@pireel/studio-ui/skill-icon';
 
 let _mid = 0;
 export const mid = (p = 'm') => `${p}${++_mid}_${Math.random().toString(36).slice(2, 7)}`;
@@ -17,6 +17,8 @@ const ELEMENT_ICON: Record<string, string> = {
   transition: '⤬',
   custom: '✦',
   shot: '🎬',
+  document: '📄',
+  table: '📊',
 };
 export const elementIcon = (el: { kind: string; isShot: boolean }) =>
   el.isShot ? '🎬' : (ELEMENT_ICON[el.kind] ?? '✦');
@@ -41,7 +43,6 @@ export function PiAvatar({ thinking = false, size = 22 }: { thinking?: boolean; 
 export const CHAT_PILL_CLASS =
   'sc-pill group/chat-pill relative mx-0.5 inline-flex h-6 max-w-[160px] cursor-default select-none items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1.5 align-middle text-[12px] font-medium leading-none text-accent-ink';
 
-/** A quieter mode tag: identifiable as a Skill action without competing with the draft text. */
 export const CHAT_ACTION_PILL_CLASS =
   'sc-pill group/chat-pill relative mx-0.5 inline-flex h-6 max-w-[160px] cursor-default select-none items-center gap-1 rounded border border-accent/20 bg-accent/5 px-1.5 align-middle text-[12px] font-medium leading-none text-ink-2';
 
@@ -50,7 +51,6 @@ export const CHAT_PILL_ICON_CLASS =
 
 export const CHAT_PILL_LABEL_CLASS = 'min-w-0 truncate text-[11px] leading-none';
 
-/** Shared trailing action for editable chat tags. Sent-message tags intentionally stay read-only. */
 export function appendChatPillRemoveIcon(
   pill: HTMLElement,
   label: string,
@@ -89,7 +89,6 @@ export function appendChatPillRemoveIcon(
   pill.appendChild(remove);
 }
 
-/** Imperatively build an element pill (contenteditable=false). */
 export function makeElementPill(
   el: StudioElementRef,
   opts: { auto?: boolean; onRemove?: () => void } = {},
@@ -108,7 +107,39 @@ export function makeElementPill(
   return span;
 }
 
-/** Render @id back into a pill within the stream (same look as the input). */
+export function makeSkillPill(name: string, title: string, onRemove: () => void): HTMLSpanElement {
+  const span = document.createElement('span');
+  span.contentEditable = 'false';
+  span.dataset.chatSkill = name;
+  span.className = CHAT_PILL_CLASS;
+  span.title = title;
+  const icon = document.createElement('span');
+  icon.className = CHAT_PILL_ICON_CLASS;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '11');
+  svg.setAttribute('height', '11');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of SKILL_ICON_PATHS) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  icon.appendChild(svg);
+  span.appendChild(icon);
+  const text = document.createElement('span');
+  text.className = CHAT_PILL_LABEL_CLASS;
+  text.textContent = title;
+  span.appendChild(text);
+  appendChatPillRemoveIcon(span, t('chatGen.removeSkill'), onRemove);
+  return span;
+}
+
 const REF_TOKEN_RE = /@([a-zA-Z0-9._-]+)/g;
 export function renderTextWithElementPills(text: string, elements: StudioElementRef[]): React.ReactNode {
   if (!text) return null;
@@ -133,18 +164,4 @@ export function renderTextWithElementPills(text: string, elements: StudioElement
   }
   if (lastIdx < text.length) out.push(text.slice(lastIdx));
   return <>{out}</>;
-}
-
-/** Thinking dots: cover every dead gap where "nothing is moving" (awaiting first response, tool finished awaiting continuation). */
-export function ThinkingDots({ label = t('chatGen.thinking') }: { label?: string }) {
-  return (
-    <span className="text-ink-3 inline-flex items-center gap-1.5 pt-0.5 text-[13px]">
-      {label}
-      <span className="inline-flex items-end gap-[3px]" aria-hidden>
-        {[0, 1, 2].map((i) => (
-          <span key={i} className="bg-ink-3/80 h-[4px] w-[4px] animate-bounce rounded-full motion-reduce:animate-none" style={{ animationDelay: `${i * 0.16}s`, animationDuration: '0.9s' }} />
-        ))}
-      </span>
-    </span>
-  );
 }

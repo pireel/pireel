@@ -1,16 +1,3 @@
-/**
- * checklist — items that tick off as the speaker names them.
- *
- * Each item carries its own mark — what happens to it as the speaker gets there:
- *  - check  its box fills with a drawn check. The default.
- *  - cross  its box takes a cross and the words are struck through ("stop doing this").
- *  - none   the box stays open (still to do).
- * One list can mix them: "do this, not that". Marks land one item at a time, paced across the
- * block's life when known.
- *
- * `variant` is the list-wide choice this replaced; stored lists keep it as the mark for items
- * that name none.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';
@@ -44,12 +31,10 @@ export function renderChecklist(id: string, raw: unknown, ctx: RenderCtx): Rende
   const rowH = Math.max(28, (ctx.box.h - s.pad * 2 - titleH) / n);
   const longest = Math.max(...items.map((item) => item.text.length));
   const box = Math.round(Math.min(rowH * 0.62, s.head));
-  // Long items wrap rather than shrink below the reading size.
   const size = Math.max(s.label, fitDown(Math.min(s.head, Math.round(rowH * 0.5)), longest, cjk, innerW - box * 1.5, Math.min(s.label, 18)));
   const dur = ctx.durationSec ?? 0;
   const step = dur > 1.5 ? Math.min(1.2, Math.max(0.3, (dur * 0.65) / n)) : 0.35;
   const at = (i: number) => Math.round((0.5 + i * step) * 100) / 100;
-  // An item that names no mark takes the list's legacy choice, so stored lists render unchanged.
   const rawItems = (raw as { items?: unknown } | null)?.items;
   const markOf = (i: number): 'check' | 'cross' | 'none' => {
     const stated = Array.isArray(rawItems) ? (rawItems[i] as { mark?: unknown } | undefined)?.mark : undefined;

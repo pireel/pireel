@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { consolidateSceneCuts, sceneCutDetector } from './scene-detection';
 
 const at = (timestamp: number, score: number) => ({ timestamp, score });
-const INTERVAL = 0.2; // 5 fps sampling
+const INTERVAL = 0.2;
 
 describe('consolidateSceneCuts', () => {
   it('keeps isolated over-threshold samples as cuts', () => {
@@ -11,7 +11,6 @@ describe('consolidateSceneCuts', () => {
   });
 
   it('treats a run of consecutive flagged samples as motion, not a cut every sample', () => {
-    // handheld greenhouse footage: every 0.2s sample over the threshold for 3 seconds
     const run = Array.from({ length: 15 }, (_, i) => at(0.4 + i * INTERVAL, 30 + (i % 3) * 4));
     expect(consolidateSceneCuts(run, INTERVAL)).toEqual([]);
   });
@@ -25,8 +24,6 @@ describe('consolidateSceneCuts', () => {
 
   it('enforces a minimum scene length between kept cuts', () => {
     const cuts = consolidateSceneCuts([at(1.0, 90), at(1.2, 20), at(1.4, 95), at(2.0, 70)], INTERVAL, { minSceneLenSec: 0.5 });
-    // 1.0 / 1.2 / 1.4 form one run: 1.0 and 1.4 are spikes over the 20 between them, but 1.4 is
-    // within 0.5s of 1.0 and is dropped; 2.0 is far enough.
     expect(cuts.map((c) => c.timestamp)).toEqual([1.0, 2.0]);
   });
 });

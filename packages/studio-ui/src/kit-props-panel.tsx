@@ -1,23 +1,8 @@
 'use client';
 
-/**
- * Typed-props editor — the schema IS the form. Fields are generated from a JSON Schema (closed
- * enums → segmented control, booleans → switch, bounded numbers → slider, colours → swatches +
- * picker + alpha, fonts → the host's picker, row arrays → row list, strings → input/textarea), so
- * new props appear with zero panel work.
- *
- * `PropsForm` is the pure control set; it knows nothing about blocks. Hosts: the kit component
- * wrapper below (schema from the registry) and the component inspector (schema from the unified
- * component contract). Range/colour drags report through `onLive` per input event and commit
- * through `onChange` on release, so a host can paint the preview live and persist once.
- *
- * Visual language matches the other rail panels: no borders — fills (`bg-canvas/70`) separate
- * controls from the panel, a focus ring replaces outlines, selection is a filled pill or a ring.
- */
 
-import { useMemo, useState, type ReactNode } from 'react';
-import { groupOf, kitComponents, kitSurfaceSwatches, type PropertyGroup } from '@pireel/studio-engine/kit-templates';
-import type { Block } from '@pireel/studio-engine/composition';
+import { useState, type ReactNode } from 'react';
+import { groupOf, kitSurfaceSwatches, type PropertyGroup } from '@pireel/studio-engine/kit-templates';
 import { GripVertical, Highlighter, Plus, X } from 'lucide-react';
 import { t } from './i18n';
 import { ACCENT_SWATCHES, ColorControl, INK_SWATCHES, OPTION_OFF, OPTION_ON, PROP_INPUT, PropRow, PropSlider } from './prop-controls';
@@ -26,23 +11,17 @@ export interface FieldSchema {
   type?: string;
   format?: string;
   enum?: string[];
-  /** Declared in the component schema: this field only matters while `field` holds one of `in`. */
   showWhen?: { field: string; in: string[] };
   minimum?: number;
   maximum?: number;
   multipleOf?: number;
   maxLength?: number;
   description?: string;
-  /** Human label (bespoke components declare one per property); falls back to the host's labelOf. */
   title?: string;
-  /** Shared property group (registered components carry it); absent → derived from the key/kind. */
   'x-group'?: string;
-  /** 'percent' shows a factor as a percentage (1 → 100%). */
   'x-display'?: string;
-  /** Kept for stored props, not offered by editors. */
   'x-hidden'?: boolean;
   default?: unknown;
-  /** Row arrays (kit `rows()`): each row is an object of primitive fields. */
   items?: { properties?: Record<string, FieldSchema>; required?: string[] };
   maxItems?: number;
 }
@@ -51,7 +30,6 @@ export interface PropsSchema {
   properties?: Record<string, FieldSchema>;
 }
 
-/** The shared group a field belongs to: declared by registered components, derived otherwise. */
 export function propertyGroupOf(key: string, f: FieldSchema): PropertyGroup {
   const declared = f['x-group'];
   return declared === 'layout' || declared === 'content' || declared === 'style' || declared === 'surface' || declared === 'motion'
@@ -59,17 +37,8 @@ export function propertyGroupOf(key: string, f: FieldSchema): PropertyGroup {
     : groupOf(key, f);
 }
 
-/** Field label: catalog key when we have one, else the raw prop name (dev-facing fallback). */
-function kitFieldLabel(key: string): string {
-  const k = `kitProp.${key}`;
-  const label = t(k);
-  return label === k ? key : label;
-}
-
-/** An option's words: a component's own layouts are named per component (the same id can mean
- *  different things in two components); shared options (surface, border…) share one name. */
 export function kitOptionLabel(key: string, opt: string, componentId?: string): string {
-  const slug = opt.replace(/-/g, '_'); // catalog keys are slugs; option ids may be kebab-case
+  const slug = opt.replace(/-/g, '_');
   const keys = [
     ...(key === 'variant' && componentId ? [`kitVariant.${componentId}.${slug}`] : []),
     `kitOpt.${key}.${slug}`,
@@ -82,12 +51,9 @@ export function kitOptionLabel(key: string, opt: string, componentId?: string): 
   return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1) : opt;
 }
 
-/** Shared options drawn by OptionGlyph. */
 const GLYPH_FIELDS = new Set(['surface', 'border', 'radius', 'trend', 'mark', 'codeTheme']);
-/** Drawn options whose drawing says it all: past three they show without words. */
 const ICON_ONLY = new Set(['radius']);
 
-/** A tiny drawing of what a shared option does, so the choice reads before its word does. */
 function OptionGlyph({ field, opt }: { field: string; opt: string }) {
   const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
   const svg = (children: ReactNode) => <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0" aria-hidden>{children}</svg>;
@@ -105,7 +71,6 @@ function OptionGlyph({ field, opt }: { field: string; opt: string }) {
     return svg(<rect x="2.5" y="3.5" width="11" height="9" rx={r} {...stroke} />);
   }
   if (field === 'codeTheme') {
-    // A tiny editor window in the scheme's own colours: background, then three token lines.
     const scheme: Record<string, [string, string, string, string]> = {
       night: ['#1e2230', '#c792ea', '#9ece6a', '#ff9e64'],
       light: ['#ffffff', '#cf222e', '#0a3069', '#0550ae'],
@@ -137,7 +102,6 @@ function OptionGlyph({ field, opt }: { field: string; opt: string }) {
 const INPUT = PROP_INPUT;
 const LABEL = 'text-ink-4 text-[11px]';
 
-/** Label above, control full width — for colour, font, text and row lists. */
 function Field({ label, trailing, description, children }: { label: string; trailing?: ReactNode; description?: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1.5" title={description}>
@@ -169,8 +133,6 @@ function Switch({ on, label, onToggle }: { on: boolean; label: string; onToggle:
   );
 }
 
-/** An editable list of rows: inputs per text/number field, an icon toggle per small enum (cycles on
- *  click), a drag handle to reorder, add within maxItems and remove on hover. */
 function RowList({
   label,
   description,
@@ -312,36 +274,23 @@ export function PropsForm({
   themeColors,
 }: {
   schema: PropsSchema;
-  /** Effective values (defaults already applied by the host). */
   values: Record<string, unknown>;
-  /** Commit: the full next values object (the host persists it and owns undo). */
   onChange: (next: Record<string, unknown>) => void;
-  /** Live preview while a range/colour input is being dragged; the host paints it without persisting. */
   onLive?: (next: Record<string, unknown>) => void;
   labelOf?: (key: string) => string;
   swatches?: ReadonlyArray<{ name: string; value: string }>;
-  /** What the colour "reset" pill means: `theme` = empty string follows the theme token (kit);
-   *  `default` = restore the schema default (bespoke components). */
   resetMode?: 'theme' | 'default';
   className?: string;
-  /** Host-supplied control for `format:'font'` fields (the font picker lives in the host); absent → plain input. */
   renderFont?: (key: string, value: string, commit: (next: string) => void) => ReactNode;
-  /** Registered component id, for naming its own layouts. */
   componentId?: string;
-  /** Render only this group's properties (the host lays the groups out as sections). */
   group?: PropertyGroup;
-  /** What theme-following colours resolve to, keyed by property (accent, ink, surfaceColor…). */
   themeColors?: Record<string, string>;
 }) {
   const fields = Object.entries(schema.properties ?? {}).filter(
     ([key, f]) =>
-      // Row arrays without an object row shape have no control; the rows() shape below gets one.
       (f.type !== 'array' || !!f.items?.properties) &&
-      // Dependency declared by the schema, not by this form — a new component that declares one
-      // hides correctly with no change here. The value is kept, just not shown.
       (!f.showWhen || f.showWhen.in.includes(String(values[f.showWhen.field] ?? ''))) &&
       (!group || propertyGroupOf(key, f) === group) &&
-      // Stored props keep legacy fields; editors don't offer them (their meaning moved elsewhere).
       !f['x-hidden'],
   );
   const label = (key: string, f: FieldSchema) => f.title ?? labelOf(key);
@@ -353,9 +302,6 @@ export function PropsForm({
       {fields.map(([key, f]) => {
         const v = values[key];
         if (f.type === 'array' && f.items?.properties) {
-          // Row list: rows are content (what the component says), so this is the panel-side twin of
-          // canvas text edits. Text/number fields are inputs; a small enum (an item's mark) is an icon
-          // that cycles; rows reorder by dragging their handle.
           return (
             <RowList
               key={key}
@@ -371,12 +317,9 @@ export function PropsForm({
         }
         if (Array.isArray(f.enum)) {
           const options = f.enum;
-          // Layouts are the component's biggest choice: a wrapping set of named tiles, not a
-          // squeezed segmented row that truncates past three options.
           const drawn = GLYPH_FIELDS.has(key);
           if (key === 'variant' || (options.length > 3 && !ICON_ONLY.has(key))) {
             return (
-              // The layout section's title already names this choice; the tiles stand alone there.
               <Field key={key} label={group === 'layout' && key === 'variant' ? '' : label(key, f)} description={f.description}>
                 <div className="grid grid-cols-2 gap-1.5">
                   {options.map((opt) => (
@@ -416,7 +359,6 @@ export function PropsForm({
                       }`}
                     >
                       <OptionGlyph field={key} opt={opt} />
-                      {/* Four drawn options fit the row as drawings; the word rides in the tooltip. */}
                       {ICON_ONLY.has(key) && options.length > 3 ? <span className="sr-only">{word}</span> : word}
                     </button>
                   );
@@ -433,7 +375,6 @@ export function PropsForm({
           );
         }
         if ((f.type === 'number' || f.type === 'integer') && f.maximum === undefined) {
-          // An unbounded number (a price, a count) is typed, not dragged.
           return (
             <Row key={key} label={label(key, f)} title={f.description}>
               <input
@@ -483,9 +424,6 @@ export function PropsForm({
           );
         }
         if (f.format === 'color') {
-          // Alpha rides on the same value as #rrggbbaa — a surface over busy footage often wants to
-          // let some through — and is only offered once a concrete colour is chosen. `var(--token)`
-          // values (bespoke defaults that follow the theme) show no swatch match and no alpha.
           const val = typeof v === 'string' ? v : '';
           const hex = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(val);
           const rgb = hex ? val.slice(0, 7) : '';
@@ -510,7 +448,6 @@ export function PropsForm({
             />
           );
         }
-        // string
         const long = (f.maxLength ?? 0) >= 60;
         return (
           <Field key={key} label={label(key, f)} description={f.description}>
@@ -534,35 +471,5 @@ export function PropsForm({
         );
       })}
     </div>
-  );
-}
-
-/** Kit block wrapper: schema and defaults from the component registry. */
-export function KitPropsPanel({
-  block,
-  onPatch,
-}: {
-  block: Block;
-  /** Full next props object (caller owns comp update + undo). */
-  onPatch: (props: Record<string, unknown>) => void;
-}) {
-  const cid = block.templateId.slice('kit:'.length);
-  const def = (kitComponents as Record<string, { jsonSchema: Record<string, unknown>; defaults: Record<string, unknown> }>)[cid];
-  const current = useMemo(
-    () => ({ ...(def?.defaults ?? {}), ...((block.slots as { props?: Record<string, unknown> }).props ?? {}) }),
-    [def, block.slots],
-  );
-  if (!def) return null;
-  return (
-    // Scroll is each docked panel's own job (the shell is a plain min-h-0 flex row) — without
-    // overflow here the fields past the viewport were simply clipped.
-    <PropsForm
-      schema={def.jsonSchema as PropsSchema}
-      values={current}
-      onChange={(next) => onPatch({ ...((block.slots as { props?: Record<string, unknown> }).props ?? {}), ...next })}
-      labelOf={kitFieldLabel}
-      componentId={cid}
-      className="flex h-full min-h-0 w-60 flex-col gap-4 overflow-y-auto p-3"
-    />
   );
 }

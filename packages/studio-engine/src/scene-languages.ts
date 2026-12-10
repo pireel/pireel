@@ -1,5 +1,3 @@
-/** Verified against MiniMax Speech's 40 languages and Qwen-MT Flash's target catalog (2026-09-09).
- * Keep the original four IDs stable for saved projects; provider names/codes are separate. */
 export const DUBBING_LANGUAGES = [
   { id: 'English', code: 'en', zh: '英语', en: 'English', boost: 'English', mt: 'English' },
   { id: '中文', code: 'zh', zh: '中文（普通话）', en: 'Chinese (Mandarin)', boost: 'Chinese', mt: 'Chinese' },

@@ -1,10 +1,3 @@
-/**
- * Scenario-neutral editorial judgment for Motion Graphic generation.
- *
- * The default must work for speech-led edits, demonstrations, montages, product footage,
- * interfaces, data, music-led pieces and future user Skills. Scenario expertise belongs in the
- * active Skill and persisted Scene design, not in this fallback generation layer.
- */
 
 import { components } from '@pireel/studio-kit';
 import { ON_SCREEN_LANGUAGE } from '@pireel/studio-engine/prompts/l0-editor';

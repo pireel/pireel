@@ -2,23 +2,14 @@ import type { MontageFrameSignal } from '@pireel/studio-engine/montage-plan';
 import type { EditorialFaceObservation } from '@pireel/studio-engine/mouth-state';
 import type { FrameQualityObservation } from '@pireel/studio-engine/visual-quality';
 
-/**
- * Per-sample montage signals from the local analysis passes (no model calls): the quality scan
- * (camera move, brightness, detail, residual change), the face scan (primary face size and turn,
- * mouth, competing faces) and, optionally, person presence from segmentation for frames where the
- * person shows no face (a back view). Samples are matched by time to `times`.
- */
 export interface MontageSignalSources {
   times: readonly number[];
   quality: readonly FrameQualityObservation[];
   faces: readonly EditorialFaceObservation[];
-  /** Person presence in [0, 1] at sparse times; the nearest sample is used. */
   presence?: readonly { timeSec: number; value: number }[];
 }
 
-/** A turn below this reads as facing the camera. */
 const FRONTAL_YAW = 0.3;
-/** A face this small (share of frame height) is too small to read a mouth or count as a portrait. */
 const READABLE_FACE = 0.06;
 
 function nearest<T extends { timeSec: number }>(rows: readonly T[], time: number, within: number): T | undefined {

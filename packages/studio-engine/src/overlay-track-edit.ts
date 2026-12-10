@@ -1,4 +1,3 @@
-/** First-class overlay lane placement, duplication and z-order transactions. */
 
 import {
   applyEditorCommand,
@@ -31,7 +30,6 @@ interface OverlayTrackTarget {
 export interface MoveOverlayDocumentClipInput extends OverlayTrackTarget {
   document: EditorDocumentV2;
   clipId: string;
-  /** Optional final timeline position. Track and time then commit as one publish transaction. */
   startSec?: number;
 }
 
@@ -40,7 +38,6 @@ export interface RetimeOverlayDocumentClipInput {
   clipId: string;
   startSec?: number;
   durationSec?: number;
-  /** Agent timing edits default to lane compaction; direct canvas gestures keep using the lower-level APIs. */
   compact?: boolean;
 }
 
@@ -49,7 +46,6 @@ export interface DuplicateOverlayDocumentClipInput extends OverlayTrackTarget {
   clipId: string;
   newClipId: string;
   startSec: number;
-  /** Explicit Director scene; otherwise inferred from the duplicate's new placement. */
   sceneId?: string;
 }
 
@@ -57,7 +53,6 @@ export interface InsertOverlayDocumentClipInput extends Partial<OverlayTrackTarg
   document: EditorDocumentV2;
   block: Block;
   asset?: EditorMediaAsset;
-  /** Explicit Director Plan scene; absent placements are inferred by maximum timeline overlap. */
   sceneId?: string;
 }
 
@@ -123,7 +118,6 @@ function insertTargetTrack(
   return { ok: true, document: inserted.document, trackId: newTrack.id, receipts: [inserted.receipt] };
 }
 
-/** Track ids travel through receipts, selectors and URLs: keep a caller-supplied one to a plain token. */
 function isSafeTrackId(id: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(id);
 }
@@ -137,8 +131,6 @@ function uniqueTrackId(document: EditorDocumentV2, stackOrder: number): string {
   return id;
 }
 
-/** NLE-style lane placement: a physical track is sequential. Placing a visual clip into an
- * occupied interval trims/splits/removes the blockers before the new clip lands. */
 function clearOverlayDestination(
   document: EditorDocumentV2,
   trackId: string,
@@ -162,7 +154,6 @@ function clearOverlayDestination(
   };
 }
 
-/** Insert a legacy-shaped Block through a native graphic clip/lane identity. */
 export function insertOverlayDocumentClip(input: InsertOverlayDocumentClipInput): InsertOverlayDocumentClipResult {
   if (!input.block.id.trim()) return failure(input.document, 'invalid-command', 'Overlay block id is required.', { path: 'block.id' });
   if (!Number.isFinite(input.block.startSec) || input.block.startSec < 0 || !Number.isFinite(input.block.durationSec) || input.block.durationSec <= 0) {
@@ -175,9 +166,6 @@ export function insertOverlayDocumentClip(input: InsertOverlayDocumentClipInput)
       ? input.document.timeline.tracks.find((track) =>
           track.type === 'graphics' && track.stackOrder === stackOrder)
       : undefined;
-  // A requested track that does not exist yet is created under that very id, once: the next
-  // insert naming it finds it. Creating it under a generated id instead had turned five texts
-  // asking for one lane into five lanes.
   const requestedNewId = input.toTrackId && !existing && isSafeTrackId(input.toTrackId) ? input.toTrackId : undefined;
   const target = insertTargetTrack(input.document, existing
     ? { toTrackId: existing.id }
@@ -221,7 +209,6 @@ export function insertOverlayDocumentClip(input: InsertOverlayDocumentClipInput)
   };
 }
 
-/** Move an overlay to an existing or newly-created lane; an emptied source lane is pruned. */
 export function moveOverlayDocumentClip(input: MoveOverlayDocumentClipInput): OverlayDocumentEditResult {
   if (input.startSec != null && (!Number.isFinite(input.startSec) || input.startSec < 0)) {
     return failure(input.document, 'invalid-range', 'Overlay move startSec must be a non-negative finite number.', { path: 'startSec' });
@@ -244,9 +231,6 @@ export function moveOverlayDocumentClip(input: MoveOverlayDocumentClipInput): Ov
       updates: [{ clipId: input.clipId, startSec: input.startSec! }],
     });
   }
-  // When time also changes, move the stable identity first and let the timing transaction clear
-  // only the final destination range. Clearing the old range would destroy unrelated material the
-  // pointer merely passed over during the gesture.
   if (timingChanged) {
     const moved = applyEditorCommand(target.document, {
       type: 'overlay.move',
@@ -277,13 +261,6 @@ export function moveOverlayDocumentClip(input: MoveOverlayDocumentClipInput): Ov
   return { ok: true, document: moved.document, receipts: [...target.receipts, ...cleared.receipts, moved.receipt] };
 }
 
-/**
- * Before an agent's timing edit lands, a graphic whose new span would cover another clip on its lane
- * moves to a lane free for that span (the lowest existing one, else a new lane), so the edit never
- * trims or removes the other clip. A user dragging on the timeline places with overwrite instead;
- * that goes through the lower-level APIs, in plain view. Returns the document unchanged when nothing
- * is in the way.
- */
 export function clearOverlayRetimePath(
   document: EditorDocumentV2,
   clipId: string,
@@ -309,9 +286,6 @@ export function clearOverlayRetimePath(
   return { ok: true, document: moved.document, receipts: [...target.receipts, moved.receipt], relocated: true };
 }
 
-/** Retime an overlay and then move it to the lowest existing free graphics lane. This is deliberately
- * opt-in at the command surface: agent-authored timing repairs should not leave sparse track towers,
- * while a user's direct vertical track drag remains an explicit layer choice. */
 export function retimeOverlayDocumentClip(input: RetimeOverlayDocumentClipInput): OverlayDocumentEditResult {
   const path = clearOverlayRetimePath(input.document, input.clipId, input);
   if (!path.ok) return path;
@@ -344,7 +318,6 @@ export function retimeOverlayDocumentClip(input: RetimeOverlayDocumentClipInput)
   return { ok: true, document: moved.document, receipts: [...edited.receipts, ...moved.receipts] };
 }
 
-/** Duplicate an overlay to an existing or newly-created lane as one publish transaction. */
 export function duplicateOverlayDocumentClip(input: DuplicateOverlayDocumentClipInput): OverlayDocumentEditResult {
   if (!Number.isFinite(input.startSec) || input.startSec < 0) {
     return failure(input.document, 'invalid-range', 'Duplicate startSec must be a non-negative finite number.', { path: 'startSec' });
@@ -366,24 +339,22 @@ export function duplicateOverlayDocumentClip(input: DuplicateOverlayDocumentClip
   return { ok: true, document: assigned.document, receipts: [...target.receipts, duplicated.receipt] };
 }
 
-/** Reassign existing graphics stack values to a requested top-to-bottom lane order. */
 export function reorderOverlayDocumentTracks(
   document: EditorDocumentV2,
   topToBottomTrackIds: readonly string[],
 ): OverlayDocumentEditResult {
-  // The managed caption lane is pinned on top (caption-stack.ts): it is neither reordered nor
-  // required in the list, so a caller may pass the full visual order including it.
   const captionId = document.semantics.managedCaptionTrackId;
   const graphics = document.timeline.tracks.filter((track) =>
-    track.type !== 'audio' && track.role !== 'primaryNarrative' && track.role !== 'managedCaptions' && track.id !== captionId);
+    track.type !== 'audio' && track.role !== 'managedCaptions' && track.id !== captionId);
   const ids = [...new Set(topToBottomTrackIds)].filter((id) => id !== captionId && document.timeline.tracks.find((track) => track.id === id)?.role !== 'managedCaptions');
   if (ids.length !== new Set(ids).size || ids.length !== graphics.length) {
-    return failure(document, 'invalid-command', 'Visual reorder must contain every non-primary visual lane exactly once.', { path: 'topToBottomTrackIds' });
+    return failure(document, 'invalid-command', 'Visual reorder must contain every visual lane, the talk included, exactly once.', { path: 'topToBottomTrackIds' });
   }
   const byId = new Map(graphics.map((track) => [track.id, track] as const));
   const missing = ids.filter((id) => !byId.has(id));
   if (missing.length) return failure(document, 'track-not-found', `Visual track does not exist: ${missing.join(', ')}`, { trackIds: missing });
-  const stackOrders = graphics.map((track) => track.stackOrder).sort((left, right) => right - left);
+  const stackOrders = graphics.map((track) => track.stackOrder).sort((left, right) => right - left)
+    .reduce<number[]>((distinct, value) => [...distinct, distinct.length ? Math.min(value, distinct.at(-1)! - 1) : value], []);
   const changed = ids.filter((id, index) => byId.get(id)!.stackOrder !== stackOrders[index]);
   const locked = changed.filter((id) => byId.get(id)!.locked);
   if (locked.length) return failure(document, 'track-locked', `Overlay reorder touches locked track(s): ${locked.join(', ')}`, { trackIds: locked });

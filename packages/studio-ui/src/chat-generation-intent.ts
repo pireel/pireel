@@ -1,102 +1,116 @@
-/**
- * Generation intent for the chat composer. Generation is an agent tool call (generate_image /
- * generate_video / generate_audio / element compose); the composer only lets the user say WHICH kind
- * and pin the few parameters a form used to hold (ratio, count, duration). The intent travels inside
- * the user's own message as one trailing line — never in the system prompt — so the agent reads it
- * like any other instruction and the prompt prefix stays byte-stable.
- */
 
 import { localizedTemplatePrompt, TEMPLATES_BY_TYPE } from '@pireel/studio-ui/gen-templates';
 import { t } from '@pireel/studio-ui/i18n';
+import { animationFrameCount, animationFrameMs, imageAnimationFor, imageSupportsTransparency } from '@pireel/studio-engine/image-generation-settings';
 
-export type GenerationIntent = 'image' | 'video' | 'audio' | 'element';
-/** Composer mode: plain chat, or one generation intent that reshapes the composer. */
+export type GenerationIntent = 'image' | 'video' | 'speech' | 'music';
 export type ChatMode = 'chat' | GenerationIntent;
 
+export function chatModeOf(value: string | null | undefined): ChatMode {
+  if (value === 'audio') return 'speech';
+  return value === 'image' || value === 'video' || value === 'speech' || value === 'music' ? value : 'chat';
+}
+
 export interface GenerationParams {
-  /** image / video: hosted model id from the catalog (omit = default) */
   modelId?: string;
-  /** image / video */
-  ratio?: '9:16' | '16:9' | '1:1' | '3:4' | '4:3' | '2:3' | '3:2';
-  /** Image-only concrete dimensions or aspect; includes the selected resolution tier. */
+  ratio?: '9:16' | '16:9' | '1:1' | '3:4' | '4:3' | '2:3' | '3:2' | '21:9' | '4:5' | '9:21';
   imageSize?: string;
-  /** image only, 1–4 */
+  transparent?: boolean;
+  gif?: boolean;
+  gifFrames?: number;
+  gifFrameMs?: number;
   count?: number;
-  /** image only: model quality tier */
   quality?: string;
-  /** video only */
   resolution?: string;
-  /** video 4–15 s · audio: ≤ 22 s is a sound effect, ≥ 30 s a music track (the ladder decides the model) */
   durationSec?: number;
-  /** audio only: which kind to generate — an explicit user choice, never inferred from other params. */
-  audioKind?: AudioKind;
-  /** audio speech only: the voice to synthesize the text with (meaningful only when audioKind='speech'). */
   voiceId?: string;
-  /** video only: synthesize sound with the picture. */
   generateAudio?: boolean;
 }
 
-export type AudioKind = 'music' | 'sfx' | 'speech';
-/** Duration options per audio kind. Speech is timed and priced by its own text, so it has none. */
-export const SFX_DURATION_OPTIONS = [3, 5, 10, 15, 22] as const;
 export const MUSIC_DURATION_OPTIONS = [30, 60, 120, 180] as const;
-/** The audio kind is an EXPLICIT user choice, never inferred from a leftover voiceId or a duration
- *  threshold. Absent choice defaults to a sound effect, so a plain prompt like "wind" is generated as
- *  sound — never read aloud as narration. */
-export function audioKindFor(params: GenerationParams): AudioKind {
-  return params.audioKind ?? 'sfx';
-}
 
 export const GENERATION_INTENTS: readonly { id: GenerationIntent; label: string }[] = [
   { id: 'image', label: 'chatGen.intentImage' },
   { id: 'video', label: 'chatGen.intentVideo' },
-  { id: 'audio', label: 'chatGen.intentAudio' },
-  { id: 'element', label: 'chatGen.intentElement' },
+  { id: 'speech', label: 'chatGen.intentSpeech' },
+  { id: 'music', label: 'chatGen.intentMusic' },
 ];
 
 export const RATIO_OPTIONS: readonly NonNullable<GenerationParams['ratio']>[] = ['9:16', '16:9', '1:1'];
 export const IMAGE_COUNT_OPTIONS = [1, 2, 4] as const;
 export const VIDEO_DURATION_OPTIONS = [5, 10, 15] as const;
 
-/** The trailing instruction line appended to the user's message. English on purpose: it is read by
- * the model, not shown as UI; the user's own words above it stay in their language. */
-export function generationIntentLine(intent: GenerationIntent, params: GenerationParams): string {
-  const facts: string[] = [];
-  if (params.modelId && (intent === 'image' || intent === 'video')) facts.push(`model ${params.modelId}`);
-  if (params.ratio && (intent === 'image' || intent === 'video')) facts.push(`aspect ${params.ratio}`);
-  if (params.count && intent === 'image') facts.push(`count ${params.count}`);
-  if (params.imageSize && intent === 'image') facts.push(`size ${params.imageSize}`);
-  if (params.quality && intent === 'image') facts.push(`quality ${params.quality}`);
-  if (params.resolution && intent === 'video') facts.push(`resolution ${params.resolution}`);
-  const audioKind = intent === 'audio' ? audioKindFor(params) : null;
-  if (audioKind === 'speech' && params.voiceId) facts.push(`voice ${params.voiceId}`);
-  if (params.durationSec && (intent === 'video' || (intent === 'audio' && audioKind !== 'speech'))) facts.push(`duration ${params.durationSec}s`);
-  if (intent === 'video' && params.generateAudio !== undefined) facts.push(params.generateAudio ? 'with sound' : 'no sound');
-  const kind: Record<GenerationIntent, string> = {
-    image: 'an image',
-    video: 'a video clip',
-    audio: audioKind === 'speech'
-      ? 'narration speech from my text as the exact script'
-      : audioKind === 'sfx' ? 'a sound effect (kind sfx)' : 'a music track (kind music)',
-    element: 'an on-screen graphic element (compose_component)',
-  };
-  return `(Generate ${kind[intent]}${facts.length ? ` — ${facts.join(', ')}` : ''}; register the result in the project media and place it only if I asked.)`;
+export interface GenerationReferences {
+  images?: readonly string[];
+  videos?: readonly string[];
+  audios?: readonly string[];
+  firstFrame?: string;
+  lastFrame?: string;
+  sourceVideo?: string;
+  videoTask?: 'edit' | 'extend';
+  extendDirection?: 'after' | 'before' | 'both';
+}
+
+export type ChatGenerationTool = 'generate_image' | 'generate_video' | 'generate_speech' | 'generate_audio';
+
+export interface ChatGenerationRequest {
+  intent: GenerationIntent;
+  tool: ChatGenerationTool;
+  args: Record<string, unknown>;
+  shown: string;
+  count: number;
+}
+
+const TOOLS: Record<GenerationIntent, ChatGenerationTool> = { image: 'generate_image', video: 'generate_video', speech: 'generate_speech', music: 'generate_audio' };
+
+export function generationCall(intent: GenerationIntent, prompt: string, params: GenerationParams, references: GenerationReferences = {}): ChatGenerationRequest {
+  const args: Record<string, unknown> = intent === 'speech' ? { text: prompt } : { prompt };
+  if (intent === 'image') {
+    const size = params.imageSize || params.ratio;
+    if (size) args.size = size;
+    if (params.quality) args.quality = params.quality;
+    if (params.gif === true && imageAnimationFor(params.modelId)) args.animation = { frames: animationFrameCount(params.gifFrames), frameMs: animationFrameMs(params.gifFrameMs) };
+    else if (params.transparent && imageSupportsTransparency(params.modelId)) args.transparentBackground = true;
+    if (references.images?.length) args.referenceImages = [...references.images];
+  } else if (intent === 'video') {
+    if (params.ratio) args.aspectRatio = params.ratio;
+    if (params.resolution) args.resolution = params.resolution;
+    if (params.durationSec) args.durationSec = params.durationSec;
+    if (params.generateAudio !== undefined) args.sound = params.generateAudio;
+    if (references.sourceVideo && references.videoTask) {
+      args.video = { assetId: references.sourceVideo };
+      args.task = references.videoTask;
+      if (references.videoTask === 'extend') args.extend = references.extendDirection ?? 'after';
+    } else if (references.firstFrame) {
+      args.firstFrame = { assetId: references.firstFrame };
+      if (references.lastFrame) args.lastFrame = { assetId: references.lastFrame };
+    } else {
+      if (references.images?.length) args.referenceImages = [...references.images];
+      if (references.videos?.length) args.referenceVideos = [...references.videos];
+      if (references.audios?.length) args.referenceAudios = [...references.audios];
+    }
+  } else if (intent === 'speech') {
+    if (params.modelId) args.modelId = params.modelId;
+    if (params.voiceId) args.voiceId = params.voiceId;
+  } else {
+    args.kind = 'music';
+    if (params.durationSec) args.durationSec = params.durationSec;
+  }
+  return { intent, tool: TOOLS[intent], args, shown: prompt, count: intent === 'image' ? Math.min(4, Math.max(1, params.count ?? 1)) : 1 };
 }
 
 export interface GenerationTemplateCard {
   id: string;
   title: string;
   prompt: string;
-  /** Bare storage keys for previews (image templates / finished video templates). */
   image?: string;
   video?: string;
 }
 
-/** Curated prompts for the armed intent (the old panel's template library): image/video/graphic
- * templates from the bundled catalog, built-in ideas for audio. */
 export function generationTemplates(intent: GenerationIntent, locale: string, limit = 24): GenerationTemplateCard[] {
-  if (intent === 'audio') {
-    const keys = ['chatGen.audioIdea1', 'chatGen.audioIdea2', 'chatGen.audioIdea3', 'chatGen.audioIdea4', 'chatGen.sfxIdea2', 'chatGen.sfxIdea3'];
+  if (intent === 'speech') return [];
+  if (intent === 'music') {
+    const keys = ['chatGen.musicIdea1', 'chatGen.musicIdea2', 'chatGen.musicIdea3'];
     return keys.slice(0, limit).map((key) => {
       const prompt = t(key);
       return { id: key, title: prompt.slice(0, 24), prompt };
@@ -115,19 +129,5 @@ export function generationTemplates(intent: GenerationIntent, locale: string, li
   });
 }
 
-/** @deprecated use generationTemplates. */
 export const generationTemplatePrompts = (intent: GenerationIntent, locale: string, limit = 6) =>
   generationTemplates(intent, locale, limit).map(({ id, title, prompt }) => ({ id, title, prompt }));
-
-/** Recognize the intent line inside a user message so the chat can render it as a chip. */
-export function describeGenerationIntentLine(text: string): { intent: GenerationIntent | 'speech'; facts: string } | null {
-  const match = /^\s*\(Generate (an image|a video clip|a music track \(kind music\)|a sound effect \(kind sfx\)|narration speech[^—;]*|an on-screen graphic element[^—;]*)(?: — ([^;]+))?;/.exec(text);
-  if (!match) return null;
-  const head = match[1]!;
-  const intent: GenerationIntent | 'speech' = head.startsWith('an image') ? 'image'
-    : head.startsWith('a video') ? 'video'
-      : head.startsWith('narration') ? 'speech'
-        : head.startsWith('an on-screen') ? 'element'
-          : 'audio';
-  return { intent, facts: (match[2] ?? '').trim() };
-}

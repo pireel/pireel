@@ -10,16 +10,14 @@ describe('sentence translation across cut fragments', () => {
       start: 0, end: 10, text: words.map((w) => w.text).join(''), words,
       sub: 'one two three four five six seven eight nine ten eleven twelve', subLang: 'English',
     }];
-    // The sentence is cut in the middle: two surviving fragments play back to back.
     const shots: VideoShot[] = [
-      { id: 'a', srcStart: 0, srcEnd: 4, treatment: 'full' },
-      { id: 'b', srcStart: 6, srcEnd: 10, treatment: 'full' },
+      { id: 'a', srcStart: 0, srcEnd: 4 },
+      { id: 'b', srcStart: 6, srcEnd: 10 },
     ];
     const cues = displayCues(shots, narr, {}, { subLang: 'English', canvasW: 1080 });
     expect(cues.length).toBeGreaterThanOrEqual(2);
     const subs = cues.map((cue) => cue.sub ?? '');
     expect(subs.every(Boolean)).toBe(true);
-    // Every translated word appears exactly once across the sentence's cues, in order.
     expect(subs.join(' ').split(/\s+/)).toEqual(narr[0]!.sub!.split(' '));
   });
 
@@ -30,17 +28,14 @@ describe('sentence translation across cut fragments', () => {
       { start: 0, end: 10, text: words.map((w) => w.text).join(''), words, subLang: 'English', cueSubs: { '0:7': 'first stretch here', '12:19': 'second stretch there' } },
       { start: 10.2, end: 11.6, text: '别的话。', words: other, subLang: 'English', sub: 'Something else.' },
     ];
-    // Reordered: the other sentence plays between the two pieces of the first.
     const shots: VideoShot[] = [
-      // The first stretch spans two back-to-back shots with a cut between them.
-      { id: 'a1', srcStart: 0, srcEnd: 2, treatment: 'full' },
-      { id: 'a2', srcStart: 2.6, srcEnd: 4, treatment: 'full' },
-      { id: 'c', srcStart: 10, srcEnd: 12, treatment: 'full' },
-      { id: 'b', srcStart: 6, srcEnd: 10, treatment: 'full' },
+      { id: 'a1', srcStart: 0, srcEnd: 2 },
+      { id: 'a2', srcStart: 2.6, srcEnd: 4 },
+      { id: 'c', srcStart: 10, srcEnd: 12 },
+      { id: 'b', srcStart: 6, srcEnd: 10 },
     ];
     const cues = displayCues(shots, narr, {}, { subLang: 'English', canvasW: 1080 });
     const joined = (from: number, to: number) => cues.filter((cue) => cue.start >= from && cue.start < to).map((cue) => cue.sub ?? '').join(' ').trim();
-    // a1 + a2 play 0–3.4s, c 3.4–5.4s, b 5.4–9.4s.
     expect(joined(0, 3.4)).toBe('first stretch here');
     expect(joined(3.4, 5.4)).toBe('Something else.');
     expect(joined(5.4, 10)).toBe('second stretch there');

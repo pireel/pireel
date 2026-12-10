@@ -1,7 +1,3 @@
-/**
- * Static demo gallery: every component × variant, three themes, live GSAP entrances.
- * Build: `pnpm demo` → demo/dist/index.html (self-contained apart from the GSAP CDN tag).
- */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";

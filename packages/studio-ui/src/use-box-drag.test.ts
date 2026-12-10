@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { customBlock, mediaBlock, titleBlock } from '@pireel/studio-engine/composition';
+import { mediaBlock, titleBlock } from '@pireel/studio-engine/composition';
 import { scalesProportionallyOnCanvas, snapCanvasRotation, visualCornerScaleFactor } from '@pireel/studio-ui/use-box-drag';
 
 describe('canvas block transform interaction', () => {
   it('keeps visual media and Motion components proportional while ordinary titles can reflow', () => {
     expect(scalesProportionallyOnCanvas(mediaBlock({ startSec: 0, durationSec: 2 }))).toBe(true);
     expect(scalesProportionallyOnCanvas(titleBlock({ text: '普通标题', startSec: 0, durationSec: 2 }))).toBe(false);
-    expect(scalesProportionallyOnCanvas(customBlock({ innerHtml: '', timelineBody: '', startSec: 0, durationSec: 2 }))).toBe(true);
+    expect(scalesProportionallyOnCanvas({ id: 'cst_1', templateId: 'custom', slots: { innerHtml: '', timelineBody: '' }, startSec: 0, durationSec: 2, trackIndex: 2 })).toBe(true);
   });
 
   it('magnetizes cardinal angles and uses 15-degree steps while Shift is held', () => {

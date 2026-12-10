@@ -1,4 +1,3 @@
-/** Atomic canvas edits shared by the live browser, manual UI and offline MCP executor. */
 
 import type { AsrSegment } from './build-blocks';
 import {
@@ -29,12 +28,6 @@ export type CanvasDocumentEditResult =
     }
   | { ok: false; document: EditorDocumentV2; error: EditorCommandError };
 
-/**
- * Changes the canonical canvas and re-derives managed captions against its new line budget. The
- * canvas command uniformly rebases native-media boxes around their relative centres and re-fits
- * untouched media; framing stays attached to the clip. The transaction is published only after both
- * commands succeed, so a locked caption lane cannot leave new dimensions with stale geometry.
- */
 export function applyCanvasDocumentEdit(input: CanvasDocumentEditInput): CanvasDocumentEditResult {
   const sourceDocument = syncCaptionTranscripts(input.document, input.mainTranscript, input.clipTranscripts);
   const canvas = applyEditorCommand(sourceDocument, {

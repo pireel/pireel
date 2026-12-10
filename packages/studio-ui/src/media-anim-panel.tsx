@@ -1,23 +1,18 @@
 'use client';
 
-/**
- * Media block motion panel (the "Motion" entry on the floating bar): one set of SVG effect cards each
- * for enter/exit (same pattern as the framing panel — 1:1 frame + motion sketch, title below the image),
- * plus duration pills. Applies to the currently selected media block; closes automatically when selection clears.
- */
 
 import { t } from './i18n';
 
 export type MediaAnimValue = { enter?: string; exit?: string; dur?: number };
 
-const ENTERS = [
+export const MEDIA_ENTERS = [
   ['none', 'common.none'],
   ['fade', 'panels.fadeIn'],
   ['slide', 'panels.slide'],
   ['rise', 'panels.rise'],
   ['scale', 'common.zoomIn'],
 ] as const;
-const EXITS = [
+export const MEDIA_EXITS = [
   ['none', 'common.none'],
   ['fade', 'panels.fadeOut'],
   ['slide', 'panels.slideOut'],
@@ -27,20 +22,15 @@ const EXITS = [
 
 const ACCENT = 'var(--color-accent, #f1ce55)';
 
-/** A single motion card: 96×96 frame, media = light rounded rect, motion trail = afterimages + accent arrow. */
 function AnimPreview({ effect, phase }: { effect: string; phase: 'in' | 'out' }) {
-  // Media placeholder rect (afterimages reuse the same shape at low opacity)
   const R = (x: number, y: number, o: number, w = 40, h = 28) => <rect x={x} y={y} width={w} height={h} rx="5" className="fill-ink-4/40" opacity={o} />;
-  // Dashed outline (scale target/start shape)
   const D = (x: number, y: number, w: number, h: number) => (
     <rect x={x} y={y} width={w} height={h} rx="5" fill="none" stroke="currentColor" strokeOpacity="0.4" strokeWidth="1.5" strokeDasharray="4 3" />
   );
-  // Accent arrow: shaft + head
   const A = (d: string) => <path d={d} fill="none" stroke={ACCENT} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />;
   let inner: React.ReactNode;
   switch (effect) {
     case 'fade':
-      // Fade: three same-shape cells with an opacity gradient (in = more solid, out = more faint)
       inner = (
         <>
           {R(7, 40, phase === 'in' ? 0.15 : 0.95, 24, 16)}
@@ -50,7 +40,6 @@ function AnimPreview({ effect, phase }: { effect: string; phase: 'in' | 'out' })
       );
       break;
     case 'slide':
-      // Slide: horizontal afterimage trail + rightward arrow (in = trail on the left settling into solid, out = solid throwing off a trail)
       inner =
         phase === 'in' ? (
           <>
@@ -69,7 +58,6 @@ function AnimPreview({ effect, phase }: { effect: string; phase: 'in' | 'out' })
         );
       break;
     case 'rise':
-      // Rise: vertical afterimage + upward arrow (in = floats up from below, out = keeps floating up and off)
       inner =
         phase === 'in' ? (
           <>
@@ -88,7 +76,6 @@ function AnimPreview({ effect, phase }: { effect: string; phase: 'in' | 'out' })
         );
       break;
     case 'scale':
-      // Scale: dashed shape → solid shape + diagonal arrows (in = grows with arrows pointing out, out = shrinks with arrows pointing in)
       inner =
         phase === 'in' ? (
           <>
@@ -107,7 +94,6 @@ function AnimPreview({ effect, phase }: { effect: string; phase: 'in' | 'out' })
         );
       break;
     default:
-      // None: empty frame + slash (same marker as "None" in the framing panel)
       inner = <line x1="14" y1="82" x2="82" y2="14" stroke="currentColor" strokeOpacity="0.45" strokeWidth="3" strokeLinecap="round" />;
   }
   return (
@@ -156,21 +142,20 @@ export function MediaAnimPanel({
   anim: MediaAnimValue;
   onChange: (patch: Partial<{ enter: string; exit: string; dur: number }>) => void;
 }) {
-  const enter = anim.enter ?? 'fade';
+  const enter = anim.enter ?? 'none';
   const exit = anim.exit ?? 'none';
   const dur = anim.dur ?? 0.5;
   return (
     <div data-block-selection-keep className="flex h-full min-h-0 w-full flex-col">
-      {/* Title/close live in the popover header; only a one-line note remains here */}
       <div className="border-line text-ink-4 border-b px-3 py-1.5 text-[10.5px]">{t('panels.appliesSelectedImageVideo')}</div>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-3 text-[11.5px]">
         <section className="flex flex-col gap-1.5">
           <div className="text-ink font-medium">{t('panels.enter')}</div>
-          <AnimCards options={ENTERS} phase="in" value={enter} onPick={(v) => onChange({ enter: v })} />
+          <AnimCards options={MEDIA_ENTERS} phase="in" value={enter} onPick={(v) => onChange({ enter: v })} />
         </section>
         <section className="flex flex-col gap-1.5">
           <div className="text-ink font-medium">{t('panels.exit')}</div>
-          <AnimCards options={EXITS} phase="out" value={exit} onPick={(v) => onChange({ exit: v })} />
+          <AnimCards options={MEDIA_EXITS} phase="out" value={exit} onPick={(v) => onChange({ exit: v })} />
         </section>
         <section className="flex flex-col gap-1.5">
           <div className="text-ink font-medium">{t('common.duration')}</div>

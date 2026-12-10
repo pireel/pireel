@@ -1,6 +1,5 @@
 import type { GenTemplate } from '@pireel/studio-ui/gen-templates/types';
 
-/** "Poster Design" image templates (curated from the open-source leaderboard, preview images re-hosted on R2). */
 export const POSTER_TEMPLATES: GenTemplate[] = [
   {
     id: '2008976966255337666',

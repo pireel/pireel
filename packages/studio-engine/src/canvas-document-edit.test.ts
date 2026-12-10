@@ -18,7 +18,7 @@ function captionDocument() {
   const composition = {
     ...emptyComposition(),
     video: { url: 'blob:runtime-main', durationSec: 8, sourceWidth: 1920, sourceHeight: 1080 },
-    shots: [{ id: 'main', srcStart: 0, srcEnd: 8, treatment: 'full' as const }],
+    shots: [{ id: 'main', srcStart: 0, srcEnd: 8 }],
     blocks: [{ id: 'old-caption', templateId: 'caption', slots: {}, startSec: 0, durationSec: 7.2, trackIndex: 1 }],
   };
   const document = compositionToEditorDocument({
@@ -100,7 +100,7 @@ describe('atomic V2 canvas edit', () => {
           id: 'insert-clip', kind: 'media', assetId: 'insert', startFrame: 0, durationFrames: 90,
           enabled: true, sourceInSec: 0, sourceOutSec: 3,
           box: { x: 0.1, y: 0.2, w: 0.6, h: 0.6 },
-          keyframes: { box: [{ frame: 30, x: 0.2, y: 0.1, w: 0.4, h: 0.8 }] },
+          keyframes: { placement: [{ frame: 30, box: { x: 0.2, y: 0.1, w: 0.4, h: 0.8 } }] },
         },
         {
           id: 'poster-clip', kind: 'media', assetId: 'poster', startFrame: 90, durationFrames: 30,
@@ -123,7 +123,7 @@ describe('atomic V2 canvas edit', () => {
     expect(clips[0]).toMatchObject({
       id: 'insert-clip',
       box: { x: 0.1, y: 0.4051, w: 0.6, h: 0.1898 },
-      keyframes: { box: [{ frame: 30, x: 0.2, y: 0.3734, w: 0.4, h: 0.2531 }] },
+      keyframes: { placement: [{ frame: 30, box: { x: 0.2, y: 0.3734, w: 0.4, h: 0.2531 } }] },
     });
     expect(clips[1]).toMatchObject({
       id: 'poster-clip', box: { x: 0.2, y: 0.2, w: 0.5, h: 0.5 },

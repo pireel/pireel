@@ -1,13 +1,3 @@
-/**
- * ranking — a top-N counted down to the winner.
- *
- * Variants:
- *  - countdown  lower places appear first, the #1 lands last on an accent slab. The default.
- *  - podium     all places at once as columns of rising height, #1 tallest in the middle.
- *
- * Rows are given best-first (#1 first); the countdown reveals them in reverse, paced across the
- * block's life when known.
- */
 
 import { esc, tk, type RenderCtx, type RenderResult } from '../contract';
 import { SURFACE_FIELDS, inkOn, surfaceCss } from '../surface';

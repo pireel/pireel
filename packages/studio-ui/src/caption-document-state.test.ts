@@ -20,7 +20,7 @@ function documentWithNarrative() {
     enabled: true,
     sourceInSec: 0,
     sourceOutSec: 8,
-    properties: { treatment: 'full' },
+    properties: {},
   } satisfies NarrativeTimelineClip];
   return document;
 }
@@ -87,7 +87,7 @@ describe('caption document state', () => {
         theme: 'general',
         video: null,
         blocks: [],
-        shots: [{ id: 'inserted-shot', src: 'blob:runtime-source', srcStart: 0, srcEnd: 8, treatment: 'full' }],
+        shots: [{ id: 'inserted-shot', src: 'blob:runtime-source', srcStart: 0, srcEnd: 8 }],
       },
       { 'blob:runtime-source': transcript },
     )).toMatchObject({ inserted: transcript });

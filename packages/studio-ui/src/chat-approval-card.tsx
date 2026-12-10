@@ -1,12 +1,5 @@
 'use client';
 
-/**
- * Generic approval boundary for a model-authored proposal.
- *
- * The card intentionally knows nothing about editing-plan fields. The model decides what is
- * material to the current proposal and supplies one user-facing content string; the host owns only
- * the stable Reject / Approve actions and the persisted decision state.
- */
 
 import { Check, X } from 'lucide-react';
 import type { StudioToolResult } from '@pireel/studio-engine/prompts';
@@ -14,9 +7,9 @@ import { resolveInteraction, usePendingInteraction } from '@pireel/studio-ui/int
 import type { ToolPartLike } from '@pireel/studio-ui/chat-tool-parts';
 import { t } from '@pireel/studio-ui/i18n';
 
-type ApprovalDecision = 'approved' | 'rejected';
+export type ApprovalDecision = 'approved' | 'rejected';
 
-export function ApprovalCard({ part }: { part: ToolPartLike }) {
+export function ApprovalCard({ part, conversation }: { part: ToolPartLike; conversation?: { answer?: (decision: ApprovalDecision) => void; decision?: ApprovalDecision | null } }) {
   const input = part.input as { title?: unknown; content?: unknown } | undefined;
   const errored = part.state === 'output-error';
   const active = part.state === 'input-available' || part.state === 'input-streaming';
@@ -26,15 +19,17 @@ export function ApprovalCard({ part }: { part: ToolPartLike }) {
   const content = typeof source?.content === 'string' && source.content.trim()
     ? source.content.trim()
     : active ? t('workbench.preparingApproval') : '';
-  const live = active && pendingInteraction !== null;
+  const live = conversation ? !!conversation.answer : active && pendingInteraction !== null;
   const out = part.output as StudioToolResult | undefined;
-  const rawDecision = (out?.data as { decision?: unknown } | undefined)?.decision;
+  const rawDecision = conversation ? conversation.decision : (out?.data as { decision?: unknown } | undefined)?.decision;
   const decision: ApprovalDecision | null = rawDecision === 'approved' || rawDecision === 'rejected' ? rawDecision : null;
 
   if (!content) return null;
 
   const decide = (next: ApprovalDecision) => {
-    if (live) resolveInteraction(next);
+    if (!live) return;
+    if (conversation) conversation.answer?.(next);
+    else resolveInteraction(next);
   };
 
   return (

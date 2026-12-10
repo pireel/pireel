@@ -6,11 +6,15 @@ import './kit-templates';
 import { assembleBlockHtml as assembleBlock } from './assemble';
 
 const comp = (shots: VideoShot[]): Composition => ({ ...emptyComposition(), shots });
-const shot = (id: string, srcStart: number, srcEnd: number, treatment?: VideoShot['treatment']): VideoShot => ({ id, srcStart, srcEnd, ...(treatment ? { treatment } : {}) } as VideoShot);
+const WINDOWS = { 'split-l': { x: 0, y: 0, w: 0.5, h: 1 }, 'split-r': { x: 0.5, y: 0, w: 0.5, h: 1 } } as const;
+const shot = (id: string, srcStart: number, srcEnd: number, framing?: keyof typeof WINDOWS | 'zoom'): VideoShot => ({
+  id, srcStart, srcEnd,
+  ...(framing === 'zoom' ? { crop: { x: 0.1, y: 0.1, w: 0.8, h: 0.8 } } : framing ? { box: WINDOWS[framing] } : {}),
+});
 
 describe('kit type ink follows what is behind the block', () => {
   it('reads the shot playing when the block starts', () => {
-    const c = comp([shot('a', 0, 4), shot('b', 4, 8, 'split-l'), shot('c', 8, 12, 'punch-in')]);
+    const c = comp([shot('a', 0, 4), shot('b', 4, 8, 'split-l'), shot('c', 8, 12, 'zoom')]);
     expect(blockBackdrop(c, 1)).toBe('footage');
     expect(blockBackdrop(c, 5)).toBe('page');
     expect(blockBackdrop(c, 9)).toBe('footage');
@@ -26,12 +30,26 @@ describe('kit type ink follows what is behind the block', () => {
   });
 });
 
+describe('where a kit component is settled', () => {
+  const body = (templateId: string, props: Record<string, unknown>, durationSec: number) =>
+    assembleBlock({ id: 'k9', templateId, slots: { props }, startSec: 0, durationSec, trackIndex: 2, box: { x: 0, y: 0, w: 0.5, h: 0.3 } }, comp([shot('a', 0, 10)])).timelineBody;
+
+  it('is the end of its timeline, when everything it builds is shown', () => {
+    expect(body('kit:checklist', { items: [{ text: 'One' }, { text: 'Two' }] }, 6)).toContain("if(!('settled' in tl.labels))tl.addLabel('settled',tl.duration());");
+  });
+
+  it('is where a lower third starts to leave', () => {
+    const timeline = body('kit:lowerThird', { title: 'Ada' }, 5);
+    expect(timeline).toContain("tl.addLabel('settled',4.4);");
+    expect(timeline.indexOf("tl.addLabel('settled',4.4);")).toBeLessThan(timeline.indexOf("if(!('settled' in tl.labels))"));
+  });
+});
+
 describe('shared property groups', () => {
   it('every registered component carries the same groups and the shared style fields', async () => {
     const { kitComponents } = await import('./kit-templates');
     for (const [id, def] of Object.entries(kitComponents as unknown as Record<string, { jsonSchema: { properties: Record<string, { 'x-group'?: string }> } }>)) {
       const props = def.jsonSchema.properties;
-      // Each component offers the shared style a person would change on it; most take all four.
       const style = id === 'code' ? ['textScale'] : ['accent', 'ink', 'font', 'textScale'];
       for (const key of style) expect(props[key]?.['x-group'], `${id}.${key}`).toBe('style');
       expect(props.variant?.['x-group'], id).toBe('layout');

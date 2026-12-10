@@ -9,7 +9,6 @@ function accepts(clip: TimelineClip, kind: EditorDocumentV2['assets'][string]['k
   return false;
 }
 
-/** Swap media identity while preserving clip timing, track, links, anchors and semantic placement. */
 export function swapEditorClipAsset(document: EditorDocumentV2, trackId: string, clipId: string, assetId: string): EditorCommandResult {
   const issue = validateEditorDocumentV2(document).find((candidate) => candidate.severity === 'error');
   if (issue) return commandFailure(document, 'invalid-document', issue.message, { path: issue.path });

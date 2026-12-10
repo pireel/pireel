@@ -10,6 +10,7 @@ import {
   projectV2ToLegacyComposition,
   validateEditorDocumentV2,
   type EditorDocumentV2,
+  type NarrativeTimelineClip,
 } from './editor-document';
 import { migrateLegacyProjectToV2 } from './editor-document/migration';
 
@@ -61,7 +62,7 @@ describe('EditorDocument V2 migration', () => {
 
     const projected = projectV2ToLegacyComposition(document);
     expect(projected.video).toBeNull();
-    expect(projected.shots).toEqual([{ id: 'main', src: 'blob:main', srcSig: 'main-sig', srcStart: 0, srcEnd: 10, treatment: 'full' }]);
+    expect(projected.shots).toEqual([{ id: 'main', src: 'blob:main', srcSig: 'main-sig', srcStart: 0, srcEnd: 10 }]);
   });
 
   it('recovers an uncut persisted source from DTO metadata after the runtime video object was stripped', () => {
@@ -84,11 +85,11 @@ describe('EditorDocument V2 migration', () => {
   });
 
   it('gives every narrative source an asset and explicit cumulative placement', () => {
-    const shots: VideoShot[] = [
-      { id: 's1', srcStart: 1, srcEnd: 3, treatment: 'full' },
+    const shots = [
+      { id: 's1', srcStart: 1, srcEnd: 3 },
       { id: 's2', src: 'blob:insert', srcSig: 'insert-sig', srcStart: 0, srcEnd: 1.5, treatment: 'punch-in' },
       { id: 's3', srcStart: 5, srcEnd: 6, treatment: 'corner-br' },
-    ];
+    ] as unknown as VideoShot[];
     const { document, issues } = migrate(
       { ...emptyComposition(), video: mainVideo, shots },
       {
@@ -106,6 +107,13 @@ describe('EditorDocument V2 migration', () => {
       ['s2', 60, 45],
       ['s3', 105, 30],
     ]);
+    const [plain, zoomed, cornered] = clips as NarrativeTimelineClip[];
+    expect(plain!.box).toBeUndefined();
+    expect(zoomed!.box).toBeUndefined();
+    expect(zoomed!.crop!.w).toBeLessThan(1);
+    expect(cornered!.box!.x + cornered!.box!.w).toBeCloseTo(0.98, 2);
+    expect(cornered!.radius).toBeGreaterThan(0);
+    for (const clip of clips as NarrativeTimelineClip[]) expect('treatment' in clip.properties).toBe(false);
     expect(Object.values(document.assets)).toHaveLength(2);
     const inserted = Object.values(document.assets).find((asset) => asset.locator.localSig === 'insert-sig')!;
     expect(inserted.locator.cloudKey).toBe('r2/insert');
@@ -231,7 +239,7 @@ describe('EditorDocument V2 migration', () => {
     const input = {
       ...emptyComposition(),
       video: mainVideo,
-      shots: [{ id: 's1', srcStart: 0, srcEnd: 4, treatment: 'full' as const }],
+      shots: [{ id: 's1', srcStart: 0, srcEnd: 4 }],
       blocks: [{ id: 'b1', templateId: 'custom', slots: {}, startSec: 1, durationSec: 2, trackIndex: 2 }],
     };
     const a = migrate(input, { videoSig: 'sig' }).document;

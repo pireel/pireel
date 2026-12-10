@@ -1,34 +1,15 @@
-/**
- * Edited-timeline trim mapping core (pure functions, no DOM).
- *
- * Model: the video is cut into an ordered list of "clips", each a kept range [srcStart, srcEnd) on the source video.
- * The edited timeline = each clip's source range placed END TO END (cut-out source ranges don't exist in the edit).
- *   - clip i's edited start = sum of all preceding clips' source lengths.
- *   - total edited duration = Σ each clip's source length.
- * Overlay blocks (captions/effects) use EDITED time; cutting a source-footage segment removes its corresponding
- * edited range, and blocks after it shift left as a whole (removeEditedInterval).
- *
- * CRUD:
- *   · read = editedToSrc / spans / editedDuration (edited↔src mapping)
- *   · add = splitAtEdited (split a clip in two at the playhead)
- *   · delete/trim = trimLeftAtEdited / trimRightAtEdited / deleteAtEdited (cut source footage, return the removed edited range)
- * Trim ops return { clips, removed }; removed=[a,b] is the erased range in edited time, passed to
- * removeEditedInterval to compress overlay blocks.
- */
 
-const EPS = 0.05; // edge guard: playhead too close to a clip's ends → split/trim disallowed
+const EPS = 0.05;
 
 export interface Clip {
   srcStart: number;
   srcEnd: number;
 }
 
-/** Clip source length (its contribution to edited duration). */
 export function clipLen(c: Clip): number {
   return Math.max(0, c.srcEnd - c.srcStart);
 }
 
-/** Total edited duration = Σ clip source lengths. */
 export function editedDuration(clips: Clip[]): number {
   return clips.reduce((a, c) => a + clipLen(c), 0);
 }
@@ -36,12 +17,10 @@ export function editedDuration(clips: Clip[]): number {
 export interface ClipSpan<T extends Clip> {
   clip: T;
   index: number;
-  /** This clip's start / end on the edited timeline. */
   editedStart: number;
   editedEnd: number;
 }
 
-/** Each clip's range on the edited timeline (placed end to end). */
 export function spans<T extends Clip>(clips: T[]): ClipSpan<T>[] {
   let acc = 0;
   return clips.map((clip, index) => {
@@ -51,36 +30,24 @@ export function spans<T extends Clip>(clips: T[]): ClipSpan<T>[] {
   });
 }
 
-/**
- * Edited time → which clip it lands in + the corresponding source time. edited is clamped to [0, total]; empty clips return null.
- * Convention: edited on a clip boundary belongs to the preceding clip (the end takes srcEnd).
- */
 export function editedToSrc(clips: Clip[], edited: number): { index: number; src: number } | null {
-  if (!clips.length) return null;
+  if (!clips.length || !Number.isFinite(edited)) return null;
   const total = editedDuration(clips);
   const te = Math.max(0, Math.min(total, edited));
   let acc = 0;
   for (let i = 0; i < clips.length; i++) {
     const l = clipLen(clips[i]!);
     if (te <= acc + l || i === clips.length - 1) {
-      return { index: i, src: clips[i]!.srcStart + (te - acc) };
+      const c = clips[i]!;
+      return { index: i, src: Math.min(Math.max(c.srcStart, c.srcEnd), c.srcStart + Math.max(0, te - acc)) };
     }
     acc += l;
   }
   return null;
 }
 
-/**
- * Source-domain match predicate: on the multi-source main track, clips can come from different source files,
- * where srcStart/srcEnd are on EACH FILE's own timeline. Source-time operations (word mapping/sentence deletion/
- * restore) may only intersect clips from the SAME source (usually the transcribed narration source); clips of
- * other sources skip matching and only contribute edited length — otherwise the two files' seconds collide
- * numerically (observed: deleting a narration sentence would wrongly cut a chunk of an insert clip). Default =
- * all participate (single-source case unchanged).
- */
 export type InSource<T extends Clip = Clip> = (c: T) => boolean;
 
-/** Source time → edited time (only when src falls inside a kept clip). Returns null if in a cut range / out of bounds. */
 export function srcToEdited<T extends Clip>(clips: T[], src: number, inSource: InSource<T> = () => true): number | null {
   let acc = 0;
   for (const c of clips) {
@@ -91,18 +58,12 @@ export function srcToEdited<T extends Clip>(clips: T[], src: number, inSource: I
   return null;
 }
 
-/* ============================ CRUD ============================ */
 
 export interface ClipEdit<T extends Clip> {
   clips: T[];
-  /** Erased edited range (from trim/delete); split removes nothing → null. Passed to removeEditedInterval to compress blocks. */
   removed: [number, number] | null;
 }
 
-/**
- * Split: at the edited playhead, split the containing clip in two (its source range splits at the cut). Content unchanged → removed=null.
- * makeRight builds the right half (usually = copy properties + new id).
- */
 export function splitAtEdited<T extends Clip>(
   clips: T[],
   edited: number,
@@ -118,44 +79,6 @@ export function splitAtEdited<T extends Clip>(
   return { clips: [...clips.slice(0, index), left, right, ...clips.slice(index + 1)], removed: null };
 }
 
-/** Trim left: cut the source footage LEFT of the playhead within the clip (srcStart→cut). */
-export function trimLeftAtEdited<T extends Clip>(clips: T[], edited: number): ClipEdit<T> {
-  const hit = editedToSrc(clips, edited);
-  if (!hit) return { clips, removed: null };
-  const { index, src } = hit;
-  const c = clips[index]!;
-  if (!(src > c.srcStart + EPS && src < c.srcEnd - EPS)) return { clips, removed: null };
-  const sp = spans(clips)[index]!;
-  const out = clips.map((x, i) => (i === index ? { ...x, srcStart: src } : x));
-  return { clips: out, removed: [sp.editedStart, edited] };
-}
-
-/** Trim right: cut the source footage RIGHT of the playhead within the clip (cut→srcEnd). */
-export function trimRightAtEdited<T extends Clip>(clips: T[], edited: number): ClipEdit<T> {
-  const hit = editedToSrc(clips, edited);
-  if (!hit) return { clips, removed: null };
-  const { index, src } = hit;
-  const c = clips[index]!;
-  if (!(src > c.srcStart + EPS && src < c.srcEnd - EPS)) return { clips, removed: null };
-  const sp = spans(clips)[index]!;
-  const out = clips.map((x, i) => (i === index ? { ...x, srcEnd: src } : x));
-  return { clips: out, removed: [edited, sp.editedEnd] };
-}
-
-/** Delete clip: remove the clip at the playhead. An empty track is a valid document state. */
-export function deleteAtEdited<T extends Clip>(clips: T[], edited: number): ClipEdit<T> {
-  const hit = editedToSrc(clips, edited);
-  if (!hit) return { clips, removed: null };
-  const sp = spans(clips)[hit.index]!;
-  return { clips: clips.filter((_, i) => i !== hit.index), removed: [sp.editedStart, sp.editedEnd] };
-}
-
-/**
- * Remove range: erase edited time [a,b) — each clip keeps the part outside the range (clips spanning the range
- * split into left/right halves, the right built via makeRight). The range may span multiple clips. An empty
- * result is valid: the primary lane is document structure, not a requirement to retain footage. `removed` is
- * the clamped [a,b], passed to sibling-track ripple helpers.
- */
 export function removeEditedRange<T extends Clip>(
   clips: T[],
   a: number,
@@ -170,25 +93,15 @@ export function removeEditedRange<T extends Clip>(
   for (const sp of spans(clips)) {
     const { clip, editedStart, editedEnd } = sp;
     if (editedEnd <= lo + 1e-9 || editedStart >= hi - 1e-9) {
-      out.push(clip); // entirely outside the range
+      out.push(clip);
       continue;
     }
-    // keep left side (clip starts before the range)
     if (editedStart < lo - 1e-9) out.push({ ...clip, srcEnd: clip.srcStart + (lo - editedStart) });
-    // keep right side (clip ends after the range) — new clip (new id from makeRight)
     if (editedEnd > hi + 1e-9) out.push(makeRight(clip, clip.srcStart + (hi - editedStart), clip.srcEnd));
   }
   return { clips: out, removed: [lo, hi] };
 }
 
-/**
- * Delete a batch of SOURCE-time ranges (transcript-driven editing: delete sentence/silence/filler word).
- * Each source range maps to edited range(s) under the current edit (may span multiple clips → multiple segments),
- * deleted DESCENDING within a range — source coords are unaffected by cuts so ranges may be any order, but edited
- * coords shift on every cut, so within a range it must be descending. removed = the actually-deleted edited ranges,
- * in ORDER OF DELETION: overlay blocks must run removeEditedInterval in the same order (each cut's coords are the
- * "before this cut" edited frame).
- */
 export function removeSrcRanges<T extends Clip>(
   clips: T[],
   srcRanges: [number, number][],
@@ -200,7 +113,7 @@ export function removeSrcRanges<T extends Clip>(
   for (const [s, e] of srcRanges) {
     const segs: [number, number][] = [];
     for (const sp of spans(cur)) {
-      if (!inSource(sp.clip)) continue; // other-source clips: different source-time domain, skip matching
+      if (!inSource(sp.clip)) continue;
       const a = Math.max(sp.clip.srcStart, s);
       const b = Math.min(sp.clip.srcEnd, e);
       if (b - a > 0.04) segs.push([sp.editedStart + (a - sp.clip.srcStart), sp.editedStart + (b - sp.clip.srcStart)]);
@@ -216,25 +129,6 @@ export function removeSrcRanges<T extends Clip>(
   return { clips: cur, removed };
 }
 
-/** src time → edited time (loose: if in a cut range, take the first surviving point after it; out of bounds → the end). */
-export function srcToEditedLoose<T extends Clip>(clips: T[], src: number, inSource: InSource<T> = () => true): number {
-  const sp = spans(clips);
-  let lastEnd = 0;
-  for (const x of sp) {
-    if (!inSource(x.clip)) continue; // other sources: only occupy edited length (already in spans), skip source-time matching
-    if (src < x.clip.srcStart) return x.editedStart;
-    if (src < x.clip.srcEnd) return x.editedStart + (src - x.clip.srcStart);
-    lastEnd = x.editedEnd;
-  }
-  return lastEnd || (sp.length ? sp[sp.length - 1]!.editedEnd : 0);
-}
-
-/**
- * Restore a SOURCE-time range (transcript: click a deleted word to bring it back). Find the gaps in [s,e) not
- * currently covered, prefer merging into a source-adjacent clip (srcEnd/srcStart touch, only if canMerge allows
- * — don't over-extend a shot that has a partner), otherwise insert a new clip sorted by srcStart. Already fully
- * present = returned unchanged.
- */
 export function restoreSrcRange<T extends Clip>(
   clips: T[],
   s: number,
@@ -243,11 +137,6 @@ export function restoreSrcRange<T extends Clip>(
   canMerge: (c: T) => boolean = () => true,
   inSource: InSource<T> = () => true,
 ): T[] {
-  // Multi-source: restore runs only among THIS source's clips (sort/merge/insert all use this source's srcStart
-  // semantics); other-source clips are lifted out first, each remembering its predecessor's srcStart, then
-  // reattached after the restored clip whose range still covers that srcStart. Merging can move a predecessor's
-  // srcStart down (next-merge) as well as its srcEnd up (prev-merge), but its original srcStart always stays
-  // inside its range, and in-source ranges never overlap, so containment identifies the predecessor uniquely.
   const foreign = clips.filter((c) => !inSource(c));
   if (foreign.length) {
     const anchors: { clip: T; afterSrcStart: number | null }[] = [];
@@ -260,14 +149,26 @@ export function restoreSrcRange<T extends Clip>(
       anchors.push({ clip: c, afterSrcStart: lastSrc ? lastSrc.srcStart : null });
     }
     const restored = restoreSrcRange(clips.filter(inSource), s, e, make, canMerge);
+    const placed = new Set<number>();
     const out: T[] = [];
-    for (const a of anchors) if (a.afterSrcStart == null) out.push(a.clip);
+    anchors.forEach((a, index) => {
+      if (a.afterSrcStart == null) {
+        out.push(a.clip);
+        placed.add(index);
+      }
+    });
     for (const c of restored) {
       out.push(c);
-      for (const a of anchors) if (a.afterSrcStart != null && a.afterSrcStart >= c.srcStart - 1e-6 && a.afterSrcStart < c.srcEnd - 1e-6) out.push(a.clip);
+      anchors.forEach((a, index) => {
+        if (!placed.has(index) && a.afterSrcStart != null && a.afterSrcStart >= c.srcStart - 1e-6 && a.afterSrcStart < c.srcEnd - 1e-6) {
+          out.push(a.clip);
+          placed.add(index);
+        }
+      });
     }
-    // predecessor unexpectedly gone (theoretically impossible, restore deletes no clips): fall back to appending at the end, lose nothing
-    for (const a of anchors) if (!out.includes(a.clip)) out.push(a.clip);
+    anchors.forEach((a, index) => {
+      if (!placed.has(index)) out.push(a.clip);
+    });
     return out;
   }
   const sorted = [...clips].sort((a, b) => a.srcStart - b.srcStart);
@@ -302,77 +203,52 @@ export function restoreSrcRange<T extends Clip>(
   return out;
 }
 
-/** Delete clip (by id). */
-export function deleteClipById<T extends Clip & { id: string }>(clips: T[], id: string): ClipEdit<T> {
-  const i = clips.findIndex((c) => c.id === id);
-  if (i < 0) return { clips, removed: null };
-  const sp = spans(clips)[i]!;
-  return { clips: clips.filter((_, j) => j !== i), removed: [sp.editedStart, sp.editedEnd] };
-}
-
-/* ============================ Block compression (edited time) ============================ */
-
 interface Timed {
   startSec: number;
   durationSec: number;
 }
 
-/**
- * Erase range [a,b) from the edited timeline and compress: blocks before it stay, blocks after shift left by (b-a),
- * blocks spanning the range have the overlapping part cut off, blocks entirely inside the deleted range are dropped.
- */
 export function removeEditedInterval<B extends Timed>(blocks: B[], a: number, b: number, minDur = 0.1): B[] {
-  if (b - a <= 0) return blocks;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b - a <= 0) return blocks;
   const gap = b - a;
   const out: B[] = [];
   for (const blk of blocks) {
     const s = blk.startSec;
     const e = blk.startSec + blk.durationSec;
     if (e <= a) {
-      out.push(blk); // entirely before
+      out.push(blk);
     } else if (s >= b) {
-      out.push({ ...blk, startSec: s - gap }); // entirely after → shift left
+      out.push({ ...blk, startSec: s - gap });
     } else {
-      // spans/inside the deleted range: keep the part outside, compress
       const keptBefore = Math.max(0, a - s);
       const keptAfter = Math.max(0, e - b);
       const newDur = keptBefore + keptAfter;
-      if (newDur < minDur) continue; // basically all inside the deleted range → drop
+      if (newDur < minDur) continue;
       out.push({ ...blk, startSec: Math.min(s, a), durationSec: newDur });
     }
   }
   return out;
 }
 
-/**
- * Pause-tightening margin math (shared by remove_words' two executors and the cleanup eval):
- * the agent passes FULL gap ranges + keepGapSec, and the tool leaves the breathing room — the
- * model never does boundary arithmetic (mature cut planners keep their 60/150/320ms kept-gap
- * in code the same way). Each range shrinks symmetrically by keepGapSec/2 per side; ranges that
- * would drop below minCut seconds are removed entirely (the gap is already tight enough).
- */
 export function tightenCutRanges(
   ranges: { from: number; to: number }[],
   keepGapSec: number,
   minCut = 0.1,
 ): { from: number; to: number }[] {
-  const half = Math.min(Math.max(keepGapSec, 0), 1.5) / 2;
+  const keep = Number.isFinite(keepGapSec) ? keepGapSec : 0;
+  const half = Math.min(Math.max(keep, 0), 1.5) / 2;
   if (half <= 0) return ranges.filter((r) => r.to - r.from >= minCut);
   return ranges
     .map((r) => ({ from: r.from + half, to: r.to - half }))
     .filter((r) => r.to - r.from >= minCut);
 }
 
-/** Seconds of a source-clock range [s,e] surviving the current edit, summed over clips matching `pred`. */
 export function aliveDurWhere(clips: { srcStart: number; srcEnd: number }[], pred: (c: never) => boolean, s: number, e: number): number {
   let d = 0;
   for (const c of clips) if (pred(c as never)) d += Math.max(0, Math.min(c.srcEnd, e) - Math.max(c.srcStart, s));
   return d;
 }
 
-/** One dead-air region in the narration. `after` = the row it follows (-1 = recording head);
- *  `wi` present = a pause INSIDE row `after`, sitting after that word. Edges (pre-roll head /
- *  post-roll tail) are tagged — cut policy treats them asymmetrically. */
 export interface NarrationGap {
   after: number;
   wi?: number;
@@ -381,14 +257,6 @@ export interface NarrationGap {
   edge?: 'head' | 'tail';
 }
 
-/**
- * The ONE dead-air inventory for the narration — the script panel, the browser transcript and the
- * offline transcript all enumerate silence through here. Two implementations of "where is the dead
- * air" is exactly how the agent and the panel end up disagreeing about the same recording.
- * Inter-sentence gaps, mid-sentence stalls (TRUE word timestamps only — estimated ones interpolate
- * and would invent gaps), the pre-roll head, and — when the recording length is known — the
- * post-roll tail; everything at `minPauseSec` (0.8s: shorter is speech rhythm, not dead air).
- */
 export function narrationGaps(
   segs: { start: number; end: number; words?: { start: number; end: number }[] }[],
   videoDurationSec?: number,
@@ -409,19 +277,6 @@ export function narrationGaps(
   return out;
 }
 
-/**
- * Per-row edit-state marks for the narration transcript — the transcript the agent reads must be
- * the CURRENT truth, not the immutable source table (an agent that re-reads after cutting and sees
- * a pristine script is blind: it re-issues the same ranges and reports numbers the editor can't
- * show). Rows keep their stable source timestamps for addressing; these marks carry what happened:
- *  - prefix: '[REMOVED] ' when a sentence no longer survives, '[partly cut, X.Xs kept] ' when part does;
- *  - gapNote: dead air from the narrationGaps inventory, with its tightened state — the agent reads
- *    dead air from here instead of doing its own row arithmetic, and never re-cuts one already
- *    marked. Inner pauses carry their exact source range (sentence timestamps can't locate them).
- *  - head/tail: the recording's pre-roll and post-roll silence as their own lines — without them
- *    the agent can see every gap except the two the cleanup guide tells it to check first.
- * Empty clips (virgin timeline, no shots yet) = gap positions still noted, no cut state.
- */
 export function narrationRowMarks(
   segs: { start: number; end: number; words?: { start: number; end: number }[] }[],
   clips: { srcStart: number; srcEnd: number }[],
@@ -460,26 +315,38 @@ export function narrationRowMarks(
   return { rows, head, tail };
 }
 
-/** One removed interval as recorded DURING a back-to-front multi-cut (positions are pre-removal
- *  edited seconds at the moment that cut was applied), plus an optional transcript snippet. */
 export interface CutSeamEntry {
   at: number;
   len: number;
   text?: string;
 }
 
-/**
- * Final seam positions after a back-to-front multi-cut. Ranges are removed in descending order so
- * each recorded position is exact at its own removal — but every EARLIER cut applied afterwards
- * shifts it left by that cut's length. The receipt must speak the final timeline (the one the user
- * scrubs), so: seam = recorded position − total length of removed intervals earlier in the timeline.
- */
 export function finalizeCutSeams(entries: CutSeamEntry[]): { atSec: number; removedSec: number; text?: string }[] {
-  return entries
-    .map((e) => ({
-      atSec: Math.round((e.at - entries.reduce((a, o) => a + (o.at < e.at ? o.len : 0), 0)) * 10) / 10,
-      removedSec: Math.round(e.len * 10) / 10,
-      ...(e.text ? { text: e.text } : {}),
-    }))
-    .sort((a, b) => a.atSec - b.atSec);
+  const indexed: Array<{ entry: CutSeamEntry; slot: number }> = [];
+  for (const entry of entries) {
+    if (Number.isFinite(entry.at) && Number.isFinite(entry.len)) indexed.push({ entry, slot: indexed.length });
+  }
+  if (!indexed.length) return [];
+  indexed.sort((a, b) => (a.entry.at < b.entry.at ? -1 : a.entry.at > b.entry.at ? 1 : a.slot - b.slot));
+  const out = new Array<{ atSec: number; removedSec: number; text?: string }>(indexed.length);
+  let removedBefore = 0;
+  let groupStart = 0;
+  while (groupStart < indexed.length) {
+    const at = indexed[groupStart]!.entry.at;
+    let groupEnd = groupStart;
+    let groupLen = 0;
+    while (groupEnd < indexed.length && indexed[groupEnd]!.entry.at === at) {
+      const item = indexed[groupEnd]!;
+      out[item.slot] = {
+        atSec: Math.round((at - removedBefore) * 10) / 10,
+        removedSec: Math.round(item.entry.len * 10) / 10,
+        ...(item.entry.text ? { text: item.entry.text } : {}),
+      };
+      groupLen += item.entry.len;
+      groupEnd += 1;
+    }
+    removedBefore += groupLen;
+    groupStart = groupEnd;
+  }
+  return out.sort((a, b) => (a.atSec < b.atSec ? -1 : a.atSec > b.atSec ? 1 : 0));
 }

@@ -13,7 +13,6 @@ export interface ProjectOutputTab {
   canvasHeight: number;
 }
 
-/** Reveal a tab by scrolling this strip only, without moving the workbench or timeline. */
 export function projectOutputRevealScrollLeft(
   currentScrollLeft: number,
   viewport: Pick<DOMRect, 'left' | 'right'>,
@@ -24,7 +23,6 @@ export function projectOutputRevealScrollLeft(
   return currentScrollLeft;
 }
 
-/** Independent edits share a project library; each tab opens its own timeline. */
 export function ProjectOutputSwitcher({
   outputs,
   activeId,
@@ -47,13 +45,11 @@ export function ProjectOutputSwitcher({
   deleteLabel: string;
   untitledLabel: string;
   switching?: boolean;
-  /** An agent turn is running: switching/creating/deleting would retarget its remaining tool calls. */
   locked?: boolean;
   lockedHint?: string;
   onSwitch: (id: string) => void;
   onCreate: () => void;
   onDelete: (id: string) => void;
-  /** Controls before the tabs (e.g. the timeline collapse toggle). */
   leading?: ReactNode;
 }) {
   const stripRef = useRef<HTMLDivElement | null>(null);
@@ -105,7 +101,7 @@ export function ProjectOutputSwitcher({
           const active = output.id === activeId;
           const title = output.title || `${untitledLabel} ${index + 1}`;
           return (
-            <div key={output.id} role="presentation" data-output-id={output.id} className={`group relative flex min-w-28 max-w-52 shrink-0 items-stretch border-b-2 ${active ? 'border-ink bg-panel-2/35 text-ink' : 'border-transparent text-ink-3 hover:bg-panel-2/20 hover:text-ink'}`}>
+            <div key={output.id} role="presentation" data-output-id={output.id} className={`group relative flex min-w-28 max-w-52 shrink-0 items-stretch border-b-2 ${active ? 'border-ink bg-panel-2 text-ink' : 'border-transparent text-ink-3 hover:bg-panel-2/50 hover:text-ink'}`}>
               <button
                 type="button"
                 role="tab"

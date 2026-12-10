@@ -10,11 +10,6 @@ interface PreviewStageGeometryInput {
   canvasH: number;
 }
 
-/**
- * Fit the video canvas inside the preview while reserving room for selection controls.
- * The canvas and every parent-side overlay consume this one geometry, so adding chrome
- * space cannot desynchronise hit testing, drag handles or iframe scaling.
- */
 export function previewStageGeometry({
   areaW,
   areaH,
@@ -35,8 +30,6 @@ export function previewStageGeometry({
     };
   }
 
-  // Keep the full 48px toolbar/handle lane whenever the panel can afford it. In a
-  // very short panel, preserve a usable canvas first and reduce the lane symmetrically.
   const gutterY = Math.min(
     PREVIEW_STAGE_VERTICAL_GUTTER_PX,
     Math.max(0, (areaH - PREVIEW_STAGE_MIN_VISIBLE_HEIGHT_PX) / 2),

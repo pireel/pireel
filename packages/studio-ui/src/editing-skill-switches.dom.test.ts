@@ -14,7 +14,6 @@ it('lists every editing skill as a switch and keeps their order when one is flip
   act(() => root.render(createElement(EditingSkillSwitches, { value: ['captions', 'rough-cut'], onChange })));
   const switches = [...host.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
   const named = (id: Parameters<typeof editingSkillName>[0]) => switches.find(element => element.getAttribute('aria-label') === editingSkillName(id))!;
-  // Graphics and B-roll are one switch: seven skills, six switches.
   expect(switches).toHaveLength(6);
   expect(named('captions').getAttribute('aria-checked')).toBe('true');
   const visuals = switches.find(element => element.getAttribute('aria-label') === visualsName())!;

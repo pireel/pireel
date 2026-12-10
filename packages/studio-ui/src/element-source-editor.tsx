@@ -1,20 +1,5 @@
 'use client';
 
-/**
- * Component source editor — the third layer of editing (direct stage edit / AI edit / source edit),
- * closing the loop on the same surface as the other two:
- *  - The stage is the live preview: edits (after debounce) go straight to the main composition
- *    (double-buffered, no flicker), no separate isolated preview. Only "Apply" commits; closing
- *    (or switching away) without applying lets the parent restore the state from open time / last apply.
- *  - lint shares the LLM contract: hand-edited source also goes through lintBlock + JS syntax compile;
- *    hard errors don't hit the stage and block Apply (previously a human could paste unscoped CSS here
- *    that polluted the whole video, while the LLM couldn't).
- *  - AI present: one instruction input at the bottom runs compose on the **current draft** (equivalent
- *    to apply_component), result fills back into the draft (still via the same live-preview→apply flow),
- *    no need to switch back to chat to re-locate.
- * The two panes align to the data model (innerHtml / timelineBody), no more single-document round-trips
- * (the old combine/split lost edge cases).
- */
 
 import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, Repeat, Sparkles } from 'lucide-react';
@@ -32,16 +17,11 @@ export interface SourceDraft {
 interface ElementSourceEditorProps {
   block: Block;
   boxPx?: { w: number; h: number };
-  /** Generation lock: this component is being AI-generated/rewritten, editor is read-only */
   locked: boolean;
-  /** Push draft to stage live (only called after debounce, with no hard lint errors) */
   onDraft: (draft: SourceDraft) => void;
-  /** Commit: draft becomes the component's new state (closing no longer restores) */
   onApply: (draft: SourceDraft) => void;
-  /** Loop-play this component's time window (for tuning animation) */
   loop: boolean;
   onLoop: (on: boolean) => void;
-  /** Let AI edit using the current draft as the base; onNote streams back what the model is saying */
   runAi: (instruction: string, draft: SourceDraft, onNote: (note: string) => void) => Promise<SourceDraft | null>;
 }
 
@@ -50,14 +30,12 @@ interface Issue {
   message: string;
 }
 
-/** Static check on the draft: lintBlock (same contract as LLM output) + JS syntax compile (lint doesn't parse syntax). */
 function checkDraft(blockId: string, draft: SourceDraft, propsSchema: string | undefined, boxPx?: { w: number; h: number }): Issue[] {
   const issues: Issue[] = lintBlock({ blockId, innerHtml: draft.innerHtml, timelineBody: draft.timelineBody, propsSchema, boxPx }).map((i) => ({
     hard: HARD_LINT_CODES.has(i.code),
     message: i.message,
   }));
   try {
-    // Same compile as assembleHtml's timelineScript, surfacing syntax errors early in the editor
     new Function('tl', draft.timelineBody);
   } catch (e) {
     issues.unshift({ hard: true, message: t('chatGen.animationScriptSyntaxError', { msg: e instanceof Error ? e.message : String(e) }) });
@@ -66,14 +44,12 @@ function checkDraft(blockId: string, draft: SourceDraft, propsSchema: string | u
 }
 
 export function ElementSourceEditor({ block, boxPx, locked, onDraft, onApply, loop, onLoop, runAi }: ElementSourceEditorProps) {
-  // Draft is read once on mount (parent's key=block.id resets it on block change) — afterward,
-  // changes to the block prop are our own live-apply reflow and must not flow back into the draft
   const [draft, setDraft] = useState<SourceDraft>(() => {
     const s = block.slots as { innerHtml?: unknown; timelineBody?: unknown };
     if (block.templateId === 'custom' && typeof s.innerHtml === 'string') {
       return { innerHtml: s.innerHtml, timelineBody: typeof s.timelineBody === 'string' ? s.timelineBody : '' };
     }
-    return renderBlock(block); // Template block: current render output as initial value (becomes custom after apply)
+    return renderBlock(block);
   });
   const [dirty, setDirty] = useState(false);
   const [issues, setIssues] = useState<Issue[]>([]);
@@ -85,15 +61,12 @@ export function ElementSourceEditor({ block, boxPx, locked, onDraft, onApply, lo
   const boxWidth = boxPx?.w;
   const boxHeight = boxPx?.h;
 
-  // Check + live push to stage: runs 500ms after typing stops; hard errors only report, don't push
-  // (bad CSS/script never enters the composition).
-  // onDraft via ref: parent passes it inline so the reference changes each render; putting it in deps would keep resetting the debounce
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const onDraftRef = useRef(onDraft);
   onDraftRef.current = onDraft;
   useEffect(() => {
-    if (!dirtyRef.current) return; // Don't check/push the initial value (erroring/rebuilding on open is annoying)
+    if (!dirtyRef.current) return;
     const h = setTimeout(() => {
       const found = checkDraft(block.id, draft, propsSchema, boxWidth !== undefined && boxHeight !== undefined ? { w: boxWidth, h: boxHeight } : undefined);
       setIssues(found);
@@ -128,7 +101,6 @@ export function ElementSourceEditor({ block, boxPx, locked, onDraft, onApply, lo
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-      {/* Title (source · block name) / close live in the popover header; this row only holds function buttons */}
       <div className="border-line flex items-center gap-2 border-b px-3 py-1.5">
         {locked && (
           <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-600">
@@ -152,7 +124,6 @@ export function ElementSourceEditor({ block, boxPx, locked, onDraft, onApply, lo
         </div>
       )}
 
-      {/* HTML + CSS */}
       <div className="text-ink-4 border-line flex items-center border-b px-3 py-1 text-[10px]">
         {t('chatGen.htmlCssSelectorsScoped', { id: block.id })}
       </div>
@@ -164,7 +135,6 @@ export function ElementSourceEditor({ block, boxPx, locked, onDraft, onApply, lo
         className="flex-[3]"
       />
 
-      {/* Animation */}
       <div className="text-ink-4 border-line flex items-center border-y px-3 py-1 text-[10px]">
         {t('chatGen.animationGsapLocalTime')}
       </div>
@@ -176,7 +146,6 @@ export function ElementSourceEditor({ block, boxPx, locked, onDraft, onApply, lo
         className="flex-[2]"
       />
 
-      {/* Check results: hard errors block push/apply, soft issues only warn */}
       {issues.length > 0 && (
         <div className="border-line max-h-20 overflow-auto border-t px-3 py-1.5">
           {issues.map((i, idx) => (
@@ -187,7 +156,6 @@ export function ElementSourceEditor({ block, boxPx, locked, onDraft, onApply, lo
         </div>
       )}
 
-      {/* AI edit: use current draft as base, result fills back into the draft */}
       <div className="border-line border-t px-3 py-2">
         {aiBusy && (
           <div className="text-ink-3 mb-1.5 flex items-center gap-1.5 text-[11px]">
@@ -220,7 +188,6 @@ export function ElementSourceEditor({ block, boxPx, locked, onDraft, onApply, lo
         </div>
       </div>
 
-      {/* Apply / status */}
       <div className="border-line flex items-center gap-2 border-t px-3 py-1.5">
         <span className="text-ink-4 text-[10px]">{t('chatGen.livePreviewHint')}</span>
         <button

@@ -1,64 +1,36 @@
-/**
- * Receipt delta — honest side-effect reporting for footage edits.
- *
- * Cutting/trimming footage ripples the edited timeline: overlay blocks after the
- * cut shift left, blocks spanning it get trimmed or silently dropped
- * (removeEditedInterval), and remove_words re-lays the caption layer. The
- * hand-written receipt summaries state the primary effect only, so the agent had
- * to re-read state (or guess) to learn what else moved. This module computes the
- * ACTUAL change from a before/after comp diff and attaches it to the receipt as
- * `data.delta` — agent-facing, English, compact:
- * - uniform block shifts collapse to one rule ({by, count, fromSec}) instead of
- *   an enumeration;
- * - the sentence-caption layer (whose blocks are regenerated wholesale by a
- *   relay) collapses to a single 'relaid' | 'shifted' | 'removed' flag;
- * - unchanged state is omitted; nothing changed → null (no delta key at all).
- */
 import { type Composition, isSentenceCaption, totalDuration } from './composition-core';
 
 export interface BlockShiftGroup {
-  /** Seconds the group moved (negative = earlier). */
   by: number;
   count: number;
-  /** Earliest original start among the shifted blocks. */
   fromSec: number;
-  /** Listed only for small groups; larger groups are fully described by the rule. */
   ids?: string[];
 }
 
 export interface BlockResize {
   id: string;
-  /** [startSec, endSec] before → after. */
   from: [number, number];
   to: [number, number];
 }
 
 export interface ReceiptDelta {
-  /** Canvas pixels before -> after. Normalized block/source coordinates remain stable across this change. */
   canvas?: { from: [number, number]; to: [number, number] };
-  /** Changed composition-level fields not described elsewhere (theme, captions, audio, source, etc.). */
   compositionUpdated?: string[];
-  /** Edited duration before → after. */
   durationSec?: [number, number];
   shotCount?: [number, number];
-  /** Existing shots whose source window, framing, grade, audio, or transition changed. */
   shotsUpdated?: { count: number; ids?: string[] };
   shotsAdded?: string[];
   shotsDropped?: string[];
   blocksShifted?: BlockShiftGroup[];
   blocksResized?: BlockResize[];
-  /** Existing blocks changed outside timeline move/resize (layout, content, style, layer, etc.). */
   blocksUpdated?: { count: number; ids?: string[] };
   blocksAdded?: string[];
-  /** Blocks that fell entirely inside the removed range and were dropped. */
   blocksDropped?: string[];
-  /** Sentence-caption layer aggregate: relaid = regenerated from the transcript, shifted = same lines moved, removed = layer gone. */
   captionLayer?: 'relaid' | 'shifted' | 'removed';
 }
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
 
-/** Diff two compositions into a compact agent-facing delta; null when nothing observable changed. */
 export function compReceiptDelta(before: Composition, after: Composition): ReceiptDelta | null {
   const delta: ReceiptDelta = {};
 
@@ -88,7 +60,6 @@ export function compReceiptDelta(before: Composition, after: Composition): Recei
   if (shotDropped.length) delta.shotsDropped = shotDropped;
   if (shotUpdated.length) delta.shotsUpdated = { count: shotUpdated.length, ...(shotUpdated.length <= 4 ? { ids: shotUpdated } : {}) };
 
-  // Sentence-caption layer: compare as one unit (relays regenerate every line block, enumerating them is noise)
   const caps0 = before.blocks.filter(isSentenceCaption);
   const caps1 = after.blocks.filter(isSentenceCaption);
   if (caps0.length && !caps1.length) delta.captionLayer = 'removed';
@@ -100,7 +71,6 @@ export function compReceiptDelta(before: Composition, after: Composition): Recei
     else if (moved(caps0, caps1)) delta.captionLayer = 'shifted';
   }
 
-  // Remaining blocks matched by id: uniform shifts collapse to rules, duration changes listed, disappearances reported
   const afterById = new Map(after.blocks.filter((b) => !isSentenceCaption(b)).map((b) => [b.id, b]));
   const shiftGroups = new Map<number, { count: number; fromSec: number; ids: string[] }>();
   const resized: BlockResize[] = [];

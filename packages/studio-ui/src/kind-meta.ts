@@ -1,9 +1,3 @@
-/**
- * Single source for block kind → name/icon/icon color (shared by element-library card footers and timeline chips).
- * Timeline and gallery each kept their own copy before and started to drift — add a new BlockKind here only.
- * Icon colors use the -500/600 steps that read well on the light theme; the timeline chip background
- * (a per-kind fill with opacity) is extended as KIND_CHIP inside studio-timeline.tsx, not in this base table.
- */
 
 import { ArrowLeftRight, Hash, Heading, Image as ImageIcon, List, Sparkles, Type, type LucideIcon } from 'lucide-react';
 import type { BlockKind } from '@pireel/studio-engine/composition';

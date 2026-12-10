@@ -87,8 +87,6 @@ export function insertEditorTrack(
   if (track.role === 'managedCaptions') {
     next = { ...next, semantics: { ...next.semantics, managedCaptionTrackId: track.id } };
   }
-  // Captions are pinned above picture: a new visual lane defaulting to max+1 (or asked for a
-  // stackOrder at/above the caption lane) takes that slot and the caption lane moves back on top.
   const pinned = pinCaptionsOnTop(next);
   const captionsMoved = pinned !== next;
   next = pinned;
@@ -181,7 +179,6 @@ export function patchEditorTrack(document: EditorDocumentV2, trackId: string, pa
   const tracks = [...document.timeline.tracks];
   tracks[trackIndex] = nextTrack;
   let next = withTracks(document, tracks);
-  // A stackOrder patch (agent update_track, lane reorder) never lifts picture above the captions.
   const pinned = pinCaptionsOnTop(next);
   const captionsMoved = pinned !== next;
   next = pinned;
@@ -190,7 +187,6 @@ export function patchEditorTrack(document: EditorDocumentV2, trackId: string, pa
   return { ok: true, document: next, receipt };
 }
 
-/** Reorders lane presentation. Compositing remains explicit through stackOrder. */
 export function moveEditorTrack(document: EditorDocumentV2, trackId: string, toIndex: number): EditorCommandResult {
   const invalid = invalidResult(document);
   if (invalid) return invalid;

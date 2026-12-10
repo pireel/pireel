@@ -7,7 +7,7 @@ const track = (id: string, type: EditorTrack['type'], clips: TimelineClip[], ext
 });
 const narrative = (id: string, start: number, duration: number, extra: Record<string, unknown> = {}): TimelineClip => ({
   id, kind: 'narrative', startFrame: start, durationFrames: duration, enabled: true, assetId: 'a1', sourceInSec: 0, sourceOutSec: duration / 30,
-  properties: { treatment: 'full', speed: 1 } as never, ...extra,
+  properties: { speed: 1 } as never, ...extra,
 } as TimelineClip);
 const graphic = (id: string, start: number, duration: number): TimelineClip => ({
   id, kind: 'graphic', startFrame: start, durationFrames: duration, enabled: true, anchor: { type: 'timeline' },
@@ -54,17 +54,13 @@ describe('renderV3State', () => {
     const t5 = state.tracks.find((t) => t.id === 't5')!;
     expect(t5.linkedClips).toBe(1);
     expect(t5.clips!.map((c) => c.id)).toEqual(['m1']);
-    // A music bed fades 1.5 s out by default and the document stores no fadeOutSec for it; the
-    // reader still sees the effective value (an agent that asked for exactly the default must not
-    // read it back as "no fade").
-    expect(t5.clips![0]).toMatchObject({ volumeDb: -14, fades: { in: 45, out: 45 } });
+    expect(t5.clips![0]).toMatchObject({ volumeDb: -14, fades: { in: 45, out: 0 } });
     expect(t5.clips![0]).not.toHaveProperty('fadeInSec');
     const t6 = state.tracks.find((t) => t.id === 't6')!;
     expect(t6.captions).toMatchObject({ on: true, cueCount: 2, preview: 'So today … we start' });
     expect(t6).not.toHaveProperty('clips');
     expect(state.tracks.find((t) => t.id === 't3')!.clips![0]).toMatchObject({ kind: 'graphic', component: { componentId: 'kit.number', box: { x: 0.1, y: 0.6, w: 0.5, h: 0.2 } } });
     expect(state.assets[0]).toEqual({ id: 'a1', kind: 'video', label: 'talk.mp4', durationSec: 118.4, hasAudio: true });
-    // the font catalog rides on get_state so tool descriptions state the id grammar instead of a list
     expect(state.fonts.length).toBeGreaterThanOrEqual(10);
     expect(state.fonts).toContainEqual({ id: 'web:lxgw-wenkai', zh: '霞鹜文楷', en: 'LXGW WenKai' });
   });
@@ -81,19 +77,15 @@ describe('renderV3State', () => {
     expect(kit!.component?.props).toBeUndefined();
   });
 
-  it('omits identity geometry and keeps a real crop or subject framing', () => {
-    const identity = narrative('c1', 0, 300, {
-      mediaFraming: { crop: { top: 0, left: 0, right: 0, bottom: 0 }, rounding: 0, transform: { scale: 1, offsetX: 0, offsetY: 0 } },
-      properties: { treatment: 'full', speed: 1, preciseFraming: { scale: 1, anchorX: 0.5, anchorY: 0.5, coordinateSpace: 'source-normalized' } },
-    });
+  it('shows box, crop and radius only when they are set', () => {
+    const full = narrative('c1', 0, 300, { properties: { speed: 1 } });
     const framed = narrative('c2', 300, 300, {
-      mediaFraming: { crop: { top: 0.1, left: 0, right: 0, bottom: 0 }, rounding: 0, transform: { scale: 1, offsetX: 0, offsetY: 0 } },
-      properties: { treatment: 'full', speed: 1, preciseFraming: { scale: 1.3, anchorX: 0.5, anchorY: 0.4, coordinateSpace: 'source-normalized' } },
+      box: { x: 0.5, y: 0, w: 0.5, h: 1 }, crop: { x: 0.2, y: 0, w: 0.3, h: 1 }, radius: 0.02,
+      properties: { speed: 1 },
     });
-    const state = renderV3State(doc([track('t1', 'visual', [identity, framed], { role: 'primaryNarrative' })]));
-    expect(state.tracks[0]!.clips![0]).not.toHaveProperty('framing');
-    expect(state.tracks[0]!.clips![0]).not.toHaveProperty('preciseFraming');
-    expect(state.tracks[0]!.clips![1]).toMatchObject({ framing: { crop: { top: 0.1 } }, preciseFraming: { scale: 1.3 } });
+    const state = renderV3State(doc([track('t1', 'visual', [full, framed], { role: 'primaryNarrative' })]));
+    for (const key of ['box', 'crop', 'radius', 'framing', 'preciseFraming', 'treatment']) expect(state.tracks[0]!.clips![0]).not.toHaveProperty(key);
+    expect(state.tracks[0]!.clips![1]).toMatchObject({ box: { x: 0.5, y: 0, w: 0.5, h: 1 }, crop: { x: 0.2, y: 0, w: 0.3, h: 1 }, radius: 0.02 });
   });
 
   it('flags library media that is not placed on any track', () => {
@@ -135,14 +127,12 @@ describe('documentDelta', () => {
   it('compresses uniform shifts of three or more clips into a rule and enumerates smaller groups', () => {
     const before = base();
     const after = base();
-    // cut 300 frames out of c1: c2/c3 and every graphic shift earlier
     after.timeline.tracks[0]!.clips = [narrative('c1', 0, 300), narrative('c2', 300, 600), narrative('c3', 900, 600)];
     after.timeline.tracks[1]!.clips = [graphic('g1', 400, 120), graphic('g2', 600, 120), graphic('g3', 1000, 120), graphic('g4', 1200, 120)];
     after.timeline.tracks[2]!.clips = [caption('k9', 0, 60, 'a'), caption('k10', 60, 60, 'b')];
     const delta = documentDelta(before, after)!;
     expect(delta.durationFrames).toEqual([1800, 1500]);
     expect(delta.shifted).toEqual([{ trackId: 't3', fromFrame: 700, byFrames: -300, count: 4 }]);
-    // c1 changed content (duration); c2 and c3 form a 2-clip shift group → enumerated in clips
     expect(delta.clips!.map((c) => c.id)).toEqual(['c1', 'c2', 'c3']);
     expect(delta.clips![0]!.frames).toEqual([0, 300]);
     expect(delta.captions).toEqual({ cueCount: 2, change: 'relaid' });
@@ -168,7 +158,6 @@ describe('documentDelta', () => {
   it('reports the source spans that left the timeline so they can be re-inserted forward', () => {
     const before = base();
     const after = base();
-    // c1 trimmed at the head (source 0–5s → 2–5s), c3 removed entirely
     after.timeline.tracks[0]!.clips = [narrative('c1', 0, 540, { sourceInSec: 2, sourceOutSec: 20 }), narrative('c2', 540, 600)];
     const delta = documentDelta(before, after)!;
     expect(delta.removedClipIds).toEqual(['c3']);
@@ -181,7 +170,6 @@ describe('documentDelta', () => {
   it('places each span cut out of one clip where it left, not all at one frame', () => {
     const before = base();
     const after = base();
-    // Two words cut inside c1 (source 5–6s and 12–13s): c1 keeps 0–5s, two new pieces play the rest.
     after.timeline.tracks[0]!.clips = [
       narrative('c1', 0, 150, { sourceInSec: 0, sourceOutSec: 5 }),
       narrative('c1b', 150, 180, { sourceInSec: 6, sourceOutSec: 12 }),

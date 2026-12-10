@@ -21,11 +21,6 @@ export type NarrationRangeCommandResult =
       error: EditorCommandError;
     };
 
-/**
- * Atomic multi-range ripple edit on the semantic primary lane. Ranges are timeline seconds and are
- * applied back-to-front so earlier coordinates stay stable. Every touched sync-locked/linked lane
- * is handled by the same range command; a locked lane rejects the whole batch.
- */
 export function applyNarrationRangeCommands(
   document: EditorDocumentV2,
   ranges: readonly NarrationSecondRange[],

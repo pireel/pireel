@@ -3,6 +3,9 @@ import { emptyComposition } from '@pireel/studio-engine/composition-core';
 import { compositionToEditorDocument } from '@pireel/studio-engine/project-document';
 import { diffOps } from '@pireel/studio-engine/project-dto';
 import { canonicalJson, hashSection } from '@pireel/studio-engine/stable-json';
+import type { NarrativeTimelineClip } from '@pireel/studio-engine/editor-document';
+import { cutawayLayout } from '@pireel/studio-engine/pip-layout';
+import { clipCutout } from '@pireel/studio-engine/clip-cutout';
 import {
   applyDocumentOp,
   applyDocumentTransaction,
@@ -28,10 +31,9 @@ const card = (id: string, startSec = 1): DocumentOp<'overlay.insert'> => ({
 
 const narration: DocumentOp<'narrative.add'> = {
   op: 'narrative.add',
-  input: { mode: 'overwrite', atSec: 0, shot: { id: 'primary', src: 'https://cdn.test/primary.mp4', srcStart: 0, srcEnd: 6, treatment: 'full' } },
+  input: { mode: 'overwrite', atSec: 0, shot: { id: 'primary', src: 'https://cdn.test/primary.mp4', srcStart: 0, srcEnd: 6 } },
 };
 
-/** Documents that went over the wire are what the server sees: force the round trip. */
 const overWire = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 describe('document operations', () => {
@@ -43,6 +45,15 @@ describe('document operations', () => {
     expect(inserted.trackId).toBe('track_graphics_5');
     const clip = inserted.document.timeline.tracks.flatMap((track) => track.clips).find((c) => c.id === 'proof');
     expect(clip).toMatchObject({ kind: 'graphic', startFrame: 30 });
+  });
+
+  it('keeps a LUT added to the project through the commit and over the wire', () => {
+    const lut = { id: 'film', label: 'Film', size: 33, file: 'luts/Film.cube', locator: { localSig: 'sig-lut' } };
+    const added = applyDocumentTransaction(emptyDocument(), overWire({ ops: [{ op: 'luts.add', input: { lut } }] }), ctx);
+    expect(added.ok && added.document.luts).toEqual({ film: lut });
+    if (!added.ok) return;
+    const next = applyDocumentTransaction(added.document, { ops: [card('after')] }, ctx);
+    expect(next.ok && next.document.luts).toEqual({ film: lut });
   });
 
   it('replaces a placed sound in one step on its own lane, where the old one stood', () => {
@@ -61,7 +72,6 @@ describe('document operations', () => {
     const lane = replaced.document.timeline.tracks.find((track) => track.id === 'track_sfx')!;
     expect(lane.clips.map((clip) => [clip.id, clip.startFrame, clip.durationFrames])).toEqual([['ding', 60, 24]]);
     expect(replaced.document.timeline.tracks).toHaveLength(tracks);
-    // A longer sound stops where the next clip on the lane begins.
     const crowded = applyDocumentTransaction(placed.document, { ops: [
       { op: 'audio.add', input: { clip: { id: 'next', src: 'https://cdn.test/next.wav', durationSec: 1, startSec: 3.5 }, toTrackId: 'track_sfx' } },
       { op: 'audio.replace', input: { clipId: 'pop', clip: { id: 'long', src: 'https://cdn.test/long.wav', durationSec: 3 } } },
@@ -98,7 +108,6 @@ describe('document operations', () => {
     expect(here.ok && there.ok).toBe(true);
     if (!here.ok || !there.ok) return;
     expect(canonicalJson(there.document)).toBe(canonicalJson(here.document));
-    // Two lanes gained a derived clip each; the derivations must not depend on the host.
     const ids = here.document.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.id));
     expect(ids.length).toBe(5);
   });
@@ -136,9 +145,6 @@ describe('document transactions', () => {
   });
 
   it('keeps an edit made elsewhere when a stale writer replays on top of it', () => {
-    // The scenario that used to lose data: a tab holds document A, an offline agent adds a text
-    // card (B = A + card), the tab then saves an unrelated change made against A. With snapshot
-    // saves B was overwritten; with intents the tab's change lands on B and the card survives.
     const a = applyDocumentTransaction(emptyDocument(), { ops: [narration, card('mine')] }, ctx);
     if (!a.ok) throw new Error('seed failed');
     const agent = replayDocumentTransactions(a.document, [
@@ -192,7 +198,6 @@ describe('document transactions', () => {
     const folded = applyDocumentOp(seeded.document, { op: 'document.foldMetadata', input: { mainTranscript: main } }, ctx);
     if (!folded.ok) throw new Error('fold failed');
     expect(transcriptInputsFor(folded.document, main, {})).toEqual({});
-    // A stored copy with reordered keys (jsonb) is the same transcript.
     const reordered = { ...folded.document, semantics: { ...folded.document.semantics, transcripts: Object.fromEntries(
       Object.entries(folded.document.semantics.transcripts).map(([id, segs]) => [id, segs.map((s) => ({ text: s.text, end: s.end, start: s.start }))]),
     ) } };
@@ -207,11 +212,8 @@ describe('document transactions', () => {
     if (!folded.ok) throw new Error('fold failed');
     const assetId = Object.keys(folded.document.semantics.transcripts)[0]!;
     const library = { 'https://cdn.test/unplaced.mp4': [{ start: 0, end: 1, text: 'library only' }] };
-    // Nothing on the timeline uses the library clip; the main transcript is already folded.
     expect(transcriptInputsFor(folded.document, main, library)).toEqual({});
-    // A runtime copy of the main source is owned by the main transcript: still nothing.
     expect(transcriptInputsFor(folded.document, main, { ...library, [assetId]: [{ start: 0, end: 2, text: 'edited' }] })).toEqual({});
-    // Without a main transcript, the changed copy travels alone.
     expect(transcriptInputsFor(folded.document, null, { ...library, [assetId]: [{ start: 0, end: 2, text: 'edited' }] }))
       .toEqual({ clipTranscripts: { [assetId]: [{ start: 0, end: 2, text: 'edited' }] } });
   });
@@ -224,11 +226,9 @@ describe('document transactions', () => {
     if (!after.ok) throw new Error('edit failed');
     const patch = diffOps(JSON.parse(canonicalJson(before)), JSON.parse(canonicalJson(after.document)));
     const op = { op: 'document.patch' as const, input: { baseHash: hashSection(canonicalJson(before)), patch } };
-    // The server holds a JSON round-tripped copy (key order, no undefined): the hash still matches.
     const onServer = applyDocumentOp(overWire(before), overWire(op), ctx);
     expect(onServer.ok).toBe(true);
     expect(canonicalJson(onServer.document)).toBe(canonicalJson(after.document));
-    // Anywhere else it refuses instead of guessing.
     const elsewhere = applyDocumentOp(after.document, op, ctx);
     expect(elsewhere.ok).toBe(false);
     if (!elsewhere.ok) expect(elsewhere.error.code).toBe('stale-base');
@@ -289,43 +289,51 @@ describe('clip-level picture-in-picture layouts', () => {
     const document = structuredClone(added.document);
     document.assets.footage = { id: 'footage', kind: 'video', label: 'Footage', locator: { remoteUrl: 'https://cdn.test/footage.mp4' }, metadata: { width: 1920, height: 1080, durationSec: 10 } } as never;
     document.timeline.tracks.push({ id: 'track_broll', type: 'visual', role: 'broll', name: 'B-roll', muted: true, hidden: false, locked: false, syncLocked: true, stackOrder: 1, clips: [
-      { id: 'shot', kind: 'media', assetId: 'footage', enabled: true, startFrame: 60, durationFrames: 60, sourceInSec: 0, sourceOutSec: 2, fit: 'contain' },
+      { id: 'shot', kind: 'media', assetId: 'footage', enabled: true, startFrame: 60, durationFrames: 60, sourceInSec: 0, sourceOutSec: 2, crop: { x: 0, y: 0, w: 0.5, h: 0.5 } },
     ] });
     return document;
   };
-  const lanes = (document: ReturnType<typeof withBroll>) => document.timeline.tracks.filter((track) => track.role === 'pipLayer');
+  const lanes = (document: ReturnType<typeof withBroll>) => document.timeline.tracks.filter((track) => (track.role as string | undefined) === 'pipLayer');
   const spine = (document: ReturnType<typeof withBroll>) => document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId)!;
 
-  it('derives the speaker seat from the words under the picture, and keeps deriving it after a move', () => {
-    const laid = applyDocumentTransaction(withBroll(), { ops: [{ op: 'media.pipLayout', input: { clipId: 'shot', layout: { layout: 'presenter', position: 'top-left' } } }] }, ctx);
+  it('frames the spine piece as the speaker window and puts the picture on a lane under the talk in one undo step, and leaves the window when the picture moves', () => {
+    const before = withBroll();
+    const laid = applyDocumentTransaction(before, { ops: [{ op: 'media.pipLayout', input: { clipId: 'shot', layout: { layout: 'presenter', position: 'top-left' } } }] }, ctx);
     expect(laid.ok, JSON.stringify(!laid.ok && laid.error)).toBe(true);
     if (!laid.ok) return;
-    const speaker = lanes(laid.document).find((track) => track.type === 'visual');
-    expect(speaker).toMatchObject({ type: 'visual', syncLocked: false, locked: false });
-    expect(speaker!.stackOrder).toBeGreaterThan(1);
-    const narrationAsset = (spine(laid.document).clips[0] as { assetId: string }).assetId;
-    expect(speaker!.clips).toEqual([expect.objectContaining({ assetId: narrationAsset, startFrame: 60, durationFrames: 60, sourceInSec: 2, sourceOutSec: 4 })]);
-    const shot = laid.document.timeline.tracks.find((track) => track.id === 'track_broll')!.clips[0]!;
-    expect(shot).toMatchObject({ box: { x: 0, y: 0, w: 1, h: 1 }, pipLayout: { layout: 'presenter' } });
-    const moved = applyDocumentTransaction(laid.document, { ops: [{ op: 'command', input: { command: { type: 'clip.move', trackId: 'track_broll', clipId: 'shot', startFrame: 90 } } }] }, ctx);
+    expect(lanes(laid.document)).toEqual([]);
+    const pieces = spine(laid.document).clips as NarrativeTimelineClip[];
+    const piece = pieces.find((clip) => clip.startFrame === 60)!;
+    expect(piece).toMatchObject({ durationFrames: 60, sourceInSec: 2, sourceOutSec: 4 });
+    for (const key of ['layer', 'backdrop', 'layout']) expect(piece).not.toHaveProperty(key);
+    expect(cutawayLayout(laid.document, 'shot')).toEqual({ layout: 'presenter', position: 'top-left', size: 'medium' });
+    expect(piece.box!.w).toBeLessThan(.5);
+    const under = laid.document.timeline.tracks.find((track) => track.clips.some((clip) => clip.id === 'shot'))!;
+    expect(under.stackOrder).toBeLessThan(spine(laid.document).stackOrder);
+    expect(laid.document.timeline.tracks.some((track) => track.id === 'track_broll')).toBe(false);
+    const shot = under.clips[0]!;
+    expect(shot).not.toHaveProperty('box');
+    expect(shot).not.toHaveProperty('crop');
+    expect(shot).not.toHaveProperty('pipLayout');
+    const moved = applyDocumentTransaction(laid.document, { ops: [{ op: 'command', input: { command: { type: 'clip.move', trackId: under.id, clipId: 'shot', startFrame: 90 } } }] }, ctx);
     expect(moved.ok, JSON.stringify(!moved.ok && moved.error)).toBe(true);
     if (!moved.ok) return;
-    expect(lanes(moved.document).find((track) => track.type === 'visual')!.clips).toEqual([expect.objectContaining({ startFrame: 90, sourceInSec: 3, sourceOutSec: 5 })]);
+    expect((spine(moved.document).clips as NarrativeTimelineClip[]).find((clip) => clip.startFrame === 60)).toMatchObject({ box: piece.box });
+    expect(lanes(moved.document)).toEqual([]);
   });
 
-  it('puts a split backdrop between the main video and the picture, and lets go when the picture is placed by hand', () => {
+  it('sets a split speaker beside the picture, and keeps it when the picture is placed by hand', () => {
     const laid = applyDocumentTransaction(withBroll(), { ops: [{ op: 'media.pipLayout', input: { clipId: 'shot', layout: { layout: 'split' } } }] }, ctx);
     expect(laid.ok).toBe(true);
     if (!laid.ok) return;
-    const backdrop = lanes(laid.document).find((track) => track.type === 'graphics')!;
-    expect(backdrop.stackOrder).toBeGreaterThan(0);
-    expect(backdrop.stackOrder).toBeLessThan(1);
-    expect(laid.document.timeline.tracks.indexOf(backdrop)).toBeLessThan(laid.document.timeline.tracks.findIndex((track) => track.id === 'track_broll'));
+    const piece = (spine(laid.document).clips as NarrativeTimelineClip[]).find((clip) => clip.startFrame === 60)!;
+    expect(cutawayLayout(laid.document, 'shot')).toEqual({ layout: 'split' });
+    for (const key of ['layer', 'backdrop', 'layout']) expect(piece).not.toHaveProperty(key);
     const placed = applyDocumentTransaction(laid.document, { ops: [{ op: 'command', input: { command: { type: 'clip.patch', trackId: 'track_broll', clipId: 'shot', patch: { box: { x: .1, y: .1, w: .5, h: .5 } } } } }] }, ctx);
     expect(placed.ok).toBe(true);
     if (!placed.ok) return;
-    expect(lanes(placed.document)).toEqual([]);
-    expect(placed.document.timeline.tracks.find((track) => track.id === 'track_broll')!.clips[0]).not.toHaveProperty('pipLayout');
+    expect(placed.document.timeline.tracks.find((track) => track.id === 'track_broll')!.clips[0]).toMatchObject({ box: { x: .1, y: .1, w: .5, h: .5 } });
+    expect((spine(placed.document).clips as NarrativeTimelineClip[]).find((clip) => clip.startFrame === 60)).toMatchObject({ box: piece.box });
   });
 
   it('gives the agent the same layouts through set_clip_framing, and reports them in get_state', async () => {
@@ -337,8 +345,9 @@ describe('clip-level picture-in-picture layouts', () => {
     expect(laid.ok, JSON.stringify(!laid.ok && laid.error)).toBe(true);
     if (!laid.ok) return;
     const state = renderV3State(laid.document);
-    expect(state.tracks.find((track) => track.id === 'track_broll')!.clips![0]).toMatchObject({ pip: { layout: 'split-bottom' }, box: { x: .5, y: 0, w: .5, h: 1 } });
-    expect(state.tracks.filter((track) => track.role === 'pipLayer').map((track) => track.derivedFrom)).toEqual([['shot'], ['shot']]);
+    expect(state.tracks.find((track) => track.id === 'track_broll')!.clips![0]).toMatchObject({ box: { x: .5, y: 0, w: .5, h: 1 }, layout: 'split-bottom' });
+    expect(state.tracks.find((track) => track.id === laid.document.semantics.primaryNarrativeTrackId)!.clips!.find((clip) => clip.frames[0] === 60)).toMatchObject({ box: { x: 0, y: 0, w: .5, h: 1 } });
+    expect(state.tracks.filter((track) => (track.role as string | undefined) === 'pipLayer')).toEqual([]);
     const conflicting = applyDocumentTransaction(withBroll(), { ops: [{ op: 'agent.timeline', input: { tool: 'set_clip_framing', input: { items: [{ clipId: 'shot', pip: { layout: 'inset' }, box: { x: 0, y: 0, w: .5, h: .5 } }] } } }] }, ctx);
     expect(conflicting.ok).toBe(false);
   });
@@ -349,10 +358,46 @@ describe('clip-level picture-in-picture layouts', () => {
     const cleared = applyDocumentTransaction(laid.document, { ops: [{ op: 'media.pipLayout', input: { clipId: 'shot', layout: null } }] }, ctx);
     if (!cleared.ok) throw new Error(cleared.error.message);
     const shot = cleared.document.timeline.tracks.find((track) => track.id === 'track_broll')!.clips[0]!;
-    expect(shot).toMatchObject({ fit: 'cover' });
     expect(shot).not.toHaveProperty('box');
+    expect(shot).not.toHaveProperty('crop');
     expect(shot).not.toHaveProperty('keyframes');
     const spineClip = spine(laid.document).clips[0]!.id;
     expect(applyDocumentTransaction(laid.document, { ops: [{ op: 'media.pipLayout', input: { clipId: spineClip, layout: { layout: 'inset' } } }] }, ctx)).toMatchObject({ ok: false, error: { code: 'invalid-command' } });
+  });
+
+  it('cuts a picture out to its people, keeping the objects chosen on it, and shows the whole picture again', () => {
+    const objects = { key: 'a'.repeat(32), sig: 'footage', from: 0, to: 2, objects: [{ prompts: [{ t: 1, box: { x: .1, y: .1, w: .2, h: .2 } }] }] };
+    const before = withBroll();
+    const clipOf = (document: ReturnType<typeof withBroll>) => document.timeline.tracks.flatMap((track) => track.clips).find((clip) => clip.id === 'shot')!;
+    const cut = (document: ReturnType<typeof withBroll>, on: boolean) => {
+      const result = applyDocumentTransaction(document, { ops: [{ op: 'clip.cutout', input: { clipId: 'shot', on } }] }, ctx);
+      if (!result.ok) throw new Error(result.error.message);
+      return result.document;
+    };
+    const on = cut(before, true);
+    expect(clipCutout(clipOf(on))).toEqual({ people: true });
+    expect(clipCutout(clipOf(cut(on, false)))).toBeNull();
+    const chosen = structuredClone(before);
+    (clipOf(chosen) as { video?: object }).video = { objectMatte: objects };
+    const both = cut(chosen, true);
+    expect(clipCutout(clipOf(both))).toEqual({ people: true, objects });
+    expect(clipCutout(clipOf(cut(both, false)))).toBeNull();
+  });
+
+  it('cuts a talk clip out as an ordinary copy on a lane over it, leaving the talk as it is', () => {
+    const before = withBroll();
+    const talk = before.timeline.tracks.find((track) => track.id === before.semantics.primaryNarrativeTrackId)!.clips[0]!;
+    const result = applyDocumentTransaction(before, { ops: [{ op: 'clip.cutout', input: { clipId: talk.id, on: true } }] }, ctx);
+    if (!result.ok) throw new Error(result.error.message);
+    const after = result.document.timeline.tracks.flatMap((track) => track.clips);
+    expect(after.find((clip) => clip.id === talk.id)).toEqual(talk);
+    expect(clipCutout(after.find((clip) => clip.id === `${talk.id}-cutout`)!)).toEqual({ people: true });
+    expect(applyDocumentTransaction(before, { ops: [{ op: 'clip.cutout', input: { clipId: talk.id, on: false } }] }, ctx)).toMatchObject({ ok: false });
+  });
+
+  it('refuses to cut out a clip that is not video', () => {
+    const document = withBroll();
+    document.assets.footage = { ...document.assets.footage!, kind: 'image' } as never;
+    expect(applyDocumentTransaction(document, { ops: [{ op: 'clip.cutout', input: { clipId: 'shot', on: true } }] }, ctx)).toMatchObject({ ok: false, error: { code: 'invalid-command' } });
   });
 });

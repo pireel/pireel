@@ -3,12 +3,11 @@ import type { Composition } from '@pireel/studio-engine/composition';
 import type { TimelineTrackState } from '../studio-timeline';
 import { TIMELINE_METRICS } from '../timeline-utils';
 import { type TimelineItem, timelineLayout, visualLaneKey } from './layout';
-import { blockMoveTarget, dropRows, edgeAt, insertionLineTop, newVisualTarget, visualMoveTarget } from './targets';
+import { blockMoveTarget, dropRows, edgeAt, insertionLineTop, laneDropIndex, newVisualTarget, visualMoveTarget } from './targets';
 
 const metrics = TIMELINE_METRICS.comfortable;
 const track = (trackId: string, timelineIndex: number, type: TimelineTrackState['type'], stackOrder: number, extra: Partial<TimelineTrackState> = {}): TimelineTrackState =>
   ({ trackId, timelineIndex, type, stackOrder, hidden: false, muted: false, ...extra });
-// Top to bottom: a graphics lane, a media lane, the story spine.
 const trackStates = [
   track('graphics', 0, 'graphics', 3),
   track('media', 1, 'visual', 2, { clips: [{ clipId: 'clip', startSec: 1, endSec: 3, kind: 'image', sourceInSec: 0, sourceOutSec: 2, enabled: true }] }),
@@ -25,7 +24,7 @@ describe('edgeAt', () => {
     expect(edgeAt(item('block', 1, 3), 103, 100)).toBe('left');
     expect(edgeAt(item('block', 1, 3), 200, 100)).toBeNull();
     expect(edgeAt(item('block', 1, 3), 296, 100)).toBe('right');
-    expect(edgeAt(item('shot', 1, 3), 107, 100)).toBe('left'); // a shot's handles are wider
+    expect(edgeAt(item('shot', 1, 3), 107, 100)).toBe('left');
     expect(edgeAt(item('block', 1, 3), 107, 100)).toBeNull();
   });
   it('gives a card narrower than two handles to its right edge, and a narrow caption no edge', () => {
@@ -53,5 +52,33 @@ describe('drop targets', () => {
     expect(blockMoveTarget(layout, rows, middle('graphics'), metrics.rowH, true)).toEqual({ to: visualLaneKey('graphics'), gap: null });
     expect(blockMoveTarget(layout, rows, middle('media'), metrics.rowH, true)?.gap?.kind).toBe('new-track');
     expect(blockMoveTarget(layout, rows, middle('media'), metrics.rowH, false)).toBeNull();
+  });
+  it('offers a new lane above or under the talk, by the half of the talk lane the pointer is in', () => {
+    const spine = rows.find((row) => row.trackId === 'spine')!;
+    expect(visualMoveTarget(layout, rows, spine.top + 2, false, metrics.visualSceneH)).toEqual({ kind: 'visual-new', stackOrder: 1, slot: 2 });
+    expect(visualMoveTarget(layout, rows, spine.top + spine.height - 2, false, metrics.visualSceneH)).toEqual({ kind: 'visual-new', stackOrder: -1, slot: 3 });
+    const withUnder = [...trackStates, track('under', 3, 'visual', -1, { clips: [{ clipId: 'low', startSec: 0, endSec: 2, kind: 'image', sourceInSec: 0, sourceOutSec: 2, enabled: true }] })];
+    const under = timelineLayout({ comp, metrics, durationSec: 10, trackStates: withUnder, transitionsEditable: false, audioDropLane: false });
+    const underRows = dropRows(under);
+    expect(underRows.map((row) => row.trackId)).toEqual(['graphics', 'media', 'spine', 'under']);
+    expect(newVisualTarget(under, underRows, 3)).toEqual({ kind: 'visual-new', stackOrder: -0.5, slot: 3 });
+    expect(visualMoveTarget(under, underRows, middle('media'), false, metrics.visualSceneH)).toEqual({ kind: 'visual', trackId: 'media' });
+    const underRow = underRows.at(-1)!;
+    expect(visualMoveTarget(under, underRows, underRow.top + underRow.height / 2, false, metrics.visualSceneH)).toEqual({ kind: 'visual', trackId: 'under' });
+  });
+});
+
+describe('lane drag', () => {
+  const lane = (key: string, extra: { audio?: boolean; role?: TimelineTrackState['role'] } = {}) =>
+    ({ key: visualLaneKey(key), track: track(key, 0, extra.audio ? 'audio' : 'visual', 0, extra.role ? { role: extra.role } : {}), audio: !!extra.audio });
+  const others = [lane('captions', { role: 'managedCaptions' }), lane('titles'), lane('talk', { role: 'primaryNarrative' }), lane('music', { audio: true }), lane('voice', { audio: true })];
+  it('keeps a picture lane, the talk too, under the captions and above the sound lanes', () => {
+    expect(laneDropIndex(others, 0, false)).toBe(1);
+    expect(laneDropIndex(others, 3, false)).toBe(3);
+    expect(laneDropIndex(others, 5, false)).toBe(3);
+  });
+  it('keeps a sound lane among the sound lanes', () => {
+    expect(laneDropIndex(others, 1, true)).toBe(3);
+    expect(laneDropIndex(others, 5, true)).toBe(5);
   });
 });

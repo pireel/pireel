@@ -1,24 +1,8 @@
-/**
- * One schema definition, three artifacts:
- *
- *  1. a JSON Schema (draft 2020-12) — hand to an LLM as a structured-output /
- *     tool-call contract, or to any validator;
- *  2. a TypeScript type — inferred, no duplication;
- *  3. a `parse` function — the runtime gate. It NEVER throws: unknown keys are
- *     dropped, out-of-range numbers are clamped, wrong-typed or missing fields
- *     fall back to their designed defaults, overlong text is trimmed. Whatever a
- *     model emits, the component receives well-formed props and renders something
- *     presentable. Malformed input degrades, it does not break.
- *
- * Every field except explicit `required` content carries a designed default —
- * `{ value: "47%" }` alone must render a finished-looking block.
- */
 
 type JsonSchema = Record<string, unknown>;
 
 interface FieldBase<T> {
   jsonSchema: JsonSchema;
-  /** Absent only on required fields. */
   fallback?: T;
   required?: true;
   coerce: (v: unknown) => T | undefined;
@@ -26,7 +10,6 @@ interface FieldBase<T> {
 
 export type Field<T> = FieldBase<T>;
 
-/** Closed enum. First-class variant axis — additions are fine, removals never (old props must render forever). */
 export function en<const V extends readonly string[]>(
   values: V,
   fallback: V[number],
@@ -39,7 +22,6 @@ export function en<const V extends readonly string[]>(
   };
 }
 
-/** Bounded number; out-of-range input clamps instead of failing. */
 export function num(min: number, max: number, fallback: number, description?: string): Field<number> {
   return {
     jsonSchema: { type: 'number', minimum: min, maximum: max, default: fallback, ...(description ? { description } : {}) },
@@ -59,8 +41,6 @@ export function bool(fallback: boolean, description?: string): Field<boolean> {
   };
 }
 
-/** Text slot. Trimmed to maxLen (grapheme-naive by design: length is a layout
- *  guard, not a typography rule). Optional unless marked required via `text.req`. */
 export function text(maxLen: number, fallback = '', description?: string): Field<string> {
   return {
     jsonSchema: { type: 'string', maxLength: maxLen, default: fallback, ...(description ? { description } : {}) },
@@ -69,8 +49,6 @@ export function text(maxLen: number, fallback = '', description?: string): Field
   };
 }
 
-/** Required text — the only kind of field with no fallback. Parse substitutes a
- *  visible placeholder rather than failing: a wrong render beats a blank canvas. */
 export function reqText(maxLen: number, placeholder: string, description?: string): Field<string> {
   return {
     jsonSchema: { type: 'string', maxLength: maxLen, minLength: 1, ...(description ? { description } : {}) },
@@ -84,8 +62,6 @@ export function reqText(maxLen: number, placeholder: string, description?: strin
   };
 }
 
-/** Colour slot: #rgb / #rrggbb / #rrggbbaa, or empty meaning "use the theme token".
- *  Anything else falls back — a component never receives a value it cannot paint. */
 export function color(fallback = '', description?: string): Field<string> {
   return {
     jsonSchema: { type: 'string', format: 'color', default: fallback, ...(description ? { description } : {}) },
@@ -99,27 +75,14 @@ export function color(fallback = '', description?: string): Field<string> {
   };
 }
 
-/**
- * Mark a field as only meaningful while another field holds one of `values` — a surface colour
- * means nothing with no surface, an outline colour nothing with no outline. Editors read this to
- * hide the field; it is advisory metadata, so validation and rendering are unaffected (a hidden
- * field keeps its stored value and comes back unchanged when the dependency returns).
- */
 export function shownWhen<T>(f: Field<T>, field: string, values: string[]): Field<T> {
   return { ...f, jsonSchema: { ...f.jsonSchema, showWhen: { field, in: values } } };
 }
 
-/**
- * Keep a field that stored props still carry but editors no longer offer — its meaning moved
- * elsewhere (e.g. a list-wide choice that became a per-item one). Parsing is unchanged so old
- * projects render exactly as before; editors hide it.
- */
 export function legacy<T>(f: Field<T>): Field<T> {
   return { ...f, jsonSchema: { ...f.jsonSchema, 'x-hidden': true } };
 }
 
-/** Bounded list of row objects (rankings, steps, kpi cells…). Rows beyond maxItems
- *  are dropped from the end; each row's fields go through the same coercion. */
 export function rows<F extends Record<string, Field<unknown>>>(
   fields: F,
   maxItems: number,
@@ -158,11 +121,8 @@ export function rows<F extends Record<string, Field<unknown>>>(
 export type PropsOf<S> = S extends Schema<infer F> ? { [K in keyof F]: F[K] extends Field<infer T> ? T : never } : never;
 
 export interface Schema<F extends Record<string, Field<unknown>>> {
-  /** JSON Schema (draft 2020-12), additionalProperties:false — the LLM contract. */
   jsonSchema: JsonSchema;
-  /** All-defaults props (required fields take their placeholder). */
   defaults: { [K in keyof F]: F[K] extends Field<infer T> ? T : never };
-  /** The runtime gate. Never throws. */
   parse: (input: unknown) => { [K in keyof F]: F[K] extends Field<infer T> ? T : never };
 }
 

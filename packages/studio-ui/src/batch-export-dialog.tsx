@@ -9,7 +9,6 @@ import type { ProjectOutputTab } from './project-output-switcher';
 import { ExportOptRow } from './workbench-controls';
 import { SceneSwitch } from './scene-form-controls';
 
-/** Sequential batch export progress (one output at a time through the ordinary switch→export pipeline). */
 export interface OutputBatchState {
   running: boolean;
   total: number;
@@ -26,11 +25,6 @@ const fmtDur = (sec: number) => {
 
 const thumbSrc = (cover: string) => (/^(?:data:|blob:|https?:)/.test(cover) ? cover : imageThumb(cover, 'list'));
 
-/**
- * Batch export dialog: pick outputs (versions with content only), share one render config, then
- * watch the sequential run in place. While running only "cancel" can close it (overlay/Esc blocked),
- * mirroring the single-export dialog.
- */
 export function BatchExportDialog({
   open,
   onOpenChange,
@@ -47,7 +41,6 @@ export function BatchExportDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Exportable outputs only (a version with no duration has nothing to render). */
   outputs: ProjectOutputTab[];
   selected: ReadonlySet<string>;
   onToggleSelect: (id: string) => void;
@@ -55,7 +48,6 @@ export function BatchExportDialog({
   opts: ExportRenderOpts;
   onOptsChange: (next: ExportRenderOpts) => void;
   batch: OutputBatchState | null;
-  /** Current item's export progress 0–100 (only meaningful while the batch is running). */
   exportPct: number;
   onStart: () => void;
   onCancel: () => void;
@@ -200,7 +192,6 @@ export function BatchExportDialog({
               ]}
               onPick={(format) => onOptsChange({ ...opts, format })}
             />
-            {/* A version without a cover exports as it is. */}
             <SceneSwitch label={t('workbench.exportCoverFirst')} checked={!!opts.cover} onChange={(cover) => onOptsChange({ ...opts, cover })} />
             <button
               type="button"

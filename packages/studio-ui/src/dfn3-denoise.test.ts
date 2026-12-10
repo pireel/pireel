@@ -60,7 +60,7 @@ describe('DeepFilterNet3 signal pipeline', () => {
   it('reconstructs the input through analysis and synthesis once the streaming delay is trimmed', () => {
     const fft = new ComplexFft(DFN3.fftSize);
     const state = createDfn3State();
-    const length = DFN3.sampleRate; // 1 s
+    const length = DFN3.sampleRate;
     const signal = new Float32Array(length);
     for (let i = 0; i < length; i += 1) signal[i] = 0.5 * Math.sin((2 * Math.PI * 440 * i) / DFN3.sampleRate) + 0.1 * Math.sin((2 * Math.PI * 3000 * i) / DFN3.sampleRate);
     const padded = new Float32Array(length + DFN3.fftSize);
@@ -93,12 +93,9 @@ describe('DeepFilterNet3 signal pipeline', () => {
 });
 
 describe('long input enhanced in pieces', () => {
-  // A stand-in for the model: what it returns depends on where a sample sits in its chunk, so a
-  // chunk cut at the wrong place, or a seam joined differently, changes the result.
   const enhance = async (samples: Float32Array) => samples.map((value, index) => value * 0.5 + (index % 977) * 1e-4);
-  const RATE = 1000; // a 45 s chunk is 45 000 samples: an hour of schedule in a small array
+  const RATE = 1000;
 
-  /** The schedule as it was written over a whole array: the reference the fed-in version must match. */
   async function wholeArray(dry: Float32Array): Promise<Float32Array> {
     const chunkSamples = DFN3.chunkSeconds * RATE;
     if (dry.length <= chunkSamples) return enhance(dry);
@@ -138,7 +135,6 @@ describe('long input enhanced in pieces', () => {
     return out;
   }
 
-  /** The largest difference between two tracks, sample for sample; a different length is infinitely far. */
   const apart = (a: Float32Array, b: Float32Array) => {
     if (a.length !== b.length) return Infinity;
     let worst = 0;

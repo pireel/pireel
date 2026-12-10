@@ -4,19 +4,10 @@ import { firstNarrativeAssetId } from '@pireel/studio-engine/editor-document';
 import { canonicalEqual } from '@pireel/studio-engine/stable-json';
 
 export interface RuntimeTranscripts {
-  /** The first narrative asset's transcript, as the script panel and caption relay read it. */
   main: AsrSegment[] | null;
-  /** Inserted-source transcripts keyed by the projected shot's runtime src (or the asset id). */
   clips: Record<string, AsrSegment[]>;
 }
 
-/**
- * Runtime transcript copies follow the document. The document owns every transcript (ASR results,
- * agent edits, cue edits, a rebase onto the server copy all land there); the browser keeps copies
- * only for panel UI keyed the way the legacy relay reads them. This computes the copies that match
- * the document, or null when nothing differs, so a stale copy is never re-imposed on the next relay
- * and a copy that was never seeded (a transcript that arrived through a tool) is adopted.
- */
 export function runtimeTranscriptsFollowingDocument(
   document: EditorDocumentV2,
   composition: Composition,
@@ -26,11 +17,7 @@ export function runtimeTranscriptsFollowingDocument(
   let clipsChanged = false;
   const primary = document.timeline.tracks.find((track) => track.id === document.semantics.primaryNarrativeTrackId);
   const sourceByClipId = new Map((composition.shots ?? []).map((shot) => [shot.id, shot.src] as const));
-  // A runtime copy may sit under any alias of the asset (the asset id itself before a composition
-  // existed, the offline blob key, the remote URL, the projected shot src): every alias follows.
   const aliasesByAsset = new Map<string, Set<string>>();
-  // The keys the legacy session metadata seeds: an inserted source under its projected src, a
-  // src-less narrative clip under its asset id. Every other alias follows only once present.
   const seeded = new Set<string>();
   for (const clip of primary?.clips ?? []) {
     if (clip.kind !== 'narrative') continue;
@@ -49,8 +36,6 @@ export function runtimeTranscriptsFollowingDocument(
     if (!segments?.length) continue;
     for (const alias of aliases) {
       if (!(alias in nextClips) && !seeded.has(alias)) continue;
-      // The copy is usually the document's own array (it was adopted from it): no need to read an
-      // hour of words twice to learn that.
       if (nextClips[alias] === segments || canonicalEqual(nextClips[alias] ?? null, segments)) continue;
       nextClips[alias] = segments;
       clipsChanged = true;

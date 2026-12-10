@@ -24,28 +24,13 @@ export type SceneFamily = typeof SCENE_FAMILIES[number];
 export const BROLL_DECISIONS = ['none', 'source', 'search', 'generate'] as const;
 export type BrollDecision = typeof BROLL_DECISIONS[number];
 
-/**
- * Whole-piece design language chosen before individual scenes are authored.
- *
- * This is deliberately prose rather than a token/config schema: a Frame, the user's manual
- * controls, and the source material all contribute to the result. The contract exists so every
- * downstream scene and generated graphic sees the same visual thesis instead of independently
- * inventing a style from a few nearby words.
- */
 export interface VideoDesignSystem {
-  /** The memorable visual idea and intended level of restraint/intensity. */
   visualConcept: string;
-  /** Spatial hierarchy, negative-space policy, source/graphic relationship, and layout rhythm. */
   composition: string;
-  /** Display/body/number roles, hierarchy, casing, and emphasis behavior. */
   typography: string;
-  /** Dominant/ground/accent/material behavior. Explicit user palette choices remain authoritative. */
   colorAndMaterial: string;
-  /** How real footage, screenshots, photography, generated imagery, crops, and evidence are treated. */
   imagery: string;
-  /** Camera and graphic movement, easing, energy, transition, hold, and clear behavior. */
   motion: string;
-  /** Dialogue hierarchy, source sound, music, silence, and sparse graphic punctuation. */
   sound: string;
 }
 
@@ -57,44 +42,25 @@ export interface DirectorScenePlan {
   viewerTask: ViewerTask;
   narrativeRole: NarrativeRole;
   sceneFamily: SceneFamily;
-  /** Required only when the expert needs a family outside the shared vocabulary. */
   customFamily?: string;
-  /** Editorial reason this scene exists. */
   purpose: string;
-  /** Supplied transcript, footage, product, or asset evidence supporting the treatment. */
   evidence?: string[];
-  /** Stable, human-readable name for this content-specific Scene treatment. */
   treatmentId: string;
-  /** The concrete subject, action, evidence, or relation that must remain visually dominant. */
   visualAnchor: string;
-  /** Free-form direction inside the chosen theme; intentionally not a component enum. */
   visualTreatment: string;
-  /** How the scene enters, develops with speech/action, holds, and exits. */
   motionPlan: string;
-  /** How voice, source sound, music, silence, and graphic cues relate in this scene. */
   soundPlan: string;
-  /** What source/project/official/generated material should carry the scene, and why. */
   assetStrategy: string;
-  /** Explicit editorial decision about whether this scene should interrupt A-roll with B-roll. */
   brollDecision: BrollDecision;
-  /** Why B-roll helps here, or why the source picture should remain uninterrupted. */
   brollRationale: string;
-  /** One sharp, content-specific visual proposition when metaphorical B-roll is justified. */
   visualMetaphor?: string;
 }
 
-/**
- * A saved decision artifact for a complete edit. It is the bridge from flexible Markdown Skill
- * judgment to executable timeline work, not a workflow definition and not a template graph.
- */
 export interface DirectorPlan {
   goal: string;
   creativeThesis: string;
-  /** Whole-film pressure, release, density, and pace progression. */
   rhythmArc: string;
-  /** Delivery platform/placement, ratio and reserved platform-chrome/crop zones. */
   deliverySafety?: string;
-  /** Shared design language that every Scene must inherit and vary intentionally. */
   designSystem: VideoDesignSystem;
   skillId?: string;
   audience?: string;
@@ -206,14 +172,6 @@ function canonicalDirectorPlan(plan: DirectorPlan): DirectorPlan {
   };
 }
 
-/**
- * Upgrade the persisted Director Plan V1 shape introduced before the whole-film design system.
- *
- * Director plans are optional planning metadata inside an EditorDocumentV2. Bumping their nested
- * schema must not make an otherwise valid editor document unreadable. The generated fields are
- * deliberately preservation-oriented: they keep the existing scene decisions and timeline intact
- * until the user deliberately asks for a new direction pass.
- */
 export function migrateDirectorPlan(value: unknown): DirectorPlan | null {
   if (isDirectorPlan(value)) {
     return value && typeof value === 'object' && !Array.isArray(value) && !('version' in value)
@@ -279,7 +237,6 @@ export function migrateDirectorPlan(value: unknown): DirectorPlan | null {
   return isDirectorPlan(migrated) ? migrated : null;
 }
 
-/** Convert the editing expert's seconds-based tool input into the document's integral-frame timebase. */
 export function directorPlanFromSeconds(input: Record<string, unknown>, fps: number): { plan?: DirectorPlan; issues: DirectorPlanIssue[] } {
   if (!Number.isFinite(fps) || fps <= 0) {
     return { issues: [{ code: 'invalid-fps', path: 'fps', message: 'FPS must be positive.' }] };

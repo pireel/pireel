@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildChatMentionElements,
+  documentMentionId,
+  documentMentionRef,
   localAssetMentionContext,
   localAssetMentionId,
   localAssetMentionRef,
+  mentionCategoryOf,
 } from '@pireel/studio-ui/chat-local-asset-mention';
 
 describe('Studio local-asset @ mentions', () => {
@@ -98,5 +101,41 @@ describe('Studio local-asset @ mentions', () => {
     });
 
     expect(first.id).not.toBe(second.id);
+  });
+
+  it('builds project document and table mention candidates and classifies categories cleanly', () => {
+    const mdRef = documentMentionRef({ path: 'docs/Script.md', title: 'Script' });
+    const tableRef = documentMentionRef({ path: 'docs/Shots.table', title: 'Shots' });
+
+    expect(mdRef.id).toBe(documentMentionId('docs/Script.md'));
+    expect(mdRef.kind).toBe('document');
+    expect(mdRef.document).toEqual({ path: 'docs/Script.md', title: 'Script', kind: 'document' });
+    expect(tableRef.kind).toBe('table');
+    expect(tableRef.document).toEqual({ path: 'docs/Shots.table', title: 'Shots', kind: 'table' });
+
+    const asset = localAssetMentionRef({
+      assetId: 'asset-clip',
+      contentSig: 'clip.mp4:1:1',
+      sig: 'clip.mp4:1:1',
+      label: 'clip.mp4',
+      kind: 'video',
+      createdAt: 1,
+    });
+    const timelineShot = { id: 'shot_1', label: 'Opening', kind: 'video', isShot: true };
+
+    const roster = buildChatMentionElements(
+      [{ assetId: 'asset-clip', contentSig: 'clip.mp4:1:1', sig: 'clip.mp4:1:1', label: 'clip.mp4', kind: 'video', createdAt: 1 }],
+      [timelineShot],
+      [
+        { path: 'docs/Script.md', title: 'Script' },
+        { path: 'docs/Shots.table', title: 'Shots' },
+      ],
+    );
+
+    expect(roster.map((item) => item.label)).toEqual(['Script', 'Shots', 'clip.mp4', 'Opening']);
+    expect(mentionCategoryOf(mdRef)).toBe('document');
+    expect(mentionCategoryOf(tableRef)).toBe('document');
+    expect(mentionCategoryOf(asset)).toBe('media');
+    expect(mentionCategoryOf(timelineShot)).toBe('timeline');
   });
 });

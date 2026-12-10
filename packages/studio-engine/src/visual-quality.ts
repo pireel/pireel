@@ -1,43 +1,29 @@
-/** Browser-local visual quality observations. These are measurements, not edit decisions. */
 
 export interface FrameQualityObservation {
   timeSec: number;
-  /** Normalized technical measurements in [0, 1]. */
   sharpness: number;
   exposure: number;
   stability: number;
-  /** Whether the locally detected person/face is present; not folded into technical score. */
   subjectPresence?: number;
-  /** Horizontal visual-center alignment of the detected subject in [0, 1]; not technical quality. */
   subjectCenteredness?: number;
-  /** Camera move since the previous sample, as a share of the frame's long edge (absent on the first). */
   motion?: FrameMotionVector;
-  /** Mean luma in [0, 1]. */
   brightness?: number;
-  /** What still differs from the previous sample once the camera move is taken out, in [0, 1]: a
-   *  hard cut inside the source shows as a spike. */
   change?: number;
 }
 
 export interface VisualQualityWindow {
-  /** Rank among returned candidates (1 = strongest technical window). */
   rank: number;
   startSec: number;
   endSec: number;
-  /** Conservative technical score in [0, 100], including weak-frame penalties. */
   score: number;
   sharpness: number;
   exposure: number;
   stability: number;
   subjectPresence?: number;
-  /** Conservative subject-centeredness observation, kept separate from technical score. */
   subjectCenteredness?: number;
   sampleCount: number;
-  /** Weakest locally observed technical frame in [0, 100]. */
   worstFrameScore: number;
-  /** Conservative entry/exit score in [0, 100]. */
   edgeScore: number;
-  /** Fraction of samples with at least one severe technical failure. */
   hardFailureFraction: number;
 }
 
@@ -112,7 +98,6 @@ function candidateFor(
     || clamp01(sample.stability) < policy.minStability
   )).length;
   const metric = (values: number[]) => {
-    // Report a conservative blend too: a clean midpoint must not conceal a bad entry or exit.
     return round3(quantile(values, 0.2) * 0.6 + average(values) * 0.4);
   };
   return {
@@ -178,11 +163,6 @@ export function fineQualitySampleTimes(
   }).filter((stamp, index, all) => index === 0 || stamp !== all[index - 1]);
 }
 
-/**
- * Turn dense local samples into a short, ranked list of technically strong source ranges.
- * Candidates never cross a real scene cut. Greedy overlap removal keeps the result useful to
- * an editor instead of returning many near-identical windows around one clean moment.
- */
 export function buildVisualQualityWindows(
   observations: readonly FrameQualityObservation[],
   durationSec: number,
@@ -209,9 +189,6 @@ export function buildVisualQualityWindows(
   if (!samples.length || durationSec <= 0) return [];
 
   const minDuration = Math.max(0.6, options.minDurationSec ?? 1.2);
-  // These ranges are maximal reusable source reservoirs, not final timeline shot lengths. Do not
-  // impose an editing-duration template here: the editorial model will find action-based child
-  // ranges inside the clipped reservoir. An explicit cap remains available to diagnostic callers.
   const maxDuration = Math.max(minDuration, options.maxDurationSec ?? durationSec);
   const maxWindows = Math.max(1, Math.floor(options.maxWindows ?? 12));
   const policy: VisualQualityPolicy = { ...DEFAULT_VISUAL_QUALITY_POLICY, ...options.policy };
@@ -228,8 +205,6 @@ export function buildVisualQualityWindows(
       .filter((sample) => sample.timeSec >= boundaryStart - 0.01 && sample.timeSec < boundaryEnd - 0.01)
       .map((sample) => ({ ...sample }));
     if (!local.length) continue;
-    // The first stability observation after a hard cut compares unlike scenes. It says nothing
-    // about camera shake inside the new scene, so replace it with the next within-scene reading.
     if (boundaryIndex > 0) local[0]!.stability = local[1]?.stability ?? 1;
     const typicalStep = local.length > 1
       ? Math.max(0.1, quantile(local.slice(1).map((sample, index) => sample.timeSec - local[index]!.timeSec), 0.5))
@@ -249,9 +224,6 @@ export function buildVisualQualityWindows(
     }
   }
 
-  // Every candidate below already passed the absolute quality policy. Prefer the longest clean
-  // reservoir first, then use technical quality to break comparable spans. This preserves honest
-  // available duration without allowing a longer range to bypass the hard gates above.
   candidates.sort((a, b) => (
     (b.endSec - b.startSec) - (a.endSec - a.startSec)
     || b.score - a.score

@@ -10,7 +10,6 @@ function overlayClip(clip: TimelineClip): clip is OverlayClip {
   return clip.kind === 'graphic' || clip.kind === 'caption';
 }
 
-/** Move one overlay identity between compatible lanes, retaining timing, payload and anchors. */
 export function moveOverlayClip(
   document: EditorDocumentV2,
   clipId: string,

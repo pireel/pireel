@@ -9,9 +9,6 @@ type AudioMaterializer = (
 
 const exportFileKey = (clip: AudioClip): string => clip.sig ?? clip.src;
 
-/** Resolve every audible timeline clip to bytes before export. Preview can stream a remote URL,
- * but the offline mixer requires a File; silently omitting an unresolved clip creates a valid yet
- * unexpectedly silent video, so missing audible media is an export error. */
 export async function audioExportPayload(
   clips: readonly AudioClip[],
   files: Map<string, File>,

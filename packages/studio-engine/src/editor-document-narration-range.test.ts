@@ -12,7 +12,7 @@ function documentWithNarration(): EditorDocumentV2 {
   document.assets.broll = { id: 'broll', kind: 'video', locator: { localSig: 'broll-sig' }, metadata: { durationSec: 4 } };
   const clip: NarrativeTimelineClip = {
     id: 'talk', kind: 'narrative', assetId: 'main', startFrame: 0, durationFrames: 300,
-    sourceInSec: 0, sourceOutSec: 10, properties: { treatment: 'full' }, enabled: true,
+    sourceInSec: 0, sourceOutSec: 10, properties: {}, enabled: true,
   };
   document.timeline.tracks[0]!.clips = [clip];
   document.timeline.tracks.push({

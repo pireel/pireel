@@ -1,18 +1,3 @@
-/**
- * L1 — the props grammar.
- *
- * Not the list of Motion Graphic Components (that is L4, derived per preset) but the SHAPE any Component preset's
- * contract takes: which field kinds exist, what a cap or an enum means, and what happens to an
- * answer that doesn't fit. Two different readers need it:
- *
- *  - a model filling an existing Motion Graphic Component — knowing that parsing clamps rather than fails is
- *    what makes a partial answer safe to give;
- *  - later, a model AUTHORING a Motion Graphic Component preset — this is the grammar it has to write in. That is why
- *    the layer exists separately from the catalogue: the catalogue is vocabulary, this is syntax,
- *    and only vocabulary changes with the preset.
- *
- * Kept in sync with schema.ts by construction — each field kind here is one of its primitives.
- */
 
 export const L1_PROPS_SPEC = `HOW MOTION GRAPHIC COMPONENT PROPS WORK
 A Motion Graphic Component preset is a fixed set of typed fields. You fill fields; the preset owns everything

@@ -1,8 +1,5 @@
 import type { GenTemplate } from '@pireel/studio-ui/gen-templates/types';
 
-/** Reusable starting briefs for generated overlay components. The copy stays generic so users can
- * replace the sample subject after it lands in the composer; the generator supplies the visual
- * treatment from the current project theme. */
 export const ELEMENT_TEMPLATES: GenTemplate[] = [
   {
     id: 'el-big-number',

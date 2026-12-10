@@ -83,7 +83,6 @@ describe('removeCaptionCues', () => {
     expect(next[0]!.cueSubs).toEqual({ '2:3': 'is nice' });
     expect(isRemovedCaptionCue(next[0], 0, 1)).toBe(true);
     expect(isRemovedCaptionCue(next[0], 2, 3)).toBe(false);
-    // Removing it again changes nothing.
     expect(removeCaptionCues(next, [{ index: 0, w0: 0, w1: 1 }])).toBe(next);
   });
 

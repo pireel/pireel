@@ -2,6 +2,7 @@ import type { EditorDocumentV2, EditorTrack, GraphicBlockPayload, TimelineClip }
 import { validateEditorDocumentV2 } from '../validation';
 import { clearRangeFromClip } from './clip-geometry';
 import { detachDanglingClipAnchors, updateScenesForClipChanges } from './clip-references';
+import { structuralEqual } from '../../structural-equal';
 import {
   commandFailure,
   emptyCommandReceipt,
@@ -45,7 +46,6 @@ function patchBlockPayload(
   return next;
 }
 
-/** Patch overlay timing/payload by stable clip id without flattening its track or anchor. */
 export function patchOverlayClips(
   document: EditorDocumentV2,
   updates: readonly OverlayClipPatchUpdate[],
@@ -81,7 +81,7 @@ export function patchOverlayClips(
       ...(update.patch.durationFrames != null ? { durationFrames: update.patch.durationFrames } : {}),
       ...(update.patch.block ? { block: patchBlockPayload(found.clip.block, update.patch.block) } : {}),
     };
-    if (JSON.stringify(next) !== JSON.stringify(found.clip)) {
+    if (!structuralEqual(next, found.clip)) {
       nextById.set(update.clipId, next);
       affectedTrackIds.add(found.track.id);
       if (update.patch.startFrame != null || update.patch.durationFrames != null) geometryIds.add(update.clipId);
@@ -115,7 +115,9 @@ export function patchOverlayClips(
         edit.removedClipIds.forEach((id) => removedClipIds.add(id));
         createdClipIds.push(...edit.createdClipIds);
         for (const [originalId, rightId] of edit.splitPairs) {
-          splitPairs.set(originalId, [...(splitPairs.get(originalId) ?? []), rightId]);
+          const list = splitPairs.get(originalId);
+          if (list) list.push(rightId);
+          else splitPairs.set(originalId, [rightId]);
         }
         return edit.clips;
       });

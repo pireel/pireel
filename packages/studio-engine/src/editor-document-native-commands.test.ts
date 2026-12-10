@@ -87,7 +87,7 @@ describe("native V2 command surface", () => {
         enabled: true,
         sourceInSec: 0,
         sourceOutSec: 2,
-        properties: { treatment: "full" },
+        properties: {},
       },
     });
     expect(narrative.ok).toBe(true);

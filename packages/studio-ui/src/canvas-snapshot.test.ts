@@ -13,7 +13,6 @@ describe('the elements one overlay pass draws', () => {
     expect(browserOverlayElements(root, document).map((element) => element.id)).toEqual(['b1', 'b3']);
     expect(browserOverlayElements(root, document, [{ id: 'b3' }, { id: 'b2' }, { id: 'gone' }]).map((element) => element.id)).toEqual(['b3']);
     expect(serializeBrowserOverlayElements(root, document, [{ id: 'b1' }, { id: 'b2' }])).not.toContain('Two');
-    // The text those elements draw, by the style it is drawn in; a stylesheet's own text is not drawn.
     const styleOf = (element: Element) => ({ fontFamily: (element as HTMLElement).style.fontFamily || 'Body', fontWeight: (element as HTMLElement).style.fontWeight || '400', fontStyle: 'normal' });
     expect(fontRequestsIn(browserOverlayElements(root, document), styleOf)).toEqual([
       { families: ['Head'], weight: 700, style: 'normal', text: 'One' },
@@ -33,7 +32,6 @@ describe('canvas snapshots in exported overlays', () => {
     const markup = serializeBrowserOverlayElements(root, document);
     expect(markup).toContain('<img class="gl" width="30" height="20" src="data:image/png;base64,AAAA"');
     expect(markup).not.toContain('<canvas');
-    // The live document keeps its canvas.
     expect(root.querySelector('canvas')).not.toBeNull();
     toDataURL.mockRestore();
   });

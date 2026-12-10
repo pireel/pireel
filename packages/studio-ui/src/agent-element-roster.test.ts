@@ -18,7 +18,7 @@ describe('agent element roster', () => {
     ] }).document!;
     const media = agentMediaClipRefs(document);
     expect(media).toEqual([{ id: 'b1', kind: 'video', label: '海边空镜' }, { id: 'i1', kind: 'image' }]);
-    const roster = buildAgentElementRoster([], [{ id: 's1', srcStart: 0, srcEnd: 4, treatment: 'full' }], media);
+    const roster = buildAgentElementRoster([], [{ id: 's1', srcStart: 0, srcEnd: 4 }], media);
     expect(roster.map((element) => [element.id, element.kind, element.isShot])).toEqual([
       ['s1', 'shot', true], ['b1', 'video', false], ['i1', 'image', false],
     ]);

@@ -3,9 +3,6 @@
 import { Eye, EyeOff, Volume2, VolumeX } from 'lucide-react';
 import { t } from './i18n';
 
-/** Track mute toggle (track header): the NLE speaker icon, in front of the track it silences. Mute is a
- *  TRACK property here rather than a per-clip one — "quiet the music while I listen to the cut" is a
- *  statement about a track, and per-item silencing is already the level slider's bottom stop. */
 export function MuteToggle({ muted, onToggle }: { muted: boolean; onToggle: () => void }) {
   return (
     <button
@@ -13,7 +10,7 @@ export function MuteToggle({ muted, onToggle }: { muted: boolean; onToggle: () =
       role="switch"
       aria-checked={muted}
       aria-label={muted ? t('panels.unmuteTrack') : t('panels.muteTrack')}
-      onPointerDown={(e) => e.stopPropagation()} // the row itself starts a track drag
+      onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
         onToggle();

@@ -5,7 +5,7 @@ import { CoverSceneController, videoCoverAspect, coverSceneFromDocument, coverSc
 const emptySnapshot = (id: string, name: string): PlaybookSnapshot => ({ schema: 3, id, name, version: 1, method: 'manual', blocks: {} });
 
 function fixture() {
-  let document = compositionToEditorDocument({ projectId: 'cover', videoSig: 'sig', composition: { ...emptyComposition(), video: { url: 'blob:source', durationSec: 12 }, shots: [{ id: 'speaker', srcStart: 2, srcEnd: 6, treatment: 'full' }] } }).document;
+  let document = compositionToEditorDocument({ projectId: 'cover', videoSig: 'sig', composition: { ...emptyComposition(), video: { url: 'blob:source', durationSec: 12 }, shots: [{ id: 'speaker', srcStart: 2, srcEnd: 6 }] } }).document;
   const assetId = Object.keys(document.assets)[0];
   document.semantics.transcripts[assetId] = [{ start: 0, end: 1, text: 'Deleted wrong take' }, { start: 2, end: 6, text: 'Keep this useful explanation' }];
   const brand = emptySnapshot('b', 'Brand'); brand.blocks.cover = { referenceKeys: [] }; brand.preferences = { cover: true }; brand.settings = { cover: { prompt: 'SPECIAL COVER DESIGN: black type on white. Choose the current speaker’s clear face.' } }; document.semantics.brand = brand;
@@ -254,7 +254,7 @@ describe('opening the cover', () => {
     await f.controller.open({ assetId: f.assetId, sourceSec: 4.5, timelineSec: 2.5 });
     expect(coverSceneFromDocument(f.document())!.sourceFrame).toEqual({ assetId: f.assetId, sourceSec: 4.5, timelineSec: 2.5 });
     const cut = fixture();
-    await cut.controller.open({ assetId: cut.assetId, sourceSec: 0.5 }); // a moment that was cut away
+    await cut.controller.open({ assetId: cut.assetId, sourceSec: 0.5 });
     expect(coverSceneFromDocument(cut.document())!.sourceFrame!.sourceSec).toBeGreaterThanOrEqual(2);
   });
 
@@ -262,7 +262,6 @@ describe('opening the cover', () => {
     const f = fixture(); await f.controller.prepare();
     const written = coverSceneFromDocument(f.document())!;
     const save = vi.spyOn(f.host, 'save');
-    // The video has been edited since the prompt was written: opening still does not rewrite it.
     f.document().semantics.transcripts[f.assetId] = [{ start: 2, end: 6, text: 'A different explanation altogether' }];
     await new CoverSceneController(f.host).open({ assetId: f.assetId, sourceSec: 5 });
     const opened = coverSceneFromDocument(f.document())!;

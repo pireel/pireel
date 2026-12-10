@@ -8,7 +8,7 @@ function cap(id: string, startSec: number, durationSec: number): Block {
   return { id, templateId: 'caption', slots: { text: 'hi' }, startSec, durationSec, trackIndex: 0 } as Block;
 }
 function comp(blocks: Block[], shots?: Composition['shots']): Composition {
-  return { width: 1080, height: 1920, theme: 'general', video: null, blocks, shots: shots ?? [{ id: 's1', srcStart: 0, srcEnd: 20, treatment: 'full' }] } as Composition;
+  return { width: 1080, height: 1920, theme: 'general', video: null, blocks, shots: shots ?? [{ id: 's1', srcStart: 0, srcEnd: 20 }] } as Composition;
 }
 
 describe('compReceiptDelta', () => {
@@ -52,12 +52,12 @@ describe('compReceiptDelta', () => {
   });
 
   it('时长与镜头数变化', () => {
-    const before = comp([], [{ id: 's1', srcStart: 0, srcEnd: 20, treatment: 'full' }]);
+    const before = comp([], [{ id: 's1', srcStart: 0, srcEnd: 20 }]);
     const after = comp(
       [],
       [
-        { id: 's1', srcStart: 0, srcEnd: 8, treatment: 'full' },
-        { id: 's2', srcStart: 10, srcEnd: 20, treatment: 'full' },
+        { id: 's1', srcStart: 0, srcEnd: 8 },
+        { id: 's2', srcStart: 10, srcEnd: 20 },
       ],
     );
     const d = compReceiptDelta(before, after)!;

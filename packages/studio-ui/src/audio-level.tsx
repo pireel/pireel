@@ -1,18 +1,9 @@
 'use client';
 
-/**
- * THE level control. Every sound in the composition — a shot's own audio, a music bed — is set with this
- * one slider, on one dB scale, from every panel that offers it. There is no second implementation and no
- * second unit; when the range or the wording changes, it changes everywhere at once.
- *
- * Writes through on change (no drag buffer): the engine treats a level-only respec as a cheap in-place
- * swap, so the value shown is always the value playing.
- */
 
 import { VOLUME_DB_MAX, VOLUME_DB_MIN } from '@pireel/studio-engine/composition';
 import { t } from './i18n';
 
-/** -60 dB is true silence, not "very quiet" — say so instead of printing the number. */
 export function formatDb(db: number): string {
   return db <= VOLUME_DB_MIN ? t('panels.muted') : `${db > 0 ? '+' : ''}${db}dB`;
 }

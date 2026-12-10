@@ -20,19 +20,18 @@ import {
   type NarrativeTimelineClip,
 } from './types';
 import { validateEditorDocumentV2 } from './validation';
+import { withPlacements } from './placements';
 
 export interface LegacyProjectForMigration {
   projectId: string;
   composition: Composition;
   context?: LegacyStudioProjectContext;
-  /** Stored outside Composition because persisted V1 strips the runtime video object. */
   videoSig?: string | null;
   videoDurationSec?: number | null;
   fps?: number;
   canvasConfigured?: boolean;
 }
 
-/** Retired V1 row shadow. Only the one-shot online migration may consume this shape. */
 export interface LegacyStudioProjectContext {
   asr?: TranscriptSegment[];
   clipAsr?: Record<string, TranscriptSegment[]>;
@@ -42,16 +41,11 @@ export interface LegacyStudioProjectContext {
 }
 
 function managedCaptionBlock(block: Block): boolean {
-  // Today every managed sentence caption uses this template and no box. Avoid registry lookups in
-  // migration so the pure data path does not depend on template side-effect registration.
   return block.templateId === 'caption' && !block.box;
 }
 
 function stripBlockPlacement(block: Block): GraphicBlockPayload {
   const { id: _id, startSec: _startSec, durationSec: _durationSec, trackIndex: _trackIndex, ...payload } = block;
-  // Some pre-template projects (and a few early server-generated blocks) predate the required
-  // templateId/slots fields. The persisted-data boundary must accept those rows even though the
-  // current in-memory Composition type is stricter.
   return {
     ...payload,
     templateId: typeof block.templateId === 'string' && block.templateId ? block.templateId : 'custom',
@@ -87,10 +81,6 @@ function uniqueLegacyId(preferred: string, used: Set<string>, fallback: string):
   return id;
 }
 
-/**
- * Deterministically convert the complete persisted V1 project state to V2.
- * The function is pure and safe to run repeatedly; V2 ids depend only on the project and legacy identities.
- */
 export function migrateLegacyProjectToV2(input: LegacyProjectForMigration): EditorDocumentMigrationResult {
   const comp = input.composition;
   const context = input.context ?? {};
@@ -129,13 +119,14 @@ export function migrateLegacyProjectToV2(input: LegacyProjectForMigration): Edit
   const legacyShots: VideoShot[] = Array.isArray(comp.shots)
     ? comp.shots
     : hasImplicitMain
-      ? [{ id: 'main', srcStart: 0, srcEnd: mainDuration!, treatment: 'full' }]
+      ? [{ id: 'main', srcStart: 0, srcEnd: mainDuration! }]
       : [];
 
   const narrativeClips: NarrativeTimelineClip[] = [];
   let cursorSec = 0;
+  let prevEndFrame = 0;
   for (const [index, shot] of legacyShots.entries()) {
-    const sourceDuration = Math.max(0, shot.srcEnd - shot.srcStart);
+    const sourceDuration = Number.isFinite(shot.srcStart) && Number.isFinite(shot.srcEnd) ? Math.max(0, shot.srcEnd - shot.srcStart) : 0;
     const locator = shot.src
       ? {
           ...(shot.srcSig ? { localSig: shot.srcSig } : {}),
@@ -154,22 +145,26 @@ export function migrateLegacyProjectToV2(input: LegacyProjectForMigration): Edit
       continue;
     }
     if (shot.src) sourceToAssetId.set(shot.src, assetId);
-    const startFrame = secondsToTimelineFrames(cursorSec, fps);
+    const startFrame = Math.max(prevEndFrame, secondsToTimelineFrames(cursorSec, fps));
     cursorSec += sourceDuration;
-    const endFrame = secondsToTimelineFrames(cursorSec, fps);
-    const { id: oldId, src: _src, srcSig: _srcSig, srcStart, srcEnd, mediaFraming, ...properties } = shot;
+    const endFrame = Math.max(startFrame + 1, secondsToTimelineFrames(cursorSec, fps));
+    prevEndFrame = endFrame;
+    const { id: oldId, src: _src, srcSig: _srcSig, srcStart, srcEnd, box, crop, radius, mediaFraming, ...properties } = shot as VideoShot & { mediaFraming?: unknown };
     narrativeClips.push({
       id: uniqueLegacyId(oldId, usedClipIds, `narrative_${index + 1}`),
       kind: 'narrative',
       assetId,
       startFrame,
-      durationFrames: Math.max(1, endFrame - startFrame),
+      durationFrames: endFrame - startFrame,
       enabled: true,
       sourceInSec: srcStart,
       sourceOutSec: srcEnd,
+      ...(box ? { box } : {}),
+      ...(crop ? { crop } : {}),
+      ...(radius ? { radius } : {}),
       ...(mediaFraming ? { mediaFraming } : {}),
       properties,
-    });
+    } as NarrativeTimelineClip);
   }
 
   const primaryTrackId = 'track_primary_narrative';
@@ -192,16 +187,15 @@ export function migrateLegacyProjectToV2(input: LegacyProjectForMigration): Edit
     if (managedCaptionBlock(block)) captionBlocks.push(block);
     else {
       const lane = Number.isFinite(block.trackIndex) ? Math.max(1, Math.round(block.trackIndex)) : 1;
-      regularBlocks.set(lane, [...(regularBlocks.get(lane) ?? []), block]);
+      let laneBlocks = regularBlocks.get(lane);
+      if (!laneBlocks) regularBlocks.set(lane, laneBlocks = []);
+      laneBlocks.push(block);
     }
   }
 
   for (const [lane, blocks] of [...regularBlocks.entries()].sort(([left], [right]) => left - right)) {
     const clips: GraphicTimelineClip[] = blocks.map((block, index) => {
       const rawMedia = block.slots?.media as { type?: 'image' | 'video'; url?: string } | undefined;
-      // Local image blocks historically persisted only a data/object URL plus their display label;
-      // the durable file signature lived in context.localAssets. Rejoin those halves before the
-      // runtime URL is stripped, otherwise the first V2 save would make the placed image unrestorable.
       const localMedia = rawMedia && block.label
         ? (context.localAssets ?? []).find((entry) => (
             (entry.kind ?? 'video') === rawMedia.type && entry.label === block.label
@@ -245,21 +239,26 @@ export function migrateLegacyProjectToV2(input: LegacyProjectForMigration): Edit
   let managedCaptionTrackId: string | undefined;
   if (captionBlocks.length) {
     managedCaptionTrackId = 'track_managed_captions';
-    // Legacy assembly always forced managed captions above every graphic. The native compositor is
-    // globally track-ordered, so migrate that visual guarantee into data instead of keeping a render
-    // special case. New projects may explicitly reorder the caption track afterwards.
-    const stackOrder = Math.max(
-      1,
-      ...captionBlocks.map((block) => block.trackIndex || 1),
-      ...regularBlocks.keys(),
-    ) + 1;
+    let maxOrder = 1;
+    for (const block of captionBlocks) {
+      const candidate = Number.isFinite(block.trackIndex) ? Math.max(1, Math.round(block.trackIndex)) : 1;
+      if (candidate > maxOrder) maxOrder = candidate;
+    }
+    for (const lane of regularBlocks.keys()) {
+      if (lane > maxOrder) maxOrder = lane;
+    }
+    const stackOrder = maxOrder + 1;
     const clips: CaptionTimelineClip[] = captionBlocks.map((block, index) => {
       const ref = captionSourceRef(block, sourceToAssetId, mainAssetId);
+      const startFrame = secondsToTimelineFrames(block.startSec, fps);
+      const endFrame = isFinitePositive(block.durationSec)
+        ? Math.max(startFrame + 1, secondsToTimelineFrames(block.startSec + block.durationSec, fps))
+        : startFrame + 1;
       return {
         id: uniqueLegacyId(block.id, usedClipIds, `caption_${index + 1}`),
         kind: 'caption',
-        startFrame: secondsToTimelineFrames(block.startSec, fps),
-        durationFrames: positiveDurationFrames(block.durationSec, fps),
+        startFrame,
+        durationFrames: endFrame - startFrame,
         enabled: true,
         block: stripBlockPlacement(block),
         managed: true,
@@ -340,8 +339,6 @@ export function migrateLegacyProjectToV2(input: LegacyProjectForMigration): Edit
       muted: false,
       hidden: false,
       locked: false,
-      // Legacy edits had no persisted sync-lock flag. Migrate to the professional-NLE default so
-      // narration ripple cuts keep existing audio cues aligned; users may opt a music lane out later.
       syncLocked: true,
       stackOrder: 0,
       clips,
@@ -374,7 +371,6 @@ export function migrateLegacyProjectToV2(input: LegacyProjectForMigration): Edit
       theme: comp.theme ?? 'general',
       ...(comp.palette ? { palette: comp.palette } : {}),
       ...(comp.captionStyle ? { captionStyle: comp.captionStyle } : {}),
-      ...(comp.personFx ? { personFx: comp.personFx } : {}),
       ...(comp.backdrop ? { backdrop: comp.backdrop } : {}),
     },
     assets,
@@ -389,11 +385,10 @@ export function migrateLegacyProjectToV2(input: LegacyProjectForMigration): Edit
     ...(comp.audioDenoise || comp.audioLoudness ? { processing: { ...(comp.audioDenoise ? { audioDenoise: comp.audioDenoise } : {}), ...(comp.audioLoudness ? { loudness: comp.audioLoudness } : {}) } } : {}),
   };
 
-  // Transition lane: the composition's own list, plus older spine-attached ones migrated onto it.
   const laned = comp.transitions?.length
-    ? { ...document, timeline: { ...document.timeline, transitions: comp.transitions.map((transition) => ({ id: transition.id, startFrame: Math.round(transition.startSec * fps), durationFrames: Math.max(1, Math.round(transition.durationSec * fps)), effect: transition.effect, ...(transition.direction ? { direction: transition.direction } : {}) })) } }
+    ? { ...document, timeline: { ...document.timeline, transitions: comp.transitions.map((transition) => ({ id: transition.id, startFrame: secondsToTimelineFrames(transition.startSec, fps), durationFrames: positiveDurationFrames(transition.durationSec, fps), effect: transition.effect, ...(transition.direction ? { direction: transition.direction } : {}) })) } }
     : document;
-  const migrated = withMigratedTransitions(laned);
+  const migrated = withPlacements(withMigratedTransitions(laned));
   return { document: migrated, issues: [...issues, ...validateEditorDocumentV2(migrated)] };
 }
 
@@ -416,7 +411,6 @@ function addLibraryAssets(context: LegacyStudioProjectContext, registry: ReturnT
     });
   }
 
-  // Preserve cloud-backed sources that are not placed and have no local-index row yet.
   for (const [sig, ref] of Object.entries(context.media?.clips ?? {})) {
     const known: EditorMediaAsset | undefined = registry.findByLocalSig(sig);
     if (known) known.locator = { ...known.locator, cloudKey: ref.key };

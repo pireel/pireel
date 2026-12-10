@@ -7,7 +7,7 @@ import { insertNarrativeAssetRange } from './narrative-document-edit';
 function fixture(): EditorDocumentV2 {
   const document = emptyEditorDocumentV2({ fps: 30 });
   document.assets.voice = { id: 'voice', kind: 'video', locator: { remoteUrl: 'https://media.test/voice.mp4' }, metadata: { durationSec: 10 } };
-  document.timeline.tracks[0]!.clips = [{ id: 'take', kind: 'narrative', assetId: 'voice', startFrame: 0, durationFrames: 300, sourceInSec: 0, sourceOutSec: 10, enabled: true, properties: { treatment: 'full' } }];
+  document.timeline.tracks[0]!.clips = [{ id: 'take', kind: 'narrative', assetId: 'voice', startFrame: 0, durationFrames: 300, sourceInSec: 0, sourceOutSec: 10, enabled: true, properties: {} }];
   return document;
 }
 const clips = (document: EditorDocumentV2) => document.timeline.tracks[0]!.clips.filter(isTranscriptSourceClip);
@@ -65,7 +65,7 @@ describe('transcript section identity', () => {
   it('inserts a new section without turning technical insertion cuts into permanent paragraph breaks', () => {
     const document = fixture();
     const inserted = edit(document, { type: 'clips.insert', trackId: document.semantics.primaryNarrativeTrackId, atFrame: 90, mode: 'ripple', clips: [{
-      id: 'inserted', kind: 'narrative', offsetFrames: 0, assetId: 'voice', durationFrames: 30, sourceInSec: 8, sourceOutSec: 9, enabled: true, properties: { treatment: 'full' },
+      id: 'inserted', kind: 'narrative', offsetFrames: 0, assetId: 'voice', durationFrames: 30, sourceInSec: 8, sourceOutSec: 9, enabled: true, properties: {},
     }] });
     expect(clips(inserted).map(transcriptSectionId)).toEqual(['take', 'inserted', 'take']);
     expect(runs(inserted)).toHaveLength(3);
@@ -111,7 +111,7 @@ describe('transcript section identity', () => {
   it('restores a cut inside its original section without merging across an explicit Split', () => {
     const divided = split(fixture(), 'take', 150);
     const cleaned = remove(divided, 90, 120);
-    const restored = insertNarrativeAssetRange({ document: cleaned, assetId: 'voice', clipId: 'restored-word', atSec: 3, sourceInSec: 3, sourceOutSec: 4, properties: { treatment: 'full' }, coalesceAdjacent: true });
+    const restored = insertNarrativeAssetRange({ document: cleaned, assetId: 'voice', clipId: 'restored-word', atSec: 3, sourceInSec: 3, sourceOutSec: 4, properties: {}, coalesceAdjacent: true });
     if (!restored.ok) throw new Error(restored.error.message);
     expect(clips(restored.document)).toHaveLength(2);
     expect(runs(restored.document)).toHaveLength(2);

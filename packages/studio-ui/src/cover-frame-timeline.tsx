@@ -4,7 +4,6 @@ import { fmtTick, rulerStep, RULER_H } from '@pireel/studio-ui/timeline-utils';
 import { coverFrameAtTime, type CoverFrameStripData, type CoverSourceFrame } from '@pireel/studio-ui/cover-frame-selection';
 import { t } from './i18n';
 
-/** Read-only Studio filmstrip: an independent playhead never seeks or edits the project. */
 export function CoverFrameTimeline({ strip, at, disabled, onPreview, onCommit, onCancel }: {
   strip: CoverFrameStripData; at: number; disabled: boolean;
   onPreview(frame: CoverSourceFrame): void; onCommit(frame: CoverSourceFrame): void; onCancel(): void;
@@ -21,11 +20,8 @@ export function CoverFrameTimeline({ strip, at, disabled, onPreview, onCommit, o
     return () => { observer.disconnect(); element.removeEventListener('wheel', wheel); };
   }, []);
   const duration = Math.max(strip.durationSec, 1 / strip.fps);
-  // Laid out for the pictures it will hold, so it does not stretch as they arrive.
   const planned = strip.count ?? strip.frames.length;
   const pps = Math.max(width - 16, planned * 72) / duration * zoom;
-  // Pictures arrive spread over the whole video first and fill in between: until a tile's own
-  // comes it shows the nearest one there is, so the strip is an overview from the first few.
   const step = rulerStep(pps); const max = Math.max(0, duration - 1 / strip.fps);
   const select = (seconds: number, commit = false) => { const frame = coverFrameAtTime(strip.ranges, seconds, strip.fps); if (frame) { drag.current = frame; onPreview(frame); if (commit) { onCommit(frame); drag.current = null; } } };
   const seek = (clientX: number) => {

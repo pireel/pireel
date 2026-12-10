@@ -1,7 +1,6 @@
 import { parse } from 'acorn';
 import type { LookIssue } from './look';
 
-/** Submission-time syntax checking only. No eval, and old stored looks remain repairable. */
 export function lookSourceSyntaxIssues(source: string, path: string): LookIssue[] {
   try {
     const ast = parse(`(${source})`, { ecmaVersion: 'latest', sourceType: 'script' });

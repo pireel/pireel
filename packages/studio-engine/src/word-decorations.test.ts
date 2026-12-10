@@ -13,7 +13,7 @@ const source: AsrSegment[] = [{
     { text: '标签', start: 0.5, end: 1 },
   ],
 }];
-const shots: VideoShot[] = [{ id: 'shot', srcStart: 0, srcEnd: 1, treatment: 'full' }];
+const shots: VideoShot[] = [{ id: 'shot', srcStart: 0, srcEnd: 1 }];
 
 describe('selected-word caption treatment', () => {
   it('replaces overbroad color highlights atomically while preserving animation and out-of-scope words', () => {

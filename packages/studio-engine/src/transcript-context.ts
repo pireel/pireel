@@ -6,7 +6,6 @@ export interface TranscriptContextInput {
   placements?: readonly VideoShotTimelinePlacement[];
   mainTranscript: AsrSegment[];
   clipTranscripts?: Readonly<Record<string, AsrSegment[]>>;
-  /** Edited-timeline second whose spoken context the generated block should describe. */
   atSec: number;
   maxChars?: number;
 }
@@ -17,10 +16,6 @@ function distanceToSegment(segment: AsrSegment, second: number): number {
   return 0;
 }
 
-/** Return a compact transcript window around an edited-timeline moment.
- * This intentionally maps through cuts (and inserted sources) before selecting text; sending the
- * beginning of a long transcript for a late block makes otherwise-correct visual generation guess
- * from the wrong topic. */
 export function transcriptContextAt(input: TranscriptContextInput): string {
   const maxChars = input.maxChars;
   const spans = videoShotTimelineSpans(input.shots, input.placements);
@@ -42,8 +37,6 @@ export function transcriptContextAt(input: TranscriptContextInput): string {
   return transcriptWindowAround(transcript, sourceSec, maxChars);
 }
 
-/** The spoken thought around one source-clock second: the nearest segment, then neighbours while
- * they stay within reach in time and under the character budget. */
 export function transcriptWindowAround(transcript: readonly AsrSegment[], sourceSec: number, maxCharsIn?: number): string {
   const maxChars = Math.max(200, Math.min(4_000, Math.round(maxCharsIn ?? 1_200)));
   if (!transcript.length) return '';
@@ -59,8 +52,6 @@ export function transcriptWindowAround(transcript: readonly AsrSegment[], source
   while ((left >= 0 || right < transcript.length) && chars < maxChars) {
     const leftDistance = left >= 0 ? distanceToSegment(transcript[left]!, sourceSec) : Number.POSITIVE_INFINITY;
     const rightDistance = right < transcript.length ? distanceToSegment(transcript[right]!, sourceSec) : Number.POSITIVE_INFINITY;
-    // Character limits alone still return an entire sparse/terse transcript. Keep the prompt local
-    // in time as well: roughly the spoken thought before and after the target moment.
     if (Math.min(leftDistance, rightDistance) > 40) break;
     const next = leftDistance <= rightDistance ? left-- : right++;
     const text = transcript[next]!.text.trim();

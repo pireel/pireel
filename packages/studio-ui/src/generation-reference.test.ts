@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EditorMediaAsset } from '@pireel/studio-engine/editor-document';
-import { resolveGenerationReferences } from '@pireel/studio-ui/generation-reference';
+import { resolveGenerationEdgeFrame, resolveGenerationReferences, unresolvedReferenceRefusal } from '@pireel/studio-ui/generation-reference';
 
 const entry = (assetId: string, cloudKey?: string) => ({
   assetId,
@@ -70,5 +70,52 @@ describe('source-frame identity reference', () => {
     const controller = new AbortController(); controller.abort();
     await expect(resolveGenerationSourceFrame(frame, { assets, load, capture, upload, signal: controller.signal })).rejects.toThrow();
     expect(load).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a reference the editor cannot send', () => {
+  it('refuses the generation before it starts, naming each reference', () => {
+    expect(unresolvedReferenceRefusal([])).toBeNull();
+    const refusal = unresolvedReferenceRefusal(['speaker', 'logo_2']);
+    expect(refusal).toMatchObject({ ok: false, error: 'unresolved_generation_reference', data: { unresolvedReferences: ['speaker', 'logo_2'] } });
+    expect(refusal!.data.fix).toContain('Nothing was started or charged');
+    expect(refusal!.data.fix).toContain('"speaker", "logo_2"');
+  });
+});
+
+describe('the frames a generated take opens and closes on', () => {
+  const deps = () => ({
+    timelineFrames: 300,
+    composed: vi.fn(async (frame: number) => new Blob([`frame ${frame}`], { type: 'image/jpeg' })),
+    source: vi.fn(async (value: { assetId: string; sourceSec: number }) => `https://files/${value.assetId}@${value.sourceSec}.jpg`),
+    reference: vi.fn(async (ref: string) => (ref === 'missing' ? null : `https://files/${ref}`)),
+    upload: vi.fn(async () => 'https://files/composed.jpg'),
+  });
+
+  it('takes the composed picture of a timeline frame, a clean source frame, or an image', async () => {
+    const given = deps();
+    expect(await resolveGenerationEdgeFrame('firstFrame', { frame: 120 }, given)).toBe('https://files/composed.jpg');
+    expect(given.composed).toHaveBeenCalledWith(120);
+    expect(await resolveGenerationEdgeFrame('lastFrame', { assetId: 'talk', sourceSec: 4.5 }, given)).toBe('https://files/talk@4.5.jpg');
+    expect(await resolveGenerationEdgeFrame('firstFrame', { assetId: 'still' }, given)).toBe('https://files/still');
+    expect(await resolveGenerationEdgeFrame('firstFrame', { image: 'https://cdn.example/a.png' }, given)).toBe('https://files/https://cdn.example/a.png');
+    expect(await resolveGenerationEdgeFrame('lastFrame', undefined, given)).toBeUndefined();
+  });
+
+  it('says what is wrong, in the words of the argument, before anything is rendered or sent', async () => {
+    const given = deps();
+    await expect(resolveGenerationEdgeFrame('firstFrame', { frame: 3, image: 'x' }, given)).rejects.toThrow('firstFrame takes exactly one of frame, assetId (+sourceSec) or image.');
+    await expect(resolveGenerationEdgeFrame('firstFrame', {}, given)).rejects.toThrow(/exactly one/);
+    await expect(resolveGenerationEdgeFrame('lastFrame', { frame: 300 }, given)).rejects.toThrow('lastFrame.frame 300 is past the end of the timeline (300 frames; the last one is 299).');
+    await expect(resolveGenerationEdgeFrame('lastFrame', { frame: 1.5 }, given)).rejects.toThrow(/timeline frame number/);
+    await expect(resolveGenerationEdgeFrame('firstFrame', { image: 'missing' }, given)).rejects.toThrow(/not an image of this project/);
+    expect(given.composed).not.toHaveBeenCalled();
+    expect(given.upload).not.toHaveBeenCalled();
+  });
+
+  it('does not start from a picture that could not be sent', async () => {
+    const given = deps();
+    given.upload.mockResolvedValueOnce(null as never);
+    await expect(resolveGenerationEdgeFrame('firstFrame', { frame: 0 }, given)).rejects.toThrow(/could not be prepared/);
   });
 });

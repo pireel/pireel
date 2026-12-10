@@ -39,6 +39,21 @@ describe('describeStepFailure', () => {
     expect(known.error).toBe('volumeDb out of range');
   });
 
+  it('names the unknown asset, not the new clip ids, when add_clips places an unregistered stock result', () => {
+    const failure = describeStepFailure(
+      'add_clips',
+      { clips: [{ assetId: 'px_5646685', id: 'illustration-287', role: 'broll' }, { assetId: 'asset_x', id: 'illustration-295', role: 'broll' }] },
+      'clips[0] asset not found: px_5646685. Copy ids exactly from receipts; never retype them.',
+      ctx,
+    );
+    expect(failure.error).toBe('unknown_id');
+    expect(failure.unknownIds).toEqual(['px_5646685']);
+    expect(failure.fix).toBe('"px_5646685" is not a clip or asset in this project. A stock search result is placed by the asset id register_media returns for it. Ids come only from get_state or a receipt; read get_state and send add_clips again with real ids.');
+    const duplicate = describeStepFailure('add_clips', { duplicate: [{ clipId: 'ghost' }], clips: [{ assetId: 'asset_x', id: 'fresh' }] }, 'duplicate: ghost is not a graphic or text clip', ctx);
+    expect(duplicate.unknownIds).toEqual(['ghost']);
+    expect(duplicate.fix).not.toContain('register_media');
+  });
+
   it('falls back to step_failed when the legacy layer said nothing', () => {
     expect(describeStepFailure('x', {}, undefined, ctx)).toEqual({ error: 'step_failed', detail: 'step_failed' });
   });
