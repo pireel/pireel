@@ -6,11 +6,8 @@ export type EffectCategoryId = 'all' | 'spatial' | 'titles' | 'data' | 'camera' 
 export interface VisualEffectItem {
   id: string;
   category: Exclude<EffectCategoryId, 'all'>;
-  /** Legacy showcase clips ship separate `-en.mp4` / `-en.jpg` variants. */
   localizedMedia?: boolean;
-  /** Emphasized larger span in editorial grid views. */
   featured?: 'hero' | 'wide';
-  /** Subtle deterministic tilt (degrees) for photo-wall layouts. */
   tilt: number;
   enTerm: string;
   name: { zh: string; en: string };
@@ -58,7 +55,6 @@ const EFFECT_DEFS: readonly RawEffectDef[] = [
   { id: 'voice-cleanup', category: 'look', localizedMedia: true, tilt: 0.8, enTerm: 'Voice Isolation & Beat Sync' },
 ];
 
-// Message keys are camelCase slugs; effect ids are kebab-case.
 const catalogKey = (id: string, field: 'name' | 'prompt') =>
   `effectsCatalog.${id.replace(/-([a-z0-9])/g, (_, c: string) => c.toUpperCase())}.${field}`;
 

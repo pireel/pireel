@@ -212,7 +212,7 @@ export function landWaitedJobs(jobs: readonly WaitedJob[], register: (entry: Loc
 export function generatedEntryLanding(register: (entry: LocalAssetIndexEntry) => void, keep: (entry: LocalAssetIndexEntry) => Promise<unknown>): (entry: LocalAssetIndexEntry) => void {
   return (entry) => {
     register(entry);
-    if (entry.cloudKey && entry.contentSig.startsWith('gen:')) void keep(entry).catch(() => null);
+    if (entry.cloudKey && entry.contentSig.startsWith('gen:')) void Promise.resolve(keep(entry)).catch(() => null);
   };
 }
 

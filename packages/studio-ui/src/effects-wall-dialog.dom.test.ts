@@ -78,7 +78,6 @@ describe('EffectsWallDialog', () => {
     const dialog = document.querySelector('[data-effects-wall-dialog]');
     expect(dialog).not.toBeNull();
 
-    // Select a specific effect card
     const otsCard = dialog!.querySelector<HTMLButtonElement>(
       '[data-effects-wall-card="ots-graphic"] button',
     );
@@ -87,11 +86,9 @@ describe('EffectsWallDialog', () => {
       otsCard!.click();
     });
 
-    // Inspector should now reflect ots-graphic
     const inspector = dialog!.querySelector('[data-effects-wall-inspector]');
     expect(inspector?.textContent).toContain('Over-the-Shoulder OTS');
 
-    // Click Copy button in inspector
     const copyBtn = dialog!.querySelector<HTMLButtonElement>('[data-effects-wall-copy-active]');
     await act(async () => {
       copyBtn!.click();
@@ -99,7 +96,6 @@ describe('EffectsWallDialog', () => {
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(writeText.mock.calls[0]![0]).toContain('OTS');
 
-    // Click Use in Chat button
     const useBtn = dialog!.querySelector<HTMLButtonElement>('[data-effects-wall-use]');
     act(() => {
       useBtn!.click();

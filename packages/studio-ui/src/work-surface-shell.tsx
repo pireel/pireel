@@ -90,7 +90,7 @@ function WorkspaceTab({ projectId, id, label, beta = false, Icon, selected, onSe
     >
       <Icon size={13} className="shrink-0" />
       {label}
-      {beta ? <span data-workspace-beta className="border-line text-ink-3 rounded-[3px] border px-1 text-[9.5px] font-medium leading-[13px]">{t('workbench.workspaceBeta')}</span> : null}
+      {beta ? <span data-workspace-beta className="border-line text-ink-3 rounded-sm border px-1 text-[9.5px] font-medium leading-[13px]">{t('workbench.workspaceBeta')}</span> : null}
       {attention ? <span data-workspace-attention className="bg-accent absolute right-1 top-1 size-1.5 rounded-full" /> : null}
     </button>
   );
