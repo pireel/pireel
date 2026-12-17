@@ -40,6 +40,18 @@ The optional `extensions` prop supplies host UI and catalogs. `StudioShell.Workf
 
 Load Tailwind v4, `@pireel/ui/theme.css` and `@pireel/studio-ui/studio.css` in the host; the example app contains the complete stylesheet entry. External Agent connections use the optional `bridgeUrl` port.
 
+## Fonts, sounds and models
+
+Nothing loads from Pireel's servers. Serve these files yourself to get the full set:
+
+| Files | Address | Set it with | Without them |
+| --- | --- | --- | --- |
+| Chinese display fonts | `<base>/<id>/result.css` | `setWebFontBase(base)` from `@pireel/studio-engine/font-library` | The seven faces on Google Fonts load from there; the others are not offered, and text already set in one shows in a system font |
+| Sound effects pack | `<base>/<id>-<first 12 of sha256>.wav` | `setSfxPackBase(base)` from `@pireel/studio-engine/sfx-library` | The pack is not offered |
+| ONNX Runtime, RVM and DeepFilterNet3 models | `<base>/ort/*`, `<base>/models/rvm/*`, `<base>/models/dfn3/*` | Same origin, or `setMatteAssetBase(base)` from `@pireel/studio-ui/matte-assets` | Background removal and strong noise reduction do not run |
+
+The exact file names are in those three modules.
+
 ## Hosted product
 
 [Pireel](https://pireel.com) offers the complete connected production workflows. The [public Agent connector](https://github.com/pireel/pireel-agent) connects to that service.

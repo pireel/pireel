@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setSfxPackBase, sfxPackUrl } from './sfx-library';
 import {
   bgmSearchTags,
   compactAssetSearchElementResults,
@@ -86,6 +87,15 @@ describe('searchAssetLibrary', () => {
 });
 
 describe('sound effects pack', () => {
+  beforeEach(() => setSfxPackBase('https://static.example/sfx/'));
+  afterEach(() => setSfxPackBase(null));
+
+  it('is not offered by a host that serves no pack', () => {
+    setSfxPackBase(null);
+    expect(sfxPackSearchDocuments()).toEqual([]);
+    expect(sfxPackUrl('whoosh-fast')).toBeUndefined();
+  });
+
   it('is searchable by the beat it scores and carries when to use it', () => {
     const documents = sfxPackSearchDocuments();
     expect(documents.every(document => document.kind === 'audio' && document.scope === 'official' && document.locator?.url?.endsWith('.wav') && document.fields?.description)).toBe(true);

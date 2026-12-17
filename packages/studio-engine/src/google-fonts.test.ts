@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { GOOGLE_FONTS } from './google-fonts-catalog';
 import { googleFontCssUrl, googleFontRowOf, resolveGoogleFontReference, searchGoogleFonts } from './google-fonts';
-import { WEB_FONTS, fontStylesheetUrlFor, searchFonts, webFontStylesheetUrls } from './font-library';
+import { WEB_FONTS, fontStylesheetUrlFor, searchFonts, setWebFontBase, webFontStylesheetUrls } from './font-library';
 import { displayFontContext, displayTextFontCss, isDisplayTextFontId } from './display-text-presets';
 import { searchFontsTool } from './font-search-tool';
+
+beforeEach(() => setWebFontBase('https://static.example/f'));
+afterEach(() => setWebFontBase(null));
 
 describe('google fonts source', () => {
   it('snapshot never duplicates a library or base face', () => {

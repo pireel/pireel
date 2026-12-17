@@ -11,7 +11,7 @@ import { studioProviders } from '@pireel/studio-engine/providers';
  */
 
 import { registeredLocalFontFace } from './local-font-access';
-import { DEFAULT_CJK_PARTNER_ID, fontStylesheetUrlFor, webFontIdOf } from '@pireel/studio-engine/font-library';
+import { cjkPartnerId, fontStylesheetUrlFor, webFontIdOf } from '@pireel/studio-engine/font-library';
 import { googleFontRowOf } from '@pireel/studio-engine/google-fonts';
 
 export interface FontFace {
@@ -378,9 +378,9 @@ async function buildInlineWebFonts(
   const ids = [...new Set(webFontIds.filter((id) => webFontIdOf(id) !== null || googleFontRowOf(id) !== null))];
   if (!ids.length) return [];
   const parts = await Promise.all(ids.map(async (id) => {
-    const cssUrl = fontStylesheetUrlFor(id)!;
-    const res = await fetchFont(cssUrl);
-    if (!res) {
+    const cssUrl = fontStylesheetUrlFor(id);
+    const res = cssUrl ? await fetchFont(cssUrl) : null;
+    if (!cssUrl || !res) {
       log(`web font css unavailable for export: ${id}`);
       return [];
     }
@@ -432,7 +432,7 @@ export async function buildInlineFonts(
   // font-library): the export must carry the partner's glyph blocks too.
   // Local and Google faces both render with the CJK partner behind them: the export must carry its glyph blocks.
   const partnerNeeded = localFamilies.length > 0 || webFontIds.some((id) => googleFontRowOf(id) !== null);
-  const webIds = partnerNeeded ? [...webFontIds, `web:${DEFAULT_CJK_PARTNER_ID}`] : webFontIds;
+  const webIds = partnerNeeded ? [...webFontIds, `web:${cjkPartnerId()}`] : webFontIds;
   const [localRules, webRules] = await Promise.all([
     buildInlineLocalFonts(localFamilies, log),
     buildInlineWebFonts(webIds, usedCodePoints, log),

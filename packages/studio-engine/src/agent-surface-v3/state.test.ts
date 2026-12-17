@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { webFontById } from '@pireel/studio-engine/font-library';
 import type { EditorDocumentV2, EditorTrack, TimelineClip } from '@pireel/studio-engine/editor-document/types';
 import { documentDelta, renderV3State } from '@pireel/studio-engine/agent-surface-v3/state';
 
@@ -65,8 +66,8 @@ describe('renderV3State', () => {
     expect(state.tracks.find((t) => t.id === 't3')!.clips![0]).toMatchObject({ kind: 'graphic', component: { componentId: 'kit.number', box: { x: 0.1, y: 0.6, w: 0.5, h: 0.2 } } });
     expect(state.assets[0]).toEqual({ id: 'a1', kind: 'video', label: 'talk.mp4', durationSec: 118.4, hasAudio: true });
     // the font catalog rides on get_state so tool descriptions state the id grammar instead of a list
-    expect(state.fonts.length).toBeGreaterThanOrEqual(10);
-    expect(state.fonts).toContainEqual({ id: 'web:lxgw-wenkai', zh: '霞鹜文楷', en: 'LXGW WenKai' });
+    expect(state.fonts).toContainEqual({ id: 'web:long-cang', zh: webFontById('long-cang')!.label.zh, en: webFontById('long-cang')!.label.en });
+    expect(state.fonts.some((font: { id: string }) => font.id === 'web:lxgw-wenkai')).toBe(false);
   });
 
   it('exposes a bespoke component’s editable properties with overrides applied and orphans dropped', () => {

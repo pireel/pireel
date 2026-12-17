@@ -35,12 +35,12 @@ const comp = (): Composition => ({ ...emptyComposition(), width: 1080, height: 1
 
 describe('look validation', () => {
   it('takes its faces as font ids: tokens inside pieces, a linked stylesheet, and no literal font loading', () => {
-    const withFonts = normalizeLook({ ...look, fonts: { display: 'web:smiley-sans', body: 'sans' } }).look!;
-    expect(withFonts.fonts).toEqual({ display: 'web:smiley-sans', body: 'sans' });
+    const withFonts = normalizeLook({ ...look, fonts: { display: 'web:long-cang', body: 'sans' } }).look!;
+    expect(withFonts.fonts).toEqual({ display: 'web:long-cang', body: 'sans' });
     const head = lookHeadHtml(withFonts);
-    expect(head).toMatch(/--font-display: [^;]*Smiley Sans/);
+    expect(head).toMatch(/--font-display: [^;]*Long Cang/);
     expect(head).toContain('font-family: var(--font-body)');
-    expect(assembleHtml({ ...comp(), look: withFonts })).toMatch(/<link href="[^"]*smiley-sans[^"]*" rel="stylesheet"/);
+    expect(assembleHtml({ ...comp(), look: withFonts })).toMatch(/<link href="[^"]*family=Long\+Cang[^"]*" rel="stylesheet"/);
     expect(normalizeLook({ ...look, fonts: { display: 'Smiley Sans' } }).issues).toEqual([expect.objectContaining({ path: 'look.fonts.display' })]);
     expect(normalizeLook({ ...look, fonts: { title: 'web:smiley-sans' } }).issues).toEqual([expect.objectContaining({ path: 'look.fonts.title' })]);
   });

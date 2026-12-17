@@ -41,6 +41,18 @@ export function EditorPage() {
 
 宿主还需加载 Tailwind v4、`@pireel/ui/theme.css` 与 `@pireel/studio-ui/studio.css`，示例应用提供完整样式入口。外部 Agent 连接通过可选 `bridgeUrl` 配置。
 
+## 字体、音效和模型
+
+不会从 Pireel 的服务器加载任何文件。想要完整的一套，请自己托管这些文件：
+
+| 文件 | 地址 | 设置方法 | 没有时 |
+| --- | --- | --- | --- |
+| 中文花字字体 | `<base>/<id>/result.css` | `@pireel/studio-engine/font-library` 的 `setWebFontBase(base)` | Google Fonts 上有的七款从那里加载；其余的不提供，已经用了的文字显示为系统字体 |
+| 音效包 | `<base>/<id>-<sha256 前 12 位>.wav` | `@pireel/studio-engine/sfx-library` 的 `setSfxPackBase(base)` | 不提供音效包 |
+| ONNX Runtime、RVM 和 DeepFilterNet3 模型 | `<base>/ort/*`、`<base>/models/rvm/*`、`<base>/models/dfn3/*` | 放在同一个域名下，或用 `@pireel/studio-ui/matte-assets` 的 `setMatteAssetBase(base)` | 抠像和强力降噪不能用 |
+
+具体文件名见这三个模块。
+
 ## 完整产品
 
 [Pireel](https://pireel.com) 提供已连接服务的完整创作场景。[公开 Agent 连接器](https://github.com/pireel/pireel-agent) 用于连接托管服务。

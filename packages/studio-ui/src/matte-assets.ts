@@ -7,13 +7,9 @@
  * only by URL change — same stamp always hits cache, an upgrade bumps the stamp and
  * auto-refetches, so there's no "cached old engine paired with new loader" mismatch window.
  *
- * Two serving sources (setMatteAssetBase, injected by the shell):
- *  - Default = same-origin /ort /models (dev's public/ real files; prod proxied from R2
- *    by server.ts as a fallback). The same-origin proxy response is built fresh by the
- *    Worker — **not edge-cached** — so a browser cache miss fully passes through; fallback only.
- *  - Injected CDN base (Pireel prod = cdn.pireel.com/static) = R2 custom domain direct:
- *    edge cache works, etag/range support, doesn't tax the Worker. ort officially supports
- *    cross-origin wasmPaths (CORS already allowed on the bucket).
+ * The host serves the files, at `/ort/*` and `/models/*`: from its own origin by default, or from
+ * the base it passes to setMatteAssetBase (which then needs CORS and Range support). They are not in
+ * this repository and nothing loads from Pireel's servers; the README lists them.
  *
  * Always returns **absolute URLs**: bare paths get intercepted by Vite dev's import
  * rewrite with ?import (public assets must not go through the module pipeline), and
@@ -31,7 +27,7 @@ export const RVM_REV = '1';
 
 let matteBase = '';
 
-/** Shell injects the CDN base (e.g. https://cdn.pireel.com/static); not called = same-origin serving. */
+/** Shell hook: serve the files from another base; not called = same-origin. */
 export function setMatteAssetBase(base: string): void {
   matteBase = base.replace(/\/+$/, '');
 }

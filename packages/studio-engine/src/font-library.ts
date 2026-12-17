@@ -1,5 +1,5 @@
 /**
- * Web font library — CJK display ("花字") faces served from the CDN.
+ * Web font library — CJK display ("花字") faces, served by the host.
  *
  * System fonts are body faces, and Latin display fonts carry no Han glyphs, so a montage title in
  * "Impact" silently falls back to the default CJK face for every Chinese character. The library
@@ -7,8 +7,10 @@
  * unicode-range chunks (cn-font-split) so a page only fetches the glyph blocks it renders, and a
  * default CJK PARTNER appended after any Latin-only local font so one choice covers both scripts.
  *
- * Files live at `${base}/<id>/result.css` (+ hashed .woff2 chunks); scripts/upload-fonts.ts
- * publishes them. Font ids are persisted as `web:<id>` in caption/display-text styles.
+ * A host that serves the library itself passes its address to setWebFontBase; files live at
+ * `${base}/<id>/result.css` (+ hashed .woff2 chunks). Without one, the faces Google Fonts also
+ * carries load from there and the others are not offered. Nothing loads from Pireel's servers.
+ * Font ids are persisted as `web:<id>` in caption/display-text styles.
  */
 
 import { googleFontCssUrl, googleFontRowOf, searchGoogleFonts, type FontCategory, type FontSearchHit, type FontSearchOptions } from './google-fonts';
@@ -23,19 +25,21 @@ export interface WebFont {
   /** Source + license, for the picker's attribution and for audits. */
   license: 'OFL' | 'free-commercial';
   source: string;
+  /** Google Fonts carries the same family, so it loads without a library of the host's own. */
+  google?: true;
 }
 
 export const WEB_FONTS: readonly WebFont[] = [
   { id: 'smiley-sans', family: 'Smiley Sans', label: { zh: '得意黑', en: 'Smiley Sans' }, category: 'sans', license: 'OFL', source: 'atelier-anchor/smiley-sans' },
   { id: 'ximaiti', family: 'Ximaiti', label: { zh: '喜脉体', en: 'Ximaiti' }, category: 'display', license: 'free-commercial', source: '字制区喜脉体 (公益字体)' },
-  { id: 'zcool-kuaile', family: 'ZCOOL KuaiLe', label: { zh: '站酷快乐体', en: 'ZCOOL KuaiLe' }, category: 'display', license: 'OFL', source: 'google/fonts ofl/zcoolkuaile' },
-  { id: 'zcool-xiaowei', family: 'ZCOOL XiaoWei', label: { zh: '站酷小薇 LOGO 体', en: 'ZCOOL XiaoWei' }, category: 'serif', license: 'OFL', source: 'google/fonts ofl/zcoolxiaowei' },
-  { id: 'zcool-qingke-huangyou', family: 'ZCOOL QingKe HuangYou', label: { zh: '站酷庆科黄油体', en: 'ZCOOL QingKe HuangYou' }, category: 'display', license: 'OFL', source: 'google/fonts ofl/zcoolqingkehuangyou' },
+  { id: 'zcool-kuaile', family: 'ZCOOL KuaiLe', label: { zh: '站酷快乐体', en: 'ZCOOL KuaiLe' }, category: 'display', license: 'OFL', source: 'google/fonts ofl/zcoolkuaile', google: true },
+  { id: 'zcool-xiaowei', family: 'ZCOOL XiaoWei', label: { zh: '站酷小薇 LOGO 体', en: 'ZCOOL XiaoWei' }, category: 'serif', license: 'OFL', source: 'google/fonts ofl/zcoolxiaowei', google: true },
+  { id: 'zcool-qingke-huangyou', family: 'ZCOOL QingKe HuangYou', label: { zh: '站酷庆科黄油体', en: 'ZCOOL QingKe HuangYou' }, category: 'display', license: 'OFL', source: 'google/fonts ofl/zcoolqingkehuangyou', google: true },
   { id: 'lxgw-wenkai', family: 'LXGW WenKai', label: { zh: '霞鹜文楷', en: 'LXGW WenKai' }, category: 'handwriting', license: 'OFL', source: 'lxgw/LxgwWenKai' },
-  { id: 'ma-shan-zheng', family: 'Ma Shan Zheng', label: { zh: '马善政毛笔楷书', en: 'Ma Shan Zheng' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/mashanzheng' },
-  { id: 'zhi-mang-xing', family: 'Zhi Mang Xing', label: { zh: '志莽行书', en: 'Zhi Mang Xing' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/zhimangxing' },
-  { id: 'long-cang', family: 'Long Cang', label: { zh: '龙藏体', en: 'Long Cang' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/longcang' },
-  { id: 'liu-jian-mao-cao', family: 'Liu Jian Mao Cao', label: { zh: '刘建毛草', en: 'Liu Jian Mao Cao' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/liujianmaocao' },
+  { id: 'ma-shan-zheng', family: 'Ma Shan Zheng', label: { zh: '马善政毛笔楷书', en: 'Ma Shan Zheng' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/mashanzheng', google: true },
+  { id: 'zhi-mang-xing', family: 'Zhi Mang Xing', label: { zh: '志莽行书', en: 'Zhi Mang Xing' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/zhimangxing', google: true },
+  { id: 'long-cang', family: 'Long Cang', label: { zh: '龙藏体', en: 'Long Cang' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/longcang', google: true },
+  { id: 'liu-jian-mao-cao', family: 'Liu Jian Mao Cao', label: { zh: '刘建毛草', en: 'Liu Jian Mao Cao' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/liujianmaocao', google: true },
   { id: 'douyin-sans', family: 'Douyin Sans', label: { zh: '抖音美好体', en: 'Douyin Sans' }, category: 'sans', license: 'OFL', source: 'bytedance/fonts DouyinSans' },
   { id: 'qingsong-handwriting-1', family: 'Qingsong Handwriting 1', label: { zh: '清松手写体1', en: 'Qingsong Handwriting 1' }, category: 'handwriting', license: 'OFL', source: 'jasonhandwriting/JasonHandwriting' },
   { id: 'xiangcui-zero-hei', family: 'Xiangcui Zero Hei', label: { zh: '香萃零度黑', en: 'Xiangcui Zero Hei' }, category: 'sans', license: 'OFL', source: 'Miiiller/Xiangcui-ZeroHei' },
@@ -45,16 +49,24 @@ export const WEB_FONTS: readonly WebFont[] = [
   { id: 'alimama-fangyuan', family: 'Alimama FangYuan Ti', label: { zh: '阿里妈妈方圆体', en: 'Alimama FangYuan Ti' }, category: 'sans', license: 'free-commercial', source: '阿里妈妈 © Alimama (永久免费商用, 需标注版权所有人)' },
 ];
 
-/** The CJK face paired behind a Latin-only local font, so Han glyphs stop falling back to the system body face. */
-export const DEFAULT_CJK_PARTNER_ID = 'smiley-sans';
-
 const WEB_FONT_PREFIX = 'web:';
-const DEFAULT_WEB_FONT_BASE = 'https://cdn.pireel.com/fonts';
-let webFontBase = DEFAULT_WEB_FONT_BASE;
+let webFontBase: string | null = null;
 
-/** Shell hook: serve the library from another base (same layout: `<base>/<id>/result.css`). */
-export function setWebFontBase(base: string): void {
-  webFontBase = (base || DEFAULT_WEB_FONT_BASE).replace(/\/+$/, '');
+/** Shell hook: the host serves the library itself, as `<base>/<id>/result.css`. Null = it does not. */
+export function setWebFontBase(base: string | null): void {
+  webFontBase = base ? base.replace(/\/+$/, '') : null;
+}
+
+const loads = (font: WebFont): boolean => webFontBase !== null || font.google === true;
+
+/** The library faces this host can load, and so the ones to offer. */
+export function availableWebFonts(): readonly WebFont[] {
+  return WEB_FONTS.filter(loads);
+}
+
+/** The CJK face paired behind a Latin-only local font, so Han glyphs stop falling back to the system body face. */
+export function cjkPartnerId(): string {
+  return webFontBase !== null ? 'smiley-sans' : 'zcool-qingke-huangyou';
 }
 
 export function webFontIdOf(value: unknown): string | null {
@@ -74,11 +86,14 @@ export function webFontFontId(font: WebFont): `web:${string}` {
 /** Agent-facing catalog rows (get_state.fonts): the id every text surface accepts plus both labels,
  *  so tool descriptions can state the id grammar once instead of enumerating the library. */
 export function webFontCatalog(): Array<{ id: `web:${string}`; zh: string; en: string }> {
-  return WEB_FONTS.map((font) => ({ id: webFontFontId(font), zh: font.label.zh, en: font.label.en }));
+  return availableWebFonts().map((font) => ({ id: webFontFontId(font), zh: font.label.zh, en: font.label.en }));
 }
 
-export function webFontCssUrl(id: string): string {
-  return `${webFontBase}/${id}/result.css`;
+/** The stylesheet a library face loads from; null when this host cannot load it. */
+export function webFontCssUrl(id: string): string | null {
+  if (webFontBase !== null) return `${webFontBase}/${id}/result.css`;
+  const font = webFontById(id);
+  return font?.google ? `https://fonts.googleapis.com/css2?family=${encodeURIComponent(font.family).replace(/%20/g, '+')}&display=swap` : null;
 }
 
 const quoteFamily = (family: string) => `"${family.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
@@ -92,7 +107,7 @@ export function webFontFamilyCss(value: unknown): string | null {
 
 /** Partner stack appended behind a Latin-only face: `"<local family>","Smiley Sans",sans-serif`. */
 export function cjkPartnerFamilyCss(): string {
-  const partner = webFontById(DEFAULT_CJK_PARTNER_ID)!;
+  const partner = webFontById(cjkPartnerId())!;
   return quoteFamily(partner.family);
 }
 
@@ -108,10 +123,10 @@ export function webFontStylesheetUrls(fontIds: ReadonlyArray<unknown>): string[]
     else if (row) {
       // A Google face renders with the CJK partner behind it, exactly like a local face.
       google.set(row.f, googleFontCssUrl(row));
-      ids.add(DEFAULT_CJK_PARTNER_ID);
-    } else if (typeof value === 'string' && value.startsWith('local:')) ids.add(DEFAULT_CJK_PARTNER_ID);
+      ids.add(cjkPartnerId());
+    } else if (typeof value === 'string' && value.startsWith('local:')) ids.add(cjkPartnerId());
   }
-  return [...[...ids].map(webFontCssUrl), ...google.values()];
+  return [...[...ids].map(webFontCssUrl).filter((url): url is string => url !== null), ...google.values()];
 }
 
 /** The stylesheet one font id needs (library chunked CSS or the Google css2 request); null for builtin/local ids. */
@@ -148,7 +163,7 @@ export function searchFonts(query: string, options: FontSearchOptions = {}): Fon
   const limit = Math.min(Math.max(options.limit ?? 12, 1), 40);
   const library: FontSearchHit[] = [];
   if (!options.script || options.script === 'zh-Hans' || options.script === 'zh-Hant' || options.script === 'latin') {
-    for (const font of WEB_FONTS) {
+    for (const font of availableWebFonts()) {
       if (category && font.category !== category) continue;
       const hay = [font.id, font.family, font.label.zh, font.label.en].join(' ').toLowerCase();
       if (needle && !hay.includes(needle)) continue;
@@ -166,7 +181,7 @@ export function resolveWebFontReference(value: unknown): `web:${string}` | null 
   // The bare display name is accepted too: search_fonts finds "霞鹜文楷", so set_captions must take it.
   const needle = (value.startsWith('web:') ? value.slice(4) : value).trim().toLowerCase();
   if (!needle) return null;
-  const hit = WEB_FONTS.find((font) => (
+  const hit = availableWebFonts().find((font) => (
     font.id.toLowerCase() === needle
     || font.family.toLowerCase() === needle
     || font.label.zh.toLowerCase() === needle
@@ -177,5 +192,5 @@ export function resolveWebFontReference(value: unknown): `web:${string}` | null 
 
 /** One line per library font for error messages: `web:lxgw-wenkai (霞鹜文楷 / LXGW WenKai)`. */
 export function webFontCatalogHint(): string {
-  return WEB_FONTS.map((font) => `web:${font.id} (${font.label.zh} / ${font.label.en})`).join(', ');
+  return availableWebFonts().map((font) => `web:${font.id} (${font.label.zh} / ${font.label.en})`).join(', ');
 }
