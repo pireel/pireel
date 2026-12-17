@@ -1,5 +1,5 @@
 
-import { googleFontCssUrl, googleFontFontId, googleFontRowOf, searchGoogleFonts, type FontCategory, type FontScript, type FontSearchHit, type FontSearchOptions, type GoogleFontRow } from './google-fonts';
+import { googleFontCssUrl, googleFontFontId, googleFontRowOf, googleFontsUrl, searchGoogleFonts, type FontCategory, type FontScript, type FontSearchHit, type FontSearchOptions, type GoogleFontRow } from './google-fonts';
 
 export interface WebFont {
   id: string;
@@ -11,19 +11,20 @@ export interface WebFont {
   scripts: FontScript[];
   weights: number[];
   notice?: string;
+  google?: true;
 }
 
 export const WEB_FONTS: readonly WebFont[] = [
   { id: 'smiley-sans', family: 'Smiley Sans', label: { zh: '得意黑', en: 'Smiley Sans' }, category: 'sans', license: 'OFL', source: 'atelier-anchor/smiley-sans', scripts: ['latin', 'zh-Hans', 'ja'], weights: [400] },
   { id: 'ximaiti', family: 'Ximaiti', label: { zh: '喜脉体', en: 'Ximaiti' }, category: 'display', license: 'free-commercial', source: '字制区喜脉体 (公益字体)', scripts: ['latin', 'zh-Hans'], weights: [400] },
-  { id: 'zcool-kuaile', family: 'ZCOOL KuaiLe', label: { zh: '站酷快乐体', en: 'ZCOOL KuaiLe' }, category: 'display', license: 'OFL', source: 'google/fonts ofl/zcoolkuaile', scripts: ['latin', 'zh-Hans'], weights: [400] },
-  { id: 'zcool-xiaowei', family: 'ZCOOL XiaoWei', label: { zh: '站酷小薇 LOGO 体', en: 'ZCOOL XiaoWei' }, category: 'serif', license: 'OFL', source: 'google/fonts ofl/zcoolxiaowei', scripts: ['latin', 'zh-Hans'], weights: [400] },
-  { id: 'zcool-qingke-huangyou', family: 'ZCOOL QingKe HuangYou', label: { zh: '站酷庆科黄油体', en: 'ZCOOL QingKe HuangYou' }, category: 'display', license: 'OFL', source: 'google/fonts ofl/zcoolqingkehuangyou', scripts: ['latin', 'zh-Hans'], weights: [400] },
+  { id: 'zcool-kuaile', family: 'ZCOOL KuaiLe', label: { zh: '站酷快乐体', en: 'ZCOOL KuaiLe' }, category: 'display', license: 'OFL', source: 'google/fonts ofl/zcoolkuaile', scripts: ['latin', 'zh-Hans'], weights: [400], google: true },
+  { id: 'zcool-xiaowei', family: 'ZCOOL XiaoWei', label: { zh: '站酷小薇 LOGO 体', en: 'ZCOOL XiaoWei' }, category: 'serif', license: 'OFL', source: 'google/fonts ofl/zcoolxiaowei', scripts: ['latin', 'zh-Hans'], weights: [400], google: true },
+  { id: 'zcool-qingke-huangyou', family: 'ZCOOL QingKe HuangYou', label: { zh: '站酷庆科黄油体', en: 'ZCOOL QingKe HuangYou' }, category: 'display', license: 'OFL', source: 'google/fonts ofl/zcoolqingkehuangyou', scripts: ['latin', 'zh-Hans'], weights: [400], google: true },
   { id: 'lxgw-wenkai', family: 'LXGW WenKai', label: { zh: '霞鹜文楷', en: 'LXGW WenKai' }, category: 'handwriting', license: 'OFL', source: 'lxgw/LxgwWenKai', scripts: ['latin', 'zh-Hans', 'zh-Hant', 'ja', 'ko'], weights: [400] },
-  { id: 'ma-shan-zheng', family: 'Ma Shan Zheng', label: { zh: '马善政毛笔楷书', en: 'Ma Shan Zheng' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/mashanzheng', scripts: ['latin', 'zh-Hans'], weights: [400] },
-  { id: 'zhi-mang-xing', family: 'Zhi Mang Xing', label: { zh: '志莽行书', en: 'Zhi Mang Xing' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/zhimangxing', scripts: ['latin', 'zh-Hans'], weights: [400] },
-  { id: 'long-cang', family: 'Long Cang', label: { zh: '龙藏体', en: 'Long Cang' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/longcang', scripts: ['latin', 'zh-Hans'], weights: [400] },
-  { id: 'liu-jian-mao-cao', family: 'Liu Jian Mao Cao', label: { zh: '刘建毛草', en: 'Liu Jian Mao Cao' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/liujianmaocao', scripts: ['latin', 'zh-Hans'], weights: [400] },
+  { id: 'ma-shan-zheng', family: 'Ma Shan Zheng', label: { zh: '马善政毛笔楷书', en: 'Ma Shan Zheng' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/mashanzheng', scripts: ['latin', 'zh-Hans'], weights: [400], google: true },
+  { id: 'zhi-mang-xing', family: 'Zhi Mang Xing', label: { zh: '志莽行书', en: 'Zhi Mang Xing' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/zhimangxing', scripts: ['latin', 'zh-Hans'], weights: [400], google: true },
+  { id: 'long-cang', family: 'Long Cang', label: { zh: '龙藏体', en: 'Long Cang' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/longcang', scripts: ['latin', 'zh-Hans'], weights: [400], google: true },
+  { id: 'liu-jian-mao-cao', family: 'Liu Jian Mao Cao', label: { zh: '刘建毛草', en: 'Liu Jian Mao Cao' }, category: 'handwriting', license: 'OFL', source: 'google/fonts ofl/liujianmaocao', scripts: ['latin', 'zh-Hans'], weights: [400], google: true },
   { id: 'douyin-sans', family: 'Douyin Sans', label: { zh: '抖音美好体', en: 'Douyin Sans' }, category: 'sans', license: 'OFL', source: 'bytedance/fonts DouyinSans', scripts: ['latin', 'zh-Hans', 'ja'], weights: [700] },
   { id: 'qingsong-handwriting-1', family: 'Qingsong Handwriting 1', label: { zh: '清松手写体1', en: 'Qingsong Handwriting 1' }, category: 'handwriting', license: 'OFL', source: 'jasonhandwriting/JasonHandwriting', scripts: ['latin', 'zh-Hans', 'zh-Hant'], weights: [400] },
   { id: 'xiangcui-zero-hei', family: 'Xiangcui Zero Hei', label: { zh: '香萃零度黑', en: 'Xiangcui Zero Hei' }, category: 'sans', license: 'OFL', source: 'Miiiller/Xiangcui-ZeroHei', scripts: ['latin', 'zh-Hans', 'zh-Hant', 'ja'], weights: [400] },
@@ -43,16 +44,21 @@ export function featuredGoogleFonts(): GoogleFontRow[] {
   return FEATURED_GOOGLE_FONTS.map((family) => googleFontRowOf(`google:${family}`)).filter((row): row is GoogleFontRow => row !== null);
 }
 
-export const DEFAULT_CJK_PARTNER_ID = 'smiley-sans';
-
 const WEB_FONT_PREFIX = 'web:';
 const USER_FONT_PREFIX = 'user:';
 const USER_FONT_ID = /^[a-z0-9]{12,40}$/;
-const DEFAULT_WEB_FONT_BASE = 'https://cdn.pireel.com/fonts';
-let webFontBase = DEFAULT_WEB_FONT_BASE;
+let webFontBase: string | null = null;
 
-export function setWebFontBase(base: string): void {
-  webFontBase = (base || DEFAULT_WEB_FONT_BASE).replace(/\/+$/, '');
+export function setWebFontBase(base: string | null): void {
+  webFontBase = base ? base.replace(/\/+$/, '') : null;
+}
+
+export function availableWebFonts(): readonly WebFont[] {
+  return WEB_FONTS.filter((font) => webFontBase !== null || font.google === true);
+}
+
+export function cjkPartnerId(): string {
+  return webFontBase !== null ? 'smiley-sans' : 'zcool-qingke-huangyou';
 }
 
 export function webFontIdOf(value: unknown): string | null {
@@ -70,11 +76,13 @@ export function webFontFontId(font: WebFont): `web:${string}` {
 }
 
 export function webFontCatalog(): Array<{ id: `web:${string}`; zh: string; en: string }> {
-  return WEB_FONTS.map((font) => ({ id: webFontFontId(font), zh: font.label.zh, en: font.label.en }));
+  return availableWebFonts().map((font) => ({ id: webFontFontId(font), zh: font.label.zh, en: font.label.en }));
 }
 
-export function webFontCssUrl(id: string): string {
-  return `${webFontBase}/${id}/result.css`;
+export function webFontCssUrl(id: string): string | null {
+  if (webFontBase !== null) return `${webFontBase}/${id}/result.css`;
+  const font = webFontById(id);
+  return font?.google ? googleFontsUrl(`https://fonts.googleapis.com/css2?family=${encodeURIComponent(font.family).replace(/%20/g, '+')}&display=swap`) : null;
 }
 
 export interface UserFont {
@@ -126,8 +134,8 @@ export function userFontCssFamily(id: string): string {
   return `pf-${id}`;
 }
 
-export function userFontCssUrl(id: string): string {
-  return `${webFontBase}/user/${id}/result.css`;
+export function userFontCssUrl(id: string): string | null {
+  return webFontBase === null ? null : `${webFontBase}/user/${id}/result.css`;
 }
 
 export function userFontLabel(value: unknown): string | null {
@@ -149,7 +157,7 @@ export function userFontFamilyCss(value: unknown): string | null {
 }
 
 export function cjkPartnerFamilyCss(): string {
-  const partner = webFontById(DEFAULT_CJK_PARTNER_ID)!;
+  const partner = webFontById(cjkPartnerId())!;
   return quoteFamily(partner.family);
 }
 
@@ -164,13 +172,14 @@ export function webFontStylesheetUrls(fontIds: ReadonlyArray<unknown>): string[]
     if (id) ids.add(id);
     else if (row) {
       google.set(row.f, googleFontCssUrl(row));
-      ids.add(DEFAULT_CJK_PARTNER_ID);
+      ids.add(cjkPartnerId());
     } else if (own) {
-      user.add(userFontCssUrl(own));
-      ids.add(DEFAULT_CJK_PARTNER_ID);
-    } else if (typeof value === 'string' && value.startsWith('local:')) ids.add(DEFAULT_CJK_PARTNER_ID);
+      const href = userFontCssUrl(own);
+      if (href) user.add(href);
+      ids.add(cjkPartnerId());
+    } else if (typeof value === 'string' && value.startsWith('local:')) ids.add(cjkPartnerId());
   }
-  return [...[...ids].map(webFontCssUrl), ...user, ...google.values()];
+  return [...[...ids].map(webFontCssUrl).filter((url): url is string => url !== null), ...user, ...google.values()];
 }
 
 export function fontStylesheetUrlFor(value: unknown): string | null {
@@ -211,14 +220,14 @@ export function searchFonts(query: string, options: FontSearchOptions = {}, sour
   for (const font of sources.mine ?? userFonts()) {
     if (category || !fits(font.scripts)) continue;
     if (needle && ![font.id, font.label, font.family].join(' ').toLowerCase().includes(needle)) continue;
-    hits.push({ id: userFontFontId(font.id), family: font.family, label: font.label, source: 'mine', scripts: font.scripts, weights: font.weights, stylesheet: userFontCssUrl(font.id), cssFamily: userFontCssFamily(font.id) });
+    hits.push({ id: userFontFontId(font.id), family: font.family, label: font.label, source: 'mine', scripts: font.scripts, weights: font.weights, stylesheet: userFontCssUrl(font.id) ?? undefined, cssFamily: userFontCssFamily(font.id) });
   }
-  for (const font of WEB_FONTS) {
+  for (const font of availableWebFonts()) {
     if (category && font.category !== category) continue;
     if (!fits(font.scripts)) continue;
     const hay = [font.id, font.family, font.label.zh, font.label.en].join(' ').toLowerCase();
     if (needle && !hay.includes(needle)) continue;
-    hits.push({ id: webFontFontId(font), family: font.family, label: font.label.zh, source: 'library', category: font.category, scripts: font.scripts, weights: font.weights, stylesheet: webFontCssUrl(font.id), cssFamily: font.family });
+    hits.push({ id: webFontFontId(font), family: font.family, label: font.label.zh, source: 'library', category: font.category, scripts: font.scripts, weights: font.weights, stylesheet: webFontCssUrl(font.id) ?? undefined, cssFamily: font.family });
   }
   for (const hit of sources.computer ?? []) {
     if (category && hit.category !== category) continue;
@@ -236,7 +245,7 @@ export function resolveWebFontReference(value: unknown): `web:${string}` | null 
   if (typeof value !== 'string') return null;
   const needle = (value.startsWith('web:') ? value.slice(4) : value).trim().toLowerCase();
   if (!needle) return null;
-  const hit = WEB_FONTS.find((font) => (
+  const hit = availableWebFonts().find((font) => (
     font.id.toLowerCase() === needle
     || font.family.toLowerCase() === needle
     || font.label.zh.toLowerCase() === needle
@@ -257,5 +266,5 @@ export function resolveFontReference(value: unknown): string | null {
 }
 
 export function webFontCatalogHint(): string {
-  return WEB_FONTS.map((font) => `web:${font.id} (${font.label.zh} / ${font.label.en})`).join(', ');
+  return availableWebFonts().map((font) => `web:${font.id} (${font.label.zh} / ${font.label.en})`).join(', ');
 }

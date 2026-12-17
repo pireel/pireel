@@ -29,6 +29,16 @@ pnpm install
 pnpm test
 ```
 
+## Fonts, sounds and models
+
+The packages load nothing from Pireel's servers. A host serves these files and sets their address:
+
+| Files | Address | Set it with | Without them |
+| --- | --- | --- | --- |
+| Chinese display fonts, and creators' own fonts | `<base>/<id>/result.css`, `<base>/user/<id>/result.css` | `setWebFontBase(base)` from `@pireel/studio-engine/font-library` | The seven faces on Google Fonts load from there; the others are not offered, and text already set in one shows in a system font |
+| Sound effects pack | `<base>/<id>-<first 12 of sha256>.wav` | `setSfxPackBase(base)` from `@pireel/studio-engine/sfx-library` | The pack is not offered |
+| ONNX Runtime and models | `<base>/ort/*`, `<base>/models/*` | Same origin, or `setMatteAssetBase(base)` and `setModelAssetBase(base)` from `@pireel/studio-ui/matte-assets` | Strong noise reduction and picture search need the host's own models |
+
 ## The Pireel app
 
 [Pireel](https://pireel.com) is the product built on these packages: a desktop app where you edit by talking to an agent (Claude Code, Codex or Pireel's own) and on the timeline. Download it at [pireel.com/download](https://pireel.com/download).

@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { displayTextFontCss, isDisplayTextFontId } from './display-text-presets';
 import { captionCanvasFontFamilies, captionFontCss } from './caption-layout-metrics';
 import { getCaptionPreset } from './caption-presets';
-import { fontStylesheetUrlFor, registerUserFonts, resolveFontReference, searchFonts, setWebFontBase, userFontIdOf, webFontCssUrl, webFontIdOf, webFontStylesheetUrls, resolveWebFontReference } from './font-library';
+import { availableWebFonts, fontStylesheetUrlFor, registerUserFonts, resolveFontReference, searchFonts, setWebFontBase, userFontIdOf, webFontCssUrl, webFontIdOf, webFontStylesheetUrls, resolveWebFontReference } from './font-library';
+
+beforeEach(() => setWebFontBase('https://static.example/fonts/'));
+afterEach(() => setWebFontBase(null));
 
 describe('web font library', () => {
-  afterEach(() => setWebFontBase(''));
 
   it('recognizes library ids and rejects unknown ones', () => {
     expect(webFontIdOf('web:smiley-sans')).toBe('smiley-sans');
@@ -24,10 +26,34 @@ describe('web font library', () => {
   });
 
   it('lists the stylesheets a document needs, adding the partner for local fonts, on the configured base', () => {
-    expect(webFontStylesheetUrls(['web:long-cang', 'sans', undefined, 'web:long-cang'])).toEqual(['https://cdn.pireel.com/fonts/long-cang/result.css']);
-    expect(webFontStylesheetUrls(['local:Futura'])).toEqual(['https://cdn.pireel.com/fonts/smiley-sans/result.css']);
-    setWebFontBase('https://static.example/f/');
-    expect(webFontCssUrl('ximaiti')).toBe('https://static.example/f/ximaiti/result.css');
+    expect(webFontStylesheetUrls(['web:long-cang', 'sans', undefined, 'web:long-cang'])).toEqual(['https://static.example/fonts/long-cang/result.css']);
+    expect(webFontStylesheetUrls(['local:Futura'])).toEqual(['https://static.example/fonts/smiley-sans/result.css']);
+    expect(webFontCssUrl('ximaiti')).toBe('https://static.example/fonts/ximaiti/result.css');
+  });
+});
+
+describe('a host without a font library of its own', () => {
+  const GOOGLE = ['zcool-kuaile', 'zcool-xiaowei', 'zcool-qingke-huangyou', 'ma-shan-zheng', 'zhi-mang-xing', 'long-cang', 'liu-jian-mao-cao'];
+  beforeEach(() => setWebFontBase(null));
+
+  it('offers only the faces Google Fonts carries, and loads them from there', () => {
+    expect(availableWebFonts().map((font) => font.id).sort()).toEqual([...GOOGLE].sort());
+    expect(webFontCssUrl('zcool-kuaile')).toBe('https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap');
+    expect(webFontCssUrl('smiley-sans')).toBeNull();
+    expect(resolveWebFontReference('得意黑')).toBeNull();
+    expect(searchFonts('得意黑').some((hit) => hit.source === 'library')).toBe(false);
+    expect(webFontStylesheetUrls(availableWebFonts().map((font) => `web:${font.id}`)).every((url) => url.startsWith('https://fonts.googleapis.com/'))).toBe(true);
+  });
+
+  it('keeps saved ids it cannot load readable, in a system face', () => {
+    expect(displayTextFontCss('web:smiley-sans')).toBe('"Smiley Sans",sans-serif');
+    expect(webFontStylesheetUrls(['web:smiley-sans'])).toEqual([]);
+    expect(fontStylesheetUrlFor('user:abcdef0123456789abcdef01')).toBeNull();
+  });
+
+  it('pairs a Latin face with a Chinese one it can load', () => {
+    expect(displayTextFontCss('local:Impact')).toBe('"Impact","ZCOOL QingKe HuangYou",sans-serif');
+    expect(webFontStylesheetUrls(['local:Impact'])).toEqual(['https://fonts.googleapis.com/css2?family=ZCOOL+QingKe+HuangYou&display=swap']);
   });
 });
 
@@ -42,7 +68,7 @@ describe('resolveWebFontReference', () => {
 });
 
 describe('the creator\'s own fonts', () => {
-  afterEach(() => { registerUserFonts([]); setWebFontBase(''); });
+  afterEach(() => { registerUserFonts([]); });
   const mine = { id: 'abcdef0123456789abcdef01', label: '我的标题体', family: 'My Title', scripts: ['latin', 'zh-Hans'] as const, weights: [700], italic: false };
 
   it('is a font id everywhere text resolves one, rendered from its own stylesheet with the CJK partner after it', () => {
@@ -51,10 +77,10 @@ describe('the creator\'s own fonts', () => {
     expect(isDisplayTextFontId('user:abcdef0123456789abcdef01')).toBe(true);
     expect(displayTextFontCss('user:abcdef0123456789abcdef01')).toBe('"pf-abcdef0123456789abcdef01","Smiley Sans",sans-serif');
     expect(captionCanvasFontFamilies(getCaptionPreset('ln-clean'), 'user:abcdef0123456789abcdef01')).toBe('"pf-abcdef0123456789abcdef01","Smiley Sans",sans-serif');
-    expect(fontStylesheetUrlFor('user:abcdef0123456789abcdef01')).toBe('https://cdn.pireel.com/fonts/user/abcdef0123456789abcdef01/result.css');
+    expect(fontStylesheetUrlFor('user:abcdef0123456789abcdef01')).toBe('https://static.example/fonts/user/abcdef0123456789abcdef01/result.css');
     expect(webFontStylesheetUrls(['user:abcdef0123456789abcdef01'])).toEqual([
-      'https://cdn.pireel.com/fonts/smiley-sans/result.css',
-      'https://cdn.pireel.com/fonts/user/abcdef0123456789abcdef01/result.css',
+      'https://static.example/fonts/smiley-sans/result.css',
+      'https://static.example/fonts/user/abcdef0123456789abcdef01/result.css',
     ]);
     setWebFontBase('pireel-app://site/fonts');
     expect(fontStylesheetUrlFor('user:abcdef0123456789abcdef01')).toBe('pireel-app://site/fonts/user/abcdef0123456789abcdef01/result.css');
@@ -62,7 +88,7 @@ describe('the creator\'s own fonts', () => {
 
   it('is searched first, by label or family, with what it covers and how a page loads it', () => {
     registerUserFonts([{ ...mine, scripts: [...mine.scripts] }]);
-    expect(searchFonts('我的')[0]).toMatchObject({ id: 'user:abcdef0123456789abcdef01', source: 'mine', scripts: ['latin', 'zh-Hans'], weights: [700], cssFamily: 'pf-abcdef0123456789abcdef01', stylesheet: 'https://cdn.pireel.com/fonts/user/abcdef0123456789abcdef01/result.css' });
+    expect(searchFonts('我的')[0]).toMatchObject({ id: 'user:abcdef0123456789abcdef01', source: 'mine', scripts: ['latin', 'zh-Hans'], weights: [700], cssFamily: 'pf-abcdef0123456789abcdef01', stylesheet: 'https://static.example/fonts/user/abcdef0123456789abcdef01/result.css' });
     expect(searchFonts('', { script: 'ko' }).some((hit) => hit.source === 'mine')).toBe(false);
     expect(resolveFontReference('我的标题体')).toBe('user:abcdef0123456789abcdef01');
     expect(resolveFontReference('Inter')).toBe('google:Inter');

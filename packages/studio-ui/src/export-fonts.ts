@@ -1,6 +1,6 @@
 import { studioProviders } from '@pireel/studio-engine/providers';
 
-import { DEFAULT_CJK_PARTNER_ID, fontStylesheetUrlFor, userFontIdOf, webFontIdOf } from '@pireel/studio-engine/font-library';
+import { cjkPartnerId, fontStylesheetUrlFor, userFontIdOf, webFontIdOf } from '@pireel/studio-engine/font-library';
 import { fontFileFormat } from '@pireel/studio-engine/font-file';
 import { googleFontRowOf, googleFontsUrl } from '@pireel/studio-engine/google-fonts';
 
@@ -447,9 +447,9 @@ async function buildInlineWebFonts(
   const ids = [...new Set(webFontIds.filter((id) => webFontIdOf(id) !== null || googleFontRowOf(id) !== null || userFontIdOf(id) !== null))];
   if (!ids.length) return [];
   const parts = await Promise.all(ids.map(async (id) => {
-    const cssUrl = fontStylesheetUrlFor(id)!;
-    const cssText = await loadFontCss(cssUrl);
-    if (cssText === null) {
+    const cssUrl = fontStylesheetUrlFor(id);
+    const cssText = cssUrl ? await loadFontCss(cssUrl) : null;
+    if (cssUrl === null || cssText === null) {
       log(`web font css unavailable for export: ${id}`);
       return [];
     }
@@ -488,7 +488,7 @@ export async function buildInlineFonts(
   const usedCodePoints = new Set<number>();
   for (const ch of glyphText) usedCodePoints.add(ch.codePointAt(0)!);
   const partnerNeeded = localFamilies.length > 0 || webFontIds.some((id) => googleFontRowOf(id) !== null || userFontIdOf(id) !== null);
-  const webIds = partnerNeeded ? [...webFontIds, `web:${DEFAULT_CJK_PARTNER_ID}`] : webFontIds;
+  const webIds = partnerNeeded ? [...webFontIds, `web:${cjkPartnerId()}`] : webFontIds;
   const [localRules, webRules] = await Promise.all([
     buildInlineLocalFonts(localFamilies, log),
     buildInlineWebFonts(webIds, usedCodePoints, log),

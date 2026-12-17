@@ -1,5 +1,6 @@
 import { beforeEach } from 'vitest';
 import { setStudioProviders, unavailableProviders } from '@pireel/studio-engine/providers';
+import { setWebFontBase } from '@pireel/studio-engine/font-library';
 beforeEach(() => setStudioProviders({ ...unavailableProviders(), mediaProxyUrl: url => `/api/media/fetch?url=${encodeURIComponent(url)}` }));
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -63,6 +64,8 @@ describe('buildInlineFontCss', () => {
 });
 
 describe('library web fonts in export', () => {
+  beforeEach(() => setWebFontBase('https://static.example/fonts'));
+  afterEach(() => setWebFontBase(null));
   const chunkCss = [
     '@font-face{font-family:"ZCOOL KuaiLe";src:local("ZCOOL KuaiLe"),url("./han.woff2")format("woff2");font-style:normal;font-display:swap;unicode-range:U+4E2D;}',
     '@font-face{font-family:"ZCOOL KuaiLe";src:local("ZCOOL KuaiLe"),url("./latin.woff2")format("woff2");font-style:normal;font-display:swap;unicode-range:U+41-5A;}',

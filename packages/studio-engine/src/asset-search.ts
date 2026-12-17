@@ -124,7 +124,7 @@ export const SFX_PURPOSE_TAGS: Record<string, string[]> = {
   question: ['疑问', '悬念', 'question', 'suspense'], comedic: ['搞笑', '反转', 'comedic', 'funny'], cta: ['引导', '关注', 'call to action', 'ui'],
 };
 export function sfxPackSearchDocuments(): AssetSearchDocument[] {
-  return SFX_PACK.map(sound => ({
+  return SFX_PACK.filter(sound => sfxPackUrl(sound.id)).map(sound => ({
     assetId: `sfx:${sound.id}`, scope: 'official', kind: 'audio', origin: 'sfx', label: `${sound.label} · ${sound.en}`, durationSec: sound.durationSec,
     fields: { category: `音效 Sound effect · ${sound.purpose}`, tags: ['音效', 'sfx', 'sound effect', ...(SFX_PURPOSE_TAGS[sound.purpose] ?? [sound.purpose])], description: sound.use },
     availability: 'ready', locator: { url: sfxPackUrl(sound.id) },

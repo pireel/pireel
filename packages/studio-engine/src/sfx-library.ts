@@ -45,13 +45,12 @@ export const SFX_PACK = [
   { id: "mouse-click", label: "鼠标点击", en: "Mouse click", purpose: "cta", use: "Clicking, selecting or pressing a button on screen", durationSec: 0.4599, sha256: "a020d30046bfefcf11e562418e3255e96cd493e04ffdbdc4d692af3444b58369" },
   { id: "outro", label: "结尾", en: "Outro", purpose: "transition", use: "Saying goodbye, the last line of the video", durationSec: 0.7572, sha256: "8526d72740e7c0e08043f592298c3dee7a3e03ccf85806c5fce02c25d69e2db2" },
 ] as const;
-const DEFAULT_SFX_PACK_BASE = 'https://cdn.pireel.com/sfx';
-let sfxPackBase = DEFAULT_SFX_PACK_BASE;
-export function setSfxPackBase(base: string): void { sfxPackBase = (base || DEFAULT_SFX_PACK_BASE).replace(/\/+$/, ''); }
+let sfxPackBase: string | null = null;
+export function setSfxPackBase(base: string | null): void { sfxPackBase = base ? base.replace(/\/+$/, '') : null; }
 export const sfxPackFile = (sound: { id: string; sha256: string }) => `${sound.id}-${sound.sha256.slice(0, 12)}.wav`;
 export function sfxPackUrl(id: string): string | undefined {
   const sound = SFX_PACK.find(entry => entry.id === id);
-  return sound ? `${sfxPackBase}/${sfxPackFile(sound)}` : undefined;
+  return sound && sfxPackBase !== null ? `${sfxPackBase}/${sfxPackFile(sound)}` : undefined;
 }
 export type SfxSoundId = typeof SFX_PACK[number]['id'];
 export type SfxIntensity = 'gentle' | 'normal' | 'emphasis';

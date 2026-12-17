@@ -1,4 +1,4 @@
-import { WEB_FONTS, fontStylesheetUrlFor, userFontIdOf, webFontCssUrl } from '@pireel/studio-engine/font-library';
+import { availableWebFonts, fontStylesheetUrlFor, userFontIdOf, webFontCssUrl } from '@pireel/studio-engine/font-library';
 import { googleFontRowOf, googleFontsUrl } from '@pireel/studio-engine/google-fonts';
 import { displayFontContext } from '@pireel/studio-engine/display-text-presets';
 
@@ -8,7 +8,8 @@ const LOAD_TIMEOUT_MS = 15_000;
 export function ensureWebFontStylesheet(id: string): Promise<void> {
   const known = stylesheetReady.get(id);
   if (known) return known;
-  if (typeof document === 'undefined') return Promise.resolve();
+  const href = webFontCssUrl(id);
+  if (!href || typeof document === 'undefined') return Promise.resolve();
   const existing = document.querySelector<HTMLLinkElement>(`link[data-web-font="${id}"]`);
   const ready = new Promise<void>((resolve) => {
     if (existing) {
@@ -21,7 +22,7 @@ export function ensureWebFontStylesheet(id: string): Promise<void> {
     }
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = webFontCssUrl(id);
+    link.href = href;
     link.dataset.webFont = id;
     link.addEventListener('load', () => resolve(), { once: true });
     link.addEventListener('error', () => resolve(), { once: true });
@@ -37,7 +38,8 @@ export function ensureFontStylesheet(fontId: string): Promise<void> {
     const webId = fontId.startsWith('web:') ? fontId.slice(4) : null;
     return webId ? ensureWebFontStylesheet(webId) : Promise.resolve();
   }
-  const href = fontStylesheetUrlFor(fontId)!;
+  const href = fontStylesheetUrlFor(fontId);
+  if (!href) return Promise.resolve();
   const known = stylesheetReady.get(href);
   if (known) return known;
   if (typeof document === 'undefined') return Promise.resolve();
@@ -80,5 +82,5 @@ export async function loadFont(fontId: string, sample?: string): Promise<void> {
 
 export function ensureWebFontStylesheets(): void {
   if (typeof document === 'undefined') return;
-  for (const font of WEB_FONTS) void ensureWebFontStylesheet(font.id);
+  for (const font of availableWebFonts()) void ensureWebFontStylesheet(font.id);
 }

@@ -29,6 +29,16 @@ pnpm install
 pnpm test
 ```
 
+## 字体、音效和模型
+
+这些代码包不会从 Pireel 的服务器加载任何文件。由使用方自己托管，并设置地址：
+
+| 文件 | 地址 | 设置方法 | 没有时 |
+| --- | --- | --- | --- |
+| 中文花字字体，以及创作者自己的字体 | `<base>/<id>/result.css`、`<base>/user/<id>/result.css` | `@pireel/studio-engine/font-library` 的 `setWebFontBase(base)` | Google Fonts 上有的七款从那里加载；其余的不提供，已经用了的文字显示为系统字体 |
+| 音效包 | `<base>/<id>-<sha256 前 12 位>.wav` | `@pireel/studio-engine/sfx-library` 的 `setSfxPackBase(base)` | 不提供音效包 |
+| ONNX Runtime 和模型 | `<base>/ort/*`、`<base>/models/*` | 放在同一个域名下，或用 `@pireel/studio-ui/matte-assets` 的 `setMatteAssetBase(base)` 和 `setModelAssetBase(base)` | 强力降噪和画面搜索需要使用方自己的模型 |
+
 ## Pireel 应用
 
 [Pireel](https://pireel.com) 是建在这些代码包上的产品：一个桌面应用，你可以告诉 Agent（Claude Code、Codex 或 Pireel 自带的）怎么剪，也可以自己在时间线上剪。在 [pireel.com/zh/download](https://pireel.com/zh/download) 下载。
