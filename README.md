@@ -2,7 +2,7 @@
 
 An open-source AI video editor you can run on its own or embed in your app: the full Pireel workbench with canvas, timeline, transcript, captions, assets, AI chat and editing tools. Export an MP4, or a timeline for Premiere Pro and DaVinci Resolve.
 
-English · [简体中文](README.zh-CN.md)
+English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 https://github.com/user-attachments/assets/33e01643-d849-41a1-a6e0-d28180bf1d30
 
